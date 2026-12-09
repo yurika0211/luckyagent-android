@@ -42,6 +42,36 @@ val CloverDarkAccent = Color(0xFF9FCE53)
 val CloverDarkAccentSoft = Color(0xFF3A4B31)
 val CloverDarkError = Color(0xFFE07B7B)
 val CloverDarkAssistantBubble = Color(0xFF2D2F28)
+val CloverDarkAccentHover = Color(0xFFB3DC6E)
+val CloverDarkHover = Color(0x14ECEFDF)
+val CloverDarkCodeBg = Color(0xFF171914)
+val CloverDarkCodeFg = Color(0xFFE8EBDC)
+val CloverDarkToolBg = Color(0xFF282A23)
+val CloverDarkWarning = Color(0xFFE0A458)
+val CloverDarkInfo = Color(0xFF73B0D9)
+
+// Harmonized memory graph palette aligned with paper-and-ink Clover tones.
+val CloverGraphLow = Color(0xFF737866)
+val CloverGraphMid = Color(0xFF8C7A46)
+val CloverGraphHigh = Color(0xFF3F7E68)
+val CloverGraphHub = Color(0xFF3F8A37)
+val CloverGraphTraceLight = listOf(
+    Color(0xFF2F7D63),
+    Color(0xFFB0762A),
+    Color(0xFFC25E44),
+    Color(0xFF766494),
+)
+
+val CloverDarkGraphLow = Color(0xFF8D9280)
+val CloverDarkGraphMid = Color(0xFFD1B372)
+val CloverDarkGraphHigh = Color(0xFF6DB89C)
+val CloverDarkGraphHub = Color(0xFF9FCE53)
+val CloverGraphTraceDark = listOf(
+    Color(0xFF6CC7A6),
+    Color(0xFFE0A458),
+    Color(0xFFE38368),
+    Color(0xFFA896C9),
+)
 
 // OpenUI cards follow the warm paper / clay palette from learn/ion-dist
 // (--cds-gray-*, --cds-clay). Scoped here so the rest of the app stays clover.

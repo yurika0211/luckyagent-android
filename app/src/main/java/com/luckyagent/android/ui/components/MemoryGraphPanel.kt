@@ -49,11 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.MemoryGraphEdge
 import com.luckyagent.android.data.api.MemoryGraphNode
 import com.luckyagent.android.ui.graph.*
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverLine
-import com.luckyagent.android.ui.theme.CloverSurface
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -223,43 +219,44 @@ fun MemoryGraphPanel(
     val latestSelected by rememberUpdatedState(selected)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestNodeMap by rememberUpdatedState(nodeMap)
-    Column(modifier.shadow(2.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(CloverSurface)) {
+    val colors = cloverColors()
+    Column(modifier.shadow(2.dp, MaterialTheme.shapes.large).clip(MaterialTheme.shapes.large).background(colors.surface)) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("${graph.nodeIds.size} / ${topology.nodeIds.size} nodes · ${graph.links.size} links" +
-                    if (truncated) " · partial vault" else "",
-                    style = MaterialTheme.typography.labelMedium, color = CloverText2)
+                Text("${graph.nodeIds.size} / ${topology.nodeIds.size} 节点 · ${graph.links.size} 连线" +
+                    if (truncated) " · 部分视图" else "",
+                    style = MaterialTheme.typography.labelMedium, color = colors.text2)
                 localRoot?.let { root ->
-                    Text("Around ${nodeMap[root]?.title ?: root}", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                    Text("围绕 ${nodeMap[root]?.title ?: root}", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall, color = colors.text3)
                 }
             }
-            TextButton(onClick = { browserOpen = true }, enabled = graph.nodeIds.isNotEmpty()) { Text("Notes") }
-            TextButton(onClick = { optionsOpen = true }) { Text("Options") }
+            TextButton(onClick = { browserOpen = true }, enabled = graph.nodeIds.isNotEmpty()) { Text("笔记") }
+            TextButton(onClick = { optionsOpen = true }) { Text("选项") }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { autoFit = true }) { Text("Fit") }
-            TextButton(onClick = { zoom(.8f) }, modifier = Modifier.semantics { contentDescription = "Zoom out" }) { Text("−") }
-            TextButton(onClick = { zoom(1.25f) }, modifier = Modifier.semantics { contentDescription = "Zoom in" }) { Text("+") }
+            TextButton(onClick = { autoFit = true }) { Text("适配") }
+            TextButton(onClick = { zoom(.8f) }, modifier = Modifier.semantics { contentDescription = "缩小" }) { Text("−") }
+            TextButton(onClick = { zoom(1.25f) }, modifier = Modifier.semantics { contentDescription = "放大" }) { Text("+") }
             TextButton(onClick = { if (!paused && !layoutActive) reheat++ else paused = !paused }) {
-                Text(if (paused) "Resume layout" else if (layoutActive) "Pause layout" else "Relax layout")
+                Text(if (paused) "恢复布局" else if (layoutActive) "暂停布局" else "重新舒展")
             }
-            FilterChip(localRoot == null, { localRoot = null; autoFit = true }, label = { Text("All notes") })
+            FilterChip(localRoot == null, { localRoot = null; autoFit = true }, label = { Text("全部笔记") })
             FilterChip(localRoot != null, { localRoot = selected; autoFit = true }, enabled = selected != null && selected in nodeMap,
-                label = { Text(if (localRoot == null) "Around selected" else "$depth-hop local") })
+                label = { Text(if (localRoot == null) "围绕选中" else "${depth} 跳局部") })
         }
         if (graph.nodeIds.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(if (loading) "Loading memory graph…" else if (nodes.isEmpty()) "No linked memories yet"
-                    else "No notes match these filters", color = CloverText3, style = MaterialTheme.typography.bodySmall)
+                Text(if (loading) "正在加载记忆图谱…" else if (nodes.isEmpty()) "暂无已关联记忆"
+                    else "没有符合筛选的笔记", color = colors.text3, style = MaterialTheme.typography.bodySmall)
             }
         } else Canvas(Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewport = it }
             .semantics {
-                contentDescription = "Memory graph, ${graph.nodeIds.size} nodes and ${graph.links.size} links. Use Notes to select a node without gestures."
+                contentDescription = "记忆图谱，共 ${graph.nodeIds.size} 个节点、${graph.links.size} 条连线，可通过“笔记”按钮直接选择节点。"
                 customActions = listOf(
-                    CustomAccessibilityAction("Browse graph notes") { browserOpen = true; true },
-                    CustomAccessibilityAction("Fit graph") { autoFit = true; true },
+                    CustomAccessibilityAction("浏览图谱笔记") { browserOpen = true; true },
+                    CustomAccessibilityAction("适配图谱视野") { autoFit = true; true },
                 )
             }
             .pointerInput(Unit) {
@@ -341,11 +338,11 @@ fun MemoryGraphPanel(
                     (a.y < 0 && b.y < 0) || (a.y > height && b.y > height)) return@forEachIndexed
                 val hop = edgeHops.getOrNull(linkIndex)
                 val color = when {
-                    hop != null -> traceColor(hop)
-                    revealed.isNotEmpty() -> CloverLine.copy(alpha = .25f)
-                    selected == edge.source || selected == edge.target -> CloverAccent
-                    selected != null -> CloverLine.copy(alpha = .25f)
-                    else -> CloverLine
+                    hop != null -> colors.graphTraceColor(hop)
+                    revealed.isNotEmpty() -> colors.line.copy(alpha = .25f)
+                    selected == edge.source || selected == edge.target -> colors.accent
+                    selected != null -> colors.line.copy(alpha = .25f)
+                    else -> colors.line
                 }
                 drawLine(color, a, b, strokeWidth = (edge.weight.coerceIn(1, 4) * .65f).dp.toPx())
             }
@@ -357,19 +354,19 @@ fun MemoryGraphPanel(
                 val radius = max(ForceSimulation.nodeRadius(node.degree ?: 0) * camera.scale, 4.dp.toPx())
                 if (p.x + radius + 80.dp.toPx() < 0 || p.x - radius - 80.dp.toPx() > width ||
                     p.y + radius + labelSize * 2 < 0 || p.y - radius - labelSize * 2 > height) return@forEach
-                val fill = revealed[id]?.let(::traceColor) ?: when {
-                    (node.degree ?: 0) >= 12 -> Color(0xFF6E9EFF)
-                    (node.degree ?: 0) >= 6 -> Color(0xFF55B8A0)
-                    (node.degree ?: 0) >= 3 -> CloverAccent
-                    else -> Color(0xFF74839B)
+                val fill = revealed[id]?.let(colors::graphTraceColor) ?: when {
+                    (node.degree ?: 0) >= 12 -> colors.graphHub
+                    (node.degree ?: 0) >= 6 -> colors.graphHigh
+                    (node.degree ?: 0) >= 3 -> colors.graphMid
+                    else -> colors.graphLow
                 }
                 val alpha = if (focusIds.isNotEmpty() && id !in focusIds && id !in revealed) .3f else 1f
                 if (node.resolved != false) drawCircle(fill.copy(alpha = alpha), radius, p)
-                else drawCircle(CloverAccent.copy(alpha = alpha), radius, p, style = Stroke(2.dp.toPx(),
+                else drawCircle(colors.accent.copy(alpha = alpha), radius, p, style = Stroke(2.dp.toPx(),
                     pathEffect = dashEffect))
-                if (id == selected || id == localRoot) drawCircle(CloverAccent, radius + 4.dp.toPx(), p, style = Stroke(2.dp.toPx()))
+                if (id == selected || id == localRoot) drawCircle(colors.accent, radius + 4.dp.toPx(), p, style = Stroke(2.dp.toPx()))
                 if (id == selected || id == localRoot || id in revealed || id in standingLabels || camera.scale > 1.5f) {
-                    labelPaint.color = CloverText2.copy(alpha = alpha).toArgb()
+                    labelPaint.color = colors.text2.copy(alpha = alpha).toArgb()
                     drawIntoCanvas { canvas ->
                         canvas.nativeCanvas.drawText(labels.getValue(id),
                             p.x, p.y + radius + labelSize + 4.dp.toPx(), labelPaint)
@@ -380,18 +377,18 @@ fun MemoryGraphPanel(
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (revealed.isEmpty()) {
-                LegendDot("0–2 links", Color(0xFF74839B))
-                LegendDot("3–5", CloverAccent)
-                LegendDot("6–11", Color(0xFF55B8A0))
-                LegendDot("12+", Color(0xFF6E9EFF))
-            } else (0..3).forEach { LegendDot(if (it == 0) "seed" else "hop $it", traceColor(it)) }
-            LegendDot("unresolved", CloverAccent, hollow = true)
+                LegendDot("0–2 连线", colors.graphLow)
+                LegendDot("3–5", colors.graphMid)
+                LegendDot("6–11", colors.graphHigh)
+                LegendDot("12+", colors.graphHub)
+            } else (0..3).forEach { LegendDot(if (it == 0) "起点" else "${it} 跳", colors.graphTraceColor(it)) }
+            LegendDot("未建笔记", colors.accent, hollow = true)
         }
     }
 
     if (browserOpen) AlertDialog(
         onDismissRequest = { browserOpen = false },
-        title = { Text("Graph notes · ${graph.nodeIds.size}") },
+        title = { Text("图谱笔记 · ${graph.nodeIds.size}") },
         text = {
             LazyColumn(Modifier.heightIn(max = 400.dp)) {
                 items(graph.nodeIds, key = { it }) { id ->
@@ -399,42 +396,42 @@ fun MemoryGraphPanel(
                     TextButton(onClick = { browseSelect(id) }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth()) {
                             Text(node.title ?: id, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("${node.degree ?: 0} links · ${if (node.resolved == false) "Unresolved" else node.category ?: "Note"}",
-                                style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                            Text("${node.degree ?: 0} 条连线 · ${if (node.resolved == false) "未建笔记" else node.category ?: "笔记"}",
+                                style = MaterialTheme.typography.labelSmall, color = colors.text3)
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { browserOpen = false }) { Text("Close") } },
+        confirmButton = { TextButton(onClick = { browserOpen = false }) { Text("关闭") } },
     )
     if (optionsOpen) AlertDialog(
         onDismissRequest = { optionsOpen = false },
-        title = { Text("Graph options") },
+        title = { Text("图谱选项") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                GraphToggle("Show unresolved links", showUnresolved) { showUnresolved = it }
-                Text("Local graph", style = MaterialTheme.typography.titleSmall)
-                Text("Select a note, then choose Around selected. The centre stays visible while filtering.",
-                    style = MaterialTheme.typography.bodySmall, color = CloverText3)
+                GraphToggle("显示未建笔记连线", showUnresolved) { showUnresolved = it }
+                Text("局部图谱", style = MaterialTheme.typography.titleSmall)
+                Text("先选中一个节点，再点“围绕选中”。筛选时中心节点保持可见。",
+                    style = MaterialTheme.typography.bodySmall, color = colors.text3)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    (1..3).forEach { hops -> FilterChip(depth == hops, { depth = hops }, label = { Text("$hops hop") }) }
+                    (1..3).forEach { hops -> FilterChip(depth == hops, { depth = hops }, label = { Text("$hops 跳") }) }
                 }
-                GraphToggle("Incoming links", incoming) { incoming = it }
-                GraphToggle("Outgoing links", outgoing) { outgoing = it }
-                Text("Layout forces", style = MaterialTheme.typography.titleSmall)
-                ForceSlider("Centre attraction", forces.center, 0f..0.2f) { forces = forces.copy(center = it) }
-                ForceSlider("Repulsion", forces.repulsion, 0f..3000f) { forces = forces.copy(repulsion = it) }
-                ForceSlider("Link attraction", forces.linkStrength, 0f..1f) { forces = forces.copy(linkStrength = it) }
-                ForceSlider("Link distance", forces.linkDistance, 30f..400f) { forces = forces.copy(linkDistance = it) }
-                Text("Drag a note to move it. Drag empty space to pan; pinch to zoom. Positions affect only this view, not your notes.",
-                    style = MaterialTheme.typography.bodySmall, color = CloverText3)
+                GraphToggle("入向连线", incoming) { incoming = it }
+                GraphToggle("出向连线", outgoing) { outgoing = it }
+                Text("布局力学", style = MaterialTheme.typography.titleSmall)
+                ForceSlider("中心聚合", forces.center, 0f..0.2f) { forces = forces.copy(center = it) }
+                ForceSlider("节点斥力", forces.repulsion, 0f..3000f) { forces = forces.copy(repulsion = it) }
+                ForceSlider("连线引力", forces.linkStrength, 0f..1f) { forces = forces.copy(linkStrength = it) }
+                ForceSlider("连线间距", forces.linkDistance, 30f..400f) { forces = forces.copy(linkDistance = it) }
+                Text("拖动节点可调整位置；拖空白处平移，双指捏合缩放。调整仅影响当前视图。",
+                    style = MaterialTheme.typography.bodySmall, color = colors.text3)
             }
         },
         dismissButton = { TextButton(onClick = {
             forces = GraphForces(); showUnresolved = true; incoming = true; outgoing = true; depth = 1; localRoot = null; autoFit = true
-        }) { Text("Restore defaults") } },
-        confirmButton = { TextButton(onClick = { optionsOpen = false }) { Text("Done") } },
+        }) { Text("恢复默认") } },
+        confirmButton = { TextButton(onClick = { optionsOpen = false }) { Text("完成") } },
     )
 }
 
@@ -453,18 +450,11 @@ private fun ForceSlider(label: String, value: Float, range: ClosedFloatingPointR
     Slider(value, onChange, valueRange = range, modifier = Modifier.semantics { contentDescription = label })
 }
 
-private fun traceColor(depth: Int) = when (depth) {
-    0 -> Color(0xFF70D7BD)
-    1 -> Color(0xFFFFC66D)
-    2 -> Color(0xFFFF8E6E)
-    else -> Color(0xFFD38BFF)
-}
-
 @Composable
 private fun LegendDot(label: String, color: Color, hollow: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(Modifier.size(9.dp).clip(RoundedCornerShape(50)).then(
             if (hollow) Modifier.border(1.dp, color, RoundedCornerShape(50)) else Modifier.background(color)))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
     }
 }

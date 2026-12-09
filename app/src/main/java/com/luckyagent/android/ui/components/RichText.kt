@@ -149,7 +149,11 @@ internal fun htmlSpanStyle(node: HtmlNode.Element, colors: Map<String, Color>, l
             ?: node.color?.let { colors[it.name.lowercase()] }
             ?: if (link) colors["accent"] ?: Color(0xFF3F8A37) else Color.Unspecified,
         background = parseHtmlColor(css["background-color"] ?: css["background"])
-            ?: when { node.tag == "mark" -> Color(0x55FFE082); code -> Color(0x143F8A37); else -> Color.Unspecified },
+            ?: when {
+                node.tag == "mark" -> Color(0x55FFE082)
+                code -> colors["accent"]?.copy(alpha = 0.10f) ?: Color(0x143F8A37)
+                else -> Color.Unspecified
+            },
         fontWeight = when {
             node.tag in setOf("b", "strong", "th") || css["font-weight"] in setOf("bold", "bolder") -> FontWeight.Bold
             css["font-weight"]?.toIntOrNull() != null -> FontWeight(css.getValue("font-weight").toInt().coerceIn(1, 1000))

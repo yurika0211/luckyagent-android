@@ -28,8 +28,7 @@ import com.luckyagent.android.data.api.RuntimeConfigSchemaField
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.CloverCard
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverText2
+import com.luckyagent.android.ui.theme.cloverColors
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -45,11 +44,12 @@ import kotlinx.serialization.json.Json
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
+    val colors = cloverColors()
     val schema = state.runtimeConfigSchema
     var clearSecrets by remember { mutableStateOf(emptySet<String>()) }
     CloverCard {
         Text("运行时配置", fontWeight = FontWeight.SemiBold)
-        Text("配置来自服务器。修改先暂存，可预览校验后保存；需要重启的项不会自动重启。", color = CloverText2)
+        Text("配置来自服务器。修改先暂存，可预览校验后保存；需要重启的项不会自动重启。", color = colors.text2)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -60,7 +60,7 @@ fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
             Button(onClick = { vm.previewRuntimeConfig() }, enabled = !state.runtimeConfigSaving) { Text("校验预览") }
             Button(onClick = { vm.saveRuntimeConfig(clearSecrets.toList()) }, enabled = !state.runtimeConfigSaving) { Text("保存") }
         }
-        state.runtimeConfigError?.let { Text(it, color = CloverError) }
+        state.runtimeConfigError?.let { Text(it, color = colors.error) }
         if (state.runtimeConfigLoading) CircularProgressIndicator()
         schema?.let { currentSchema ->
             currentSchema.groups.entries.sortedBy { it.key }.forEach { (group, paths) ->
@@ -72,7 +72,7 @@ fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
             }
         }
         state.runtimeConfigPreview?.let { result ->
-            Text("预览：修改 ${result.changed.size} 项；即时生效 ${result.hotReloaded.size} 项；需重启 ${result.restartRequired.size} 项。", color = CloverText2)
+            Text("预览：修改 ${result.changed.size} 项；即时生效 ${result.hotReloaded.size} 项；需重启 ${result.restartRequired.size} 项。", color = colors.text2)
         }
     }
 }

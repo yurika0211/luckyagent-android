@@ -16,8 +16,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,13 +49,7 @@ import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MemoryGraphPanel
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverLine
-import com.luckyagent.android.ui.theme.CloverSurface
-import com.luckyagent.android.ui.theme.CloverSurface2
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 import kotlinx.coroutines.delay
 
 private val isolatedSummaryRegex = Regex("isolated=(\\d+)")
@@ -58,6 +57,7 @@ private val unresolvedSummaryRegex = Regex("unresolved=(\\d+)")
 
 @Composable
 fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
+    val colors = cloverColors()
     var graphSearch by remember { mutableStateOf("") }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var liveDialog by remember { mutableStateOf(false) }
@@ -115,7 +115,7 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
                 title = "记忆",
                 subtitle = "已连接电脑上的知识图谱和召回",
                 onBack = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
-                actions = { IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Refresh, "Refresh") } },
+                actions = { IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Refresh, "刷新") } },
             )
         }
         item(key = "stats") {
@@ -126,11 +126,11 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
                 state.memoryGraphSummary?.let { unresolvedSummaryRegex.find(it)?.groupValues?.get(1) } ?: "—"
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatPill("Notes shown", nodes.size.toString())
-                StatPill("Links", state.memoryGraphEdges.size.toString())
-                StatPill("Isolated", isolatedCount)
-                StatPill("Unresolved", unresolvedCount)
-                StatPill("Vault total", state.memoryStats?.total?.toString() ?: "—")
+                StatPill("当前笔记", nodes.size.toString())
+                StatPill("连线", state.memoryGraphEdges.size.toString())
+                StatPill("孤立", isolatedCount)
+                StatPill("未建笔记", unresolvedCount)
+                StatPill("记忆库总数", state.memoryStats?.total?.toString() ?: "—")
             }
         }
         item(key = "trace-search") {
@@ -140,26 +140,26 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
                         value = state.memoryTraceQuery,
                         onValueChange = vm::updateMemoryTraceQuery,
                         singleLine = true,
-                        cursorBrush = SolidColor(CloverAccent),
+                        cursorBrush = SolidColor(colors.accent),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { vm.runMemoryTrace() }),
-                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(CloverSurface2).padding(horizontal = 14.dp, vertical = 12.dp),
-                        decorationBox = { inner -> if (state.memoryTraceQuery.isEmpty()) Text("输入要召回的内容", color = CloverText3); inner() },
+                        modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(colors.surface2).padding(horizontal = 14.dp, vertical = 12.dp),
+                        decorationBox = { inner -> if (state.memoryTraceQuery.isEmpty()) Text("输入要召回的内容", color = colors.text3); inner() },
                     )
                     Button(onClick = { vm.runMemoryTrace() }, enabled = !state.memoryTraceLoading && state.memoryTraceQuery.isNotBlank()) {
                         Text(if (state.memoryTraceLoading) "正在召回" else "召回")
                     }
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    (1..3).forEach { depth -> FilterChip(selected = state.memoryTraceDepth == depth, onClick = { vm.setMemoryTraceDepth(depth) }, label = { Text("${depth} hop") }) }
+                    (1..3).forEach { depth -> FilterChip(selected = state.memoryTraceDepth == depth, onClick = { vm.setMemoryTraceDepth(depth) }, label = { Text("${depth} 跳") }) }
                     OutlinedButton(onClick = { seenLiveAt = System.currentTimeMillis(); liveDialog = true }) {
                         val unseen = remember(state.memoryLiveTraces, seenLiveAt) {
                             state.memoryLiveTraces.count { it.receivedAt > seenLiveAt }
                         }
-                        Text("Live ${state.memoryLiveTraces.size}" + if (unseen > 0) " · $unseen new" else "")
+                        Text("实时 ${state.memoryLiveTraces.size}" + if (unseen > 0) " · 新增 $unseen" else "")
                     }
-                    if (trace != null) TextButton(onClick = { vm.selectMemoryTrace(null); selectedId = null }) { Text("Clear") }
+                    if (trace != null) TextButton(onClick = { vm.selectMemoryTrace(null); selectedId = null }) { Text("清空") }
                 }
             }
         }
@@ -167,35 +167,51 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
         if (trace != null) {
             item(key = "trace-controls") {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { playhead = 0; playing = false }) { Text("↺ Reset") }
-                    TextButton(onClick = { playhead = (playhead - 1).coerceAtLeast(0); playing = false }, enabled = playhead > 0) { Text("‹ Step") }
-                    Button(onClick = { if (playhead >= maxDepth) playhead = 0; playing = !playing }) { Text(if (playing) "❚❚ Pause" else "▶ Play") }
-                    TextButton(onClick = { playhead = (playhead + 1).coerceAtMost(maxDepth); playing = false }, enabled = playhead < maxDepth) { Text("Step ▶") }
-                    TextButton(onClick = { playhead = maxDepth; playing = false }) { Text("Reveal all") }
-                    listOf(1700, 950, 480).forEachIndexed { i, ms -> FilterChip(speed == ms, { speed = ms }, label = { Text(listOf("Slow", "Normal", "Fast")[i]) }) }
-                    Text("${if (playhead == 0) "Seeds" else "Depth $playhead"} of $maxDepth · ${revealedDepth.size} touched", color = CloverText3, style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = { playhead = 0; playing = false }) {
+                        Icon(Icons.Outlined.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("重置")
+                    }
+                    TextButton(onClick = { playhead = (playhead - 1).coerceAtLeast(0); playing = false }, enabled = playhead > 0) {
+                        Icon(Icons.Outlined.SkipPrevious, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("上一步")
+                    }
+                    Button(onClick = { if (playhead >= maxDepth) playhead = 0; playing = !playing }) {
+                        Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (playing) "暂停" else "播放")
+                    }
+                    TextButton(onClick = { playhead = (playhead + 1).coerceAtMost(maxDepth); playing = false }, enabled = playhead < maxDepth) {
+                        Text("下一步")
+                        Spacer(Modifier.width(2.dp))
+                        Icon(Icons.Outlined.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    TextButton(onClick = { playhead = maxDepth; playing = false }) { Text("展开全部") }
+                    listOf(1700, 950, 480).forEachIndexed { i, ms -> FilterChip(speed == ms, { speed = ms }, label = { Text(listOf("慢速", "常速", "快速")[i]) }) }
+                    Text("${if (playhead == 0) "起点" else "第 $playhead 跳"} / 共 $maxDepth · 触达 ${revealedDepth.size}", color = colors.text3, style = MaterialTheme.typography.labelMedium)
                 }
             }
             item(key = "trace-layers") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TraceLayerRow("Seeds", trace.seeds.joinToString(" · ") { it.ref ?: it.id }, playhead == 0) { playhead = 0; playing = false }
+                    TraceLayerRow("起点", trace.seeds.joinToString(" · ") { it.ref ?: it.id }, playhead == 0) { playhead = 0; playing = false }
                     (1..maxDepth).forEach { depth ->
                         val hops = trace.hops.filter { it.depth == depth }
-                        TraceLayerRow("Depth $depth", hops.joinToString(" · ") { "${it.fromRef ?: it.fromId} → ${it.toRef ?: it.toId}" }.ifBlank { "(no new notes at this depth)" }, playhead == depth) { playhead = depth; playing = false }
+                        TraceLayerRow("第 $depth 跳", hops.joinToString(" · ") { "${it.fromRef ?: it.fromId} → ${it.toRef ?: it.toId}" }.ifBlank { "（该跳无新增笔记）" }, playhead == depth) { playhead = depth; playing = false }
                     }
                 }
             }
             if (offGraphTraceNodes.isNotEmpty()) item(key = "off-graph") {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Off graph", color = CloverText3, style = MaterialTheme.typography.labelSmall)
+                    Text("图外节点", color = colors.text3, style = MaterialTheme.typography.labelSmall)
                     offGraphTraceNodes.forEach { node -> AssistChip(onClick = { selectedId = node.id }, label = { Text(node.ref ?: node.id, maxLines = 1) }) }
                 }
             }
         }
         item(key = "graph-search") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BasicTextField(value = graphSearch, onValueChange = { graphSearch = it }, singleLine = true, cursorBrush = SolidColor(CloverAccent), textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface), modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(CloverSurface2).padding(10.dp), decorationBox = { inner -> if (graphSearch.isBlank()) Text("搜索标题、分类或标签", color = CloverText3); inner() })
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(state.memoryGraphIsolated, vm::setMemoryGraphIsolated); Text("Isolated", style = MaterialTheme.typography.labelMedium) }
+                BasicTextField(value = graphSearch, onValueChange = { graphSearch = it }, singleLine = true, cursorBrush = SolidColor(colors.accent), textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface), modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(colors.surface2).padding(10.dp), decorationBox = { inner -> if (graphSearch.isBlank()) Text("搜索标题、分类或标签", color = colors.text3); inner() })
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(state.memoryGraphIsolated, vm::setMemoryGraphIsolated); Text("孤立节点", style = MaterialTheme.typography.labelMedium) }
             }
         }
         state.memoryError?.let { error -> item(key = "memory-error") { ErrorLine(error) } }
@@ -218,89 +234,91 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
     }
     if (liveDialog) AlertDialog(
         onDismissRequest = { liveDialog = false },
-        title = { Text("Live recall traces") },
+        title = { Text("实时召回轨迹") },
         text = {
-            if (state.memoryLiveTraces.isEmpty()) Text("No recalls observed yet. Ask the agent something that touches memory.")
+            if (state.memoryLiveTraces.isEmpty()) Text("暂无召回记录。先在对话中触发一次记忆检索再看。")
             else LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 items(state.memoryLiveTraces) { item ->
                     TextButton(onClick = { vm.selectMemoryTrace(item.trace); selectedId = null; liveDialog = false }) {
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
-                            Text(item.trace.query.ifBlank { "(empty query)" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("${item.trace.results.size} hits · depth ${item.trace.graphDepth} · ${relativeTime(item.receivedAt)}", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                            Text(item.trace.query.ifBlank { "（空查询）" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${item.trace.results.size} 条命中 · ${item.trace.graphDepth} 跳 · ${relativeTime(item.receivedAt)}", style = MaterialTheme.typography.labelSmall, color = colors.text3)
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { liveDialog = false }) { Text("Close") } },
+        confirmButton = { TextButton(onClick = { liveDialog = false }) { Text("关闭") } },
     )
 }
-
-private fun traceColor(depth: Int) = when (depth) { 0 -> Color(0xFF70D7BD); 1 -> Color(0xFFFFC66D); 2 -> Color(0xFFFF8E6E); else -> Color(0xFFD38BFF) }
 
 @Composable
 private fun LegendDot(label: String, color: Color, dashed: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(Modifier.size(9.dp).clip(RoundedCornerShape(50)).background(if (dashed) Color.Transparent else color).then(if (dashed) Modifier.border(1.dp, color, RoundedCornerShape(50)) else Modifier))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
     }
 }
 
 @Composable
 private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, neighbors: List<MemoryGraphNode>, onSelect: (String) -> Unit, modifier: Modifier = Modifier, bounded: Boolean = false) {
+    val colors = cloverColors()
     var showAllNeighbors by remember(node?.id) { mutableStateOf(false) }
     Column(
-        modifier.shadow(2.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
-            .background(CloverSurface)
+        modifier.shadow(2.dp, MaterialTheme.shapes.large).clip(MaterialTheme.shapes.large)
+            .background(colors.surface)
             .then(if (bounded) Modifier.verticalScroll(rememberScrollState()) else Modifier)
             .padding(16.dp),
     ) {
         if (node == null && traceNode == null) {
-            Text("Node details", style = MaterialTheme.typography.titleSmall)
+            Text("节点详情", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(8.dp))
-            Text("Tap a node to inspect its note, trace scores, and connected neighbours. Pinch to zoom; drag to pan.", color = CloverText3, style = MaterialTheme.typography.bodySmall)
+            Text("点击节点查看笔记内容、召回得分与关联邻居；支持双指缩放与拖拽平移。", color = colors.text3, style = MaterialTheme.typography.bodySmall)
             return@Column
         }
         val title = node?.title ?: traceNode?.ref ?: traceNode?.id.orEmpty()
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
         if (node != null) {
-            DetailValue("Links", (node.degree ?: 0).toString())
-            node.category?.let { DetailValue("Category", it) }
-            node.tier?.let { DetailValue("Tier", it) }
-            node.importance?.let { DetailValue("Importance", "%.2f".format(it)) }
-            if (node.resolved == false) DetailValue("Status", "No note yet")
-            node.path?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = CloverText3, modifier = Modifier.padding(vertical = 5.dp)) }
+            DetailValue("连线", (node.degree ?: 0).toString())
+            node.category?.let { DetailValue("分类", it) }
+            node.tier?.let { DetailValue("层级", it) }
+            node.importance?.let { DetailValue("重要度", "%.2f".format(it)) }
+            if (node.resolved == false) DetailValue("状态", "尚未建笔记")
+            node.path?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.text3, modifier = Modifier.padding(vertical = 5.dp)) }
             FlowTags(node.tags)
-        } else Text("Not in the current graph view", color = CloverText3, style = MaterialTheme.typography.bodySmall)
+        } else Text("不在当前图谱视图内", color = colors.text3, style = MaterialTheme.typography.bodySmall)
         if (traceNode != null) {
-            Text("This trace", style = MaterialTheme.typography.labelLarge, color = CloverAccent, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
-            traceNode.score?.let { DetailValue("Score", "%.3f".format(it)) }
-            traceNode.directScore?.let { DetailValue("Direct", "%.3f".format(it)) }
-            traceNode.graphScore?.let { DetailValue("Graph boost", "%.3f".format(it)) }
-            traceNode.contentPreview?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = CloverText2, maxLines = 5, overflow = TextOverflow.Ellipsis) }
+            Text("本次召回", style = MaterialTheme.typography.labelLarge, color = colors.accent, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+            traceNode.score?.let { DetailValue("总分", "%.3f".format(it)) }
+            traceNode.directScore?.let { DetailValue("直接匹配", "%.3f".format(it)) }
+            traceNode.graphScore?.let { DetailValue("图谱增益", "%.3f".format(it)) }
+            traceNode.contentPreview?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.text2, maxLines = 5, overflow = TextOverflow.Ellipsis) }
         }
         if (neighbors.isNotEmpty()) {
-            Text("Connected to ${neighbors.size}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
+            Text("关联节点（${neighbors.size}）", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
             Column {
                 (if (showAllNeighbors) neighbors.take(40) else neighbors.take(6)).forEach { neighbor -> TextButton(onClick = { onSelect(neighbor.id) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                     Text(neighbor.title ?: neighbor.id, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Start)
-                    Text("${neighbor.degree ?: 0}", color = CloverText3)
+                    Text("${neighbor.degree ?: 0}", color = colors.text3)
                 } }
                 if (neighbors.size > 6) TextButton(onClick = { showAllNeighbors = !showAllNeighbors }) {
-                    Text(if (showAllNeighbors) "Show fewer" else "Show more · ${neighbors.size - 6} remaining")
+                    Text(if (showAllNeighbors) "收起" else "展开更多 · 还有 ${neighbors.size - 6} 个")
                 }
-                if (showAllNeighbors && neighbors.size > 40) Text("Showing first 40 of ${neighbors.size}", color = CloverText3, style = MaterialTheme.typography.labelSmall)
+                if (showAllNeighbors && neighbors.size > 40) Text("仅展示前 40 / ${neighbors.size} 个", color = colors.text3, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
 }
 
-@Composable private fun DetailValue(label: String, value: String) { Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, color = CloverText3, style = MaterialTheme.typography.labelSmall); Text(value, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+@Composable private fun DetailValue(label: String, value: String) { Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, color = cloverColors().text3, style = MaterialTheme.typography.labelSmall); Text(value, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
 
 @Composable private fun FlowTags(tags: List<String>) { if (tags.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) { tags.forEach { MetaChip("#$it") } } }
 
-@Composable private fun TraceLayerRow(title: String, content: String, selected: Boolean, onClick: () -> Unit) { Surface(onClick = onClick, color = if (selected) CloverAccent.copy(alpha = .12f) else CloverSurface2, shape = RoundedCornerShape(8.dp)) { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { Text(title, fontWeight = FontWeight.SemiBold, color = CloverAccent, style = MaterialTheme.typography.labelSmall); Text(content.ifBlank { "(none matched directly)" }, color = CloverText2, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) } } }
+@Composable private fun TraceLayerRow(title: String, content: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = cloverColors()
+    Surface(onClick = onClick, color = if (selected) colors.accent.copy(alpha = .12f) else colors.surface2, shape = MaterialTheme.shapes.extraSmall) { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { Text(title, fontWeight = FontWeight.SemiBold, color = colors.accent, style = MaterialTheme.typography.labelSmall); Text(content.ifBlank { "（无直接匹配）" }, color = colors.text2, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+}
 
 private fun LazyListScope.memoryRecallItems(state: AppUiState, vm: AppViewModel) {
     item(key = "recall-search") { RecallSearchBar(state.memoryQuery, state.memoryEntries.size, vm) }
@@ -327,16 +345,17 @@ private fun LazyListScope.memoryRecallItems(state: AppUiState, vm: AppViewModel)
 }
 
 @Composable private fun RecallSearchBar(query: String, count: Int, vm: AppViewModel) {
+    val colors = cloverColors()
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BasicTextField(value = query, onValueChange = vm::updateMemoryQuery, singleLine = true, cursorBrush = SolidColor(CloverAccent), textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { vm.refreshMemory() }), modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(CloverSurface2).padding(10.dp), decorationBox = { inner -> if (query.isBlank()) Text("输入要召回的内容", color = CloverText3); inner() })
-        IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Search, contentDescription = "Recall") }
-        Text("$count results", style = MaterialTheme.typography.titleSmall, color = CloverText2)
+        BasicTextField(value = query, onValueChange = vm::updateMemoryQuery, singleLine = true, cursorBrush = SolidColor(colors.accent), textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { vm.refreshMemory() }), modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(colors.surface2).padding(10.dp), decorationBox = { inner -> if (query.isBlank()) Text("输入要召回的内容", color = colors.text3); inner() })
+        IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Search, contentDescription = "召回") }
+        Text("$count 条", style = MaterialTheme.typography.titleSmall, color = colors.text2)
     }
 }
 
-private fun relativeTime(time: Long): String { val seconds = ((System.currentTimeMillis() - time).coerceAtLeast(0) / 1000).toInt(); return when { seconds < 60 -> "${seconds}s ago"; seconds < 3600 -> "${seconds / 60}m ago"; else -> "${seconds / 3600}h ago" } }
+private fun relativeTime(time: Long): String { val seconds = ((System.currentTimeMillis() - time).coerceAtLeast(0) / 1000).toInt(); return when { seconds < 60 -> "${seconds}秒前"; seconds < 3600 -> "${seconds / 60}分钟前"; else -> "${seconds / 3600}小时前" } }
 
-@Composable private fun StatPill(label: String, value: String) { Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) { Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3); Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) } }
+@Composable private fun StatPill(label: String, value: String) { Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) { Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3); Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) } }
 
 internal fun memoryCardKey(entry: MemoryEntry, index: Int): String {
     val id = entry.id?.trim().orEmpty()
@@ -357,23 +376,24 @@ internal fun memoryCardKey(entry: MemoryEntry, index: Int): String {
             },
         )
     }
+    val colors = cloverColors()
     CloverCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(entry.category ?: "memory", style = MaterialTheme.typography.labelLarge, color = CloverAccent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(entry.category ?: "记忆", style = MaterialTheme.typography.labelLarge, color = colors.accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             if (onHide != null) {
                 IconButton(onClick = { confirmHide = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除记忆", modifier = Modifier.size(16.dp), tint = CloverText3)
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除记忆", modifier = Modifier.size(16.dp), tint = colors.text3)
                 }
             }
             entry.tier?.let { MetaChip(it) }
-            entry.importance?.let { Spacer(Modifier.width(6.dp)); MetaChip("imp ${"%.1f".format(it)}") }
+            entry.importance?.let { Spacer(Modifier.width(6.dp)); MetaChip("重要度 ${"%.1f".format(it)}") }
         }
-        Text(entry.content.orEmpty().ifBlank { "(empty)" }, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        Text(entry.content.orEmpty().ifBlank { "（空）" }, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
         if (entry.tags.isNotEmpty() || entry.stateKey != null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 entry.tags.forEach { MetaChip(it) }; entry.stateKey?.let { MetaChip("$it=${entry.stateValue ?: "?"}") }
             }
         }
-        entry.id?.let { Text(it.take(12), style = MaterialTheme.typography.labelSmall, color = CloverText3) }
+        entry.id?.let { Text(it.take(12), style = MaterialTheme.typography.labelSmall, color = colors.text3) }
     }
 }

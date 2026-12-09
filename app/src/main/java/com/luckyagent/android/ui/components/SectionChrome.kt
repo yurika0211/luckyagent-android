@@ -42,8 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import androidx.compose.ui.graphics.Color
+import com.luckyagent.android.ui.theme.cloverColors
 
 val LocalOpenNavigationDrawer = compositionLocalOf<(() -> Unit)?> { null }
 
@@ -69,6 +69,7 @@ fun ScreenHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val openNavigation = LocalOpenNavigationDrawer.current
+    val colors = cloverColors()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface.copy(alpha = LocalSurfaceOpacity.current.chrome),
@@ -88,7 +89,7 @@ fun ScreenHeader(
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
                     openNavigation != null -> IconButton(onClick = openNavigation) {
-                        Icon(Icons.Outlined.Menu, contentDescription = "Open navigation", tint = CloverText2)
+                        Icon(Icons.Outlined.Menu, contentDescription = "Open navigation", tint = colors.text2)
                     }
                     else -> Spacer(Modifier.width(12.dp))
                 }
@@ -109,7 +110,7 @@ fun ScreenHeader(
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = CloverText3,
+                            color = colors.text3,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -147,9 +148,11 @@ fun CloverCard(
         )
     }
     if (onClick != null) {
-        Surface(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, color = color, border = border, content = body)
+        val colors = cloverColors()
+    Surface(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, color = color, border = border, content = body)
     } else {
-        Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = color, border = border, content = body)
+        val colors = cloverColors()
+    Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = color, border = border, content = body)
     }
 }
 
@@ -178,7 +181,7 @@ fun CardTitleRow(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
+                    color = cloverColors().text3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -193,6 +196,7 @@ fun CardTitleRow(
 
 @Composable
 fun MetaChip(text: String, modifier: Modifier = Modifier) {
+    val colors = cloverColors()
     Surface(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.60f),
@@ -203,7 +207,7 @@ fun MetaChip(text: String, modifier: Modifier = Modifier) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = CloverText2,
+            color = cloverColors().text2,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
@@ -240,7 +244,7 @@ fun EmptyState(
         Text(
             body,
             style = MaterialTheme.typography.bodyMedium,
-            color = CloverText2,
+            color = cloverColors().text2,
             textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else null,
         )
         if (actionLabel != null && onAction != null) TextButton(onClick = onAction) { Text(actionLabel) }
@@ -262,7 +266,7 @@ fun DetailDisclosure(label: String, value: String?, json: Boolean = false, previ
         }.getOrDefault(value) else value
     }
     Column(Modifier.fillMaxWidth()) {
-        if (!expanded && previewLines > 0) Text(value, maxLines = previewLines, overflow = TextOverflow.Ellipsis, color = CloverText2)
+        if (!expanded && previewLines > 0) Text(value, maxLines = previewLines, overflow = TextOverflow.Ellipsis, color = cloverColors().text2)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { expanded = !expanded }, modifier = Modifier.weight(1f)) {
                 Text(if (expanded) "收起 $label" else "查看$label")
@@ -284,10 +288,11 @@ fun StatusChip(status: String, label: String = statusChipLabel(status)) {
     val tone = statusChipTone(status, label)
     val color = when (tone) {
         StatusChipTone.Error -> MaterialTheme.colorScheme.error
-        StatusChipTone.Warning -> com.luckyagent.android.ui.theme.CloverWarning
+        StatusChipTone.Warning -> cloverColors().warning
         StatusChipTone.Positive -> MaterialTheme.colorScheme.primary
         StatusChipTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val colors = cloverColors()
     Surface(color = color.copy(alpha = .1f), shape = RoundedCornerShape(999.dp)) {
         Text(label, color = color, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
     }

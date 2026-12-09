@@ -39,7 +39,7 @@ import com.luckyagent.android.ui.theme.*
 @Composable
 fun MarkdownText(
     markdown: String,
-    color: Color = CloverText,
+    color: Color = cloverColors().text,
     modifier: Modifier = Modifier,
     imageHeaders: Map<String, String> = emptyMap(),
     imageBaseUrl: String = "",
@@ -156,7 +156,7 @@ private fun MarkdownBlock(
                     )
                 }
                 MdBlock.IncompleteTable -> Unit
-                is MdBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 10.dp), color = CloverLine)
+                is MdBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 10.dp), color = cloverColors().line)
                 is MdBlock.Math -> if (active) {
                     LatexView(block.latex, block.display, color, Modifier.fillMaxWidth())
                 } else {
@@ -246,7 +246,7 @@ private fun MarkdownTable(
     imageBaseUrl: String,
     richNodes: Map<String, List<HtmlNode>>,
 ) {
-    val grid = CloverLine
+    val grid = cloverColors().line
     Column(
         Modifier
             .fillMaxWidth()
@@ -305,15 +305,16 @@ private fun MarkdownTable(
 
 @Composable
 private fun HeavyBlockPlaceholder(label: String) {
+    val colors = cloverColors()
     Text(
         label,
-        color = CloverText2,
+        color = colors.text2,
         style = MaterialTheme.typography.bodySmall,
         maxLines = 2,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .background(CloverBgSide, RoundedCornerShape(8.dp))
+            .background(colors.bgSide, MaterialTheme.shapes.extraSmall)
             .padding(10.dp),
     )
 }
@@ -324,16 +325,17 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier) {
     // long reply expensive to scroll; the message body stays selectable.
     // A horizontal scroller is only worth it when a line can actually overflow.
     // Short fences used to pay for one on every block.
+    val colors = cloverColors()
     val wide = remember(source) { source.lineSequence().any { it.length > 72 } }
     val scroll = if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier
     Text(
         source,
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, color = CloverText2),
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, color = colors.text2),
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .background(CloverBgSide, RoundedCornerShape(8.dp))
-            .border(1.dp, CloverLine, RoundedCornerShape(8.dp))
+            .background(colors.bgSide, MaterialTheme.shapes.extraSmall)
+            .border(1.dp, colors.line, MaterialTheme.shapes.extraSmall)
             .then(scroll)
             .padding(10.dp),
     )
@@ -374,21 +376,23 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
             contentDescription = alt,
             onError = { failed = true },
             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 480.dp).padding(vertical = 6.dp))
-        else -> Text(alt.ifBlank { "图片无法加载" }, style = MaterialTheme.typography.bodySmall, color = CloverText2)
+        else -> Text(alt.ifBlank { "图片无法加载" }, style = MaterialTheme.typography.bodySmall, color = cloverColors().text2)
     }
 }
 
 @Composable
 internal fun htmlColorPalette(): Map<String, Color> {
+    val colors = cloverColors()
     val primary = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val error = MaterialTheme.colorScheme.error
-    return remember(primary, muted, error) {
+    val warning = colors.warning
+    return remember(primary, muted, error, warning) {
         mapOf(
             "accent" to primary,
             "muted" to muted,
-            "success" to CloverAccent,
-            "warning" to CloverWarning,
+            "success" to primary,
+            "warning" to warning,
             "error" to error,
         )
     }

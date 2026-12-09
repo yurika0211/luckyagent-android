@@ -24,9 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.luckyagent.android.ui.theme.CloverLine
-import com.luckyagent.android.ui.theme.CloverText
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -76,12 +74,13 @@ internal fun LinkPreviewCard(url: String, onOpen: () -> Unit) {
     LaunchedEffect(url) { preview = fetchLinkPreview(url) }
     val card = preview ?: return
     val context = LocalContext.current
+    val colors = cloverColors()
     Column(
         Modifier
             .fillMaxWidth()
             .padding(top = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(CloverLine.copy(alpha = 0.35f))
+            .clip(MaterialTheme.shapes.small)
+            .background(colors.line.copy(alpha = 0.35f))
             .clickable(onClick = onOpen),
     ) {
         card.image?.let { image ->
@@ -94,11 +93,11 @@ internal fun LinkPreviewCard(url: String, onOpen: () -> Unit) {
         }
         Column(Modifier.padding(10.dp)) {
             if (card.site.isNotBlank()) {
-                Text(card.site, color = CloverText3, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                Text(card.site, color = colors.text3, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
-            Text(card.title, color = CloverText, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(card.title, color = colors.text, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (card.description.isNotBlank()) {
-                Text(card.description, color = CloverText3, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(card.description, color = colors.text3, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
     }

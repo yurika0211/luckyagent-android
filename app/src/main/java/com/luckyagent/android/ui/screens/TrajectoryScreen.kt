@@ -50,16 +50,11 @@ import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.DetailDisclosure
 import com.luckyagent.android.ui.components.StatusChip
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverLeaf
-import com.luckyagent.android.ui.theme.CloverSurface2
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 
 @Composable
 fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
+    val colors = cloverColors()
     val trace = state.trajectory
     val records = remember(trace, state.trajectoryFilter, state.trajectoryQuery, state.hiddenSessionCards, state.settings.sessionId) {
         val q = state.trajectoryQuery.trim().lowercase()
@@ -94,7 +89,7 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
             onBack = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
             actions = {
                 IconButton(onClick = vm::refreshTrajectory) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
@@ -102,7 +97,7 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
         if (state.trajectoryLoading) {
             Text(
                 "正在读取本轮轨迹",
-                color = CloverText2,
+                color = colors.text2,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
@@ -153,17 +148,17 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
             value = state.trajectoryQuery,
             onValueChange = vm::updateTrajectoryQuery,
             singleLine = true,
-            cursorBrush = SolidColor(CloverAccent),
+            cursorBrush = SolidColor(colors.accent),
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(CloverSurface2)
+                .clip(MaterialTheme.shapes.small)
+                .background(colors.surface2)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             decorationBox = { inner ->
                 if (state.trajectoryQuery.isEmpty()) {
-                    Text("搜索工具、参数或结果", color = CloverText3)
+                    Text("搜索工具、参数或结果", color = colors.text3)
                 }
                 inner()
             },
@@ -190,7 +185,7 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
                         Icon(
                             Icons.Outlined.PlaylistRemove,
                             contentDescription = null,
-                            tint = CloverText3,
+                            tint = colors.text3,
                             modifier = Modifier.size(48.dp),
                         )
                     },
@@ -236,7 +231,7 @@ private fun SummaryStat(label: String, value: String, modifier: Modifier = Modif
     Column(
         modifier.padding(horizontal = 8.dp, vertical = 10.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
         Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -263,6 +258,7 @@ private fun TrajectoryEventCard(
             },
         )
     }
+    val colors = cloverColors()
     val ok = record.success
     CloverCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -270,18 +266,18 @@ private fun TrajectoryEventCard(
                 Modifier
                     .size(10.dp)
                     .clip(CircleShape)
-                    .background(if (ok) CloverLeaf else CloverError),
+                    .background(if (ok) colors.leaf else colors.error),
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                record.name.ifBlank { "(unnamed tool)" },
+                record.name.ifBlank { "未命名工具" },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             if (onHide != null) {
                 IconButton(onClick = { confirmHide = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除轨迹", modifier = Modifier.size(16.dp), tint = CloverText3)
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除轨迹", modifier = Modifier.size(16.dp), tint = colors.text3)
                 }
             }
             StatusChip(if (ok) "success" else "failure")
@@ -291,12 +287,12 @@ private fun TrajectoryEventCard(
             }
         }
         if (!record.annotation.isNullOrBlank()) {
-            Text(record.annotation, color = CloverText2, style = MaterialTheme.typography.bodyMedium)
+            Text(record.annotation, color = colors.text2, style = MaterialTheme.typography.bodyMedium)
         }
-        DetailDisclosure("Arguments", record.arguments, json = true, previewLines = 2)
-        DetailDisclosure("Result", record.result, json = true, previewLines = 3)
+        DetailDisclosure("参数", record.arguments, json = true, previewLines = 2)
+        DetailDisclosure("结果", record.result, json = true, previewLines = 3)
         if (!record.error.isNullOrBlank()) {
-            Text(record.error, color = CloverError, style = MaterialTheme.typography.bodyMedium)
+            Text(record.error, color = colors.error, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

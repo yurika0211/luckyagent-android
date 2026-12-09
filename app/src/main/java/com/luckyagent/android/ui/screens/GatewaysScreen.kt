@@ -43,9 +43,7 @@ import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
 import com.luckyagent.android.ui.components.ErrorLine
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 
 private data class GatewayOption(
     val name: String,
@@ -59,15 +57,15 @@ private val gatewayOptions = listOf(
     GatewayOption(
         name = "telegram",
         label = "Telegram",
-        description = "Telegram bot",
-        configHint = "Token can be entered here or read from host config.",
+        description = "Telegram 机器人",
+        configHint = "可在此填写令牌，或直接读取电脑端配置。",
         needsToken = true,
     ),
-    GatewayOption("qqofficial", "QQ Official", "QQ 官方机器人", "Uses msg_gateway.qqofficial.* on the host."),
-    GatewayOption("napcat", "NapCat", "OneBot v11 reverse WebSocket", "Uses msg_gateway.napcat.* on the host."),
-    GatewayOption("feishu", "Feishu", "飞书机器人", "Uses msg_gateway.feishu.* on the host."),
-    GatewayOption("weixin", "Weixin", "微信 iLink bot", "Uses msg_gateway.weixin.* on the host."),
-    GatewayOption("openclawweixin", "OpenClaw Weixin", "OpenClaw account", "Uses the host OpenClaw account state."),
+    GatewayOption("qqofficial", "QQ Official", "QQ 官方机器人", "使用电脑端 msg_gateway.qqofficial.* 配置。"),
+    GatewayOption("napcat", "NapCat", "OneBot v11 反向 WebSocket", "使用电脑端 msg_gateway.napcat.* 配置。"),
+    GatewayOption("feishu", "飞书", "飞书机器人", "使用电脑端 msg_gateway.feishu.* 配置。"),
+    GatewayOption("weixin", "微信", "微信 iLink 机器人", "使用电脑端 msg_gateway.weixin.* 配置。"),
+    GatewayOption("openclawweixin", "OpenClaw 微信", "OpenClaw 账号", "使用电脑端 OpenClaw 账号状态。"),
 )
 
 @Composable
@@ -80,7 +78,8 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
         option to (statuses[option.name] ?: GatewayStatus(name = option.name, platform = option.name))
     } + state.gateways
         .filter { it.name.trim().lowercase() !in known }
-        .map { GatewayOption(it.name, it.name, "Host gateway", "Configured on the host.") to it }
+        .map { GatewayOption(it.name, it.name, "电脑端渠道", "已在电脑端配置。") to it }
+    val colors = cloverColors()
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
@@ -89,19 +88,19 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
             subtitle = "在已连接的电脑上启动或停止渠道",
             actions = {
                 IconButton(onClick = vm::refreshGateways, enabled = !state.gatewaysLoading && state.gatewayAction == null) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
 
         if (state.gatewaysLoading) {
-            Text("正在读取渠道", color = CloverText2, modifier = Modifier.padding(horizontal = 16.dp))
+            Text("正在读取渠道", color = colors.text2, modifier = Modifier.padding(horizontal = 16.dp))
         }
         state.gatewaysError?.let { ErrorLine(it) }
         state.gatewayActionError?.let { ErrorLine(it) }
         Text(
             "启动使用电脑上已有的配置。Telegram 可以在这里填令牌；缺配置时会说明要去电脑上补哪一项。",
-            color = CloverText3,
+            color = colors.text3,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
@@ -188,9 +187,9 @@ private fun EmptyGatewayState(vm: AppViewModel) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.Outlined.LinkOff, contentDescription = null, tint = CloverText3, modifier = Modifier.size(48.dp))
+        Icon(Icons.Outlined.LinkOff, contentDescription = null, tint = cloverColors().text3, modifier = Modifier.size(48.dp))
         Text("还没有渠道", style = MaterialTheme.typography.titleMedium)
-        Text("连上电脑后重试这一条。渠道会从已连接的服务读出来。", color = CloverText3)
+        Text("连上电脑后重试这一条。渠道会从已连接的服务读出来。", color = cloverColors().text3)
         TextButton(onClick = vm::refreshGateways) { Text("重试这一条") }
         TextButton(onClick = { vm.navigate(com.luckyagent.android.ui.AppDestination.Settings) }) { Text("打开设置") }
     }
@@ -205,6 +204,7 @@ private fun GatewayCard(
     onStart: () -> Unit,
     onStop: () -> Unit,
 ) {
+    val colors = cloverColors()
     CloverCard {
         CardTitleRow(
             title = option.label,
@@ -214,7 +214,7 @@ private fun GatewayCard(
             ).joinToString(" · "),
             trailing = { StatusChip(if (gateway.running) "running" else "stopped") },
         )
-        Text(option.configHint, color = CloverText3, style = MaterialTheme.typography.bodySmall)
+        Text(option.configHint, color = colors.text3, style = MaterialTheme.typography.bodySmall)
         gateway.stats?.let { stats ->
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -226,7 +226,7 @@ private fun GatewayCard(
             }
         }
         if (!gateway.error.isNullOrBlank()) {
-            Text(gateway.error, color = CloverError, style = MaterialTheme.typography.bodyMedium)
+            Text(gateway.error, color = colors.error, style = MaterialTheme.typography.bodyMedium)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (actionInFlight) {
@@ -242,7 +242,7 @@ private fun GatewayCard(
                 }
             }
             if (actionInFlight) {
-                Text("正在处理", color = CloverText2, style = MaterialTheme.typography.labelSmall)
+                Text("正在处理", color = colors.text2, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -251,7 +251,7 @@ private fun GatewayCard(
 @Composable
 private fun Stat(label: String, value: String) {
     Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
         Text(value, style = MaterialTheme.typography.titleSmall)
     }
 }

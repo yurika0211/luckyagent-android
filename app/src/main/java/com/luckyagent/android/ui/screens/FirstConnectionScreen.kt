@@ -29,9 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.components.StartupPhase
 import com.luckyagent.android.ui.components.StartupReconcileBar
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 
 @Composable
 fun FirstConnectionScreen(
@@ -47,6 +45,7 @@ fun FirstConnectionScreen(
         mutableStateOf(state.settings.apiBase.takeUnless { it.isBlank() }.orEmpty())
     }
     var key by rememberSaveable { mutableStateOf("") }
+    val colors = cloverColors()
     val probing = state.computerLink == ComputerLink.Checking
     val failed = state.computerLink == ComputerLink.Failed
     Column(
@@ -59,7 +58,7 @@ fun FirstConnectionScreen(
         Text("连接电脑", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         Text(
             "先扫电脑上的配对码，或填写地址和密钥。连上之后才能发消息。",
-            color = CloverText2,
+            color = colors.text2,
             style = MaterialTheme.typography.bodyMedium,
         )
         Button(onClick = onScan, enabled = !probing, modifier = Modifier.fillMaxWidth()) {
@@ -104,11 +103,11 @@ fun FirstConnectionScreen(
         if (failed) {
             Text(
                 state.connectionNotice ?: "没能连上这台电脑。可以重试、改地址或重新扫码。",
-                color = CloverError,
+                color = colors.error,
                 style = MaterialTheme.typography.bodyMedium,
             )
             state.healthText?.takeIf { it.isNotBlank() }?.let {
-                Text(it, color = CloverText3, style = MaterialTheme.typography.bodySmall)
+                Text(it, color = colors.text3, style = MaterialTheme.typography.bodySmall)
             }
             TextButton(onClick = onRetry, enabled = !probing) { Text("重试") }
             TextButton(onClick = { manual = true }, enabled = !probing) { Text("改地址") }

@@ -46,10 +46,7 @@ import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.StatusChip
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 
 @Composable
 fun CronScreen(state: AppUiState, vm: AppViewModel) {
@@ -88,16 +85,17 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
                 onRefresh = vm::refreshCronHistory,
             )
         } else if (state.cronExecutionId != null) {
+            val colors = cloverColors()
             CloverCard {
                 Text("定时执行", style = MaterialTheme.typography.titleSmall)
                 when {
-                    state.cronExecutionLoading -> Text("正在读取这次执行…", color = CloverText2)
-                    state.cronExecutionError != null -> Text(state.cronExecutionError!!, color = CloverError)
+                    state.cronExecutionLoading -> Text("正在读取这次执行…", color = colors.text2)
+                    state.cronExecutionError != null -> Text(state.cronExecutionError!!, color = colors.error)
                     state.cronExecution != null -> {
                         val execution = state.cronExecution!!
-                        Text("状态：${execution.status}", color = CloverText2)
+                        Text("状态：${execution.status}", color = colors.text2)
                         execution.result.ifBlank { execution.error }.takeIf { it.isNotBlank() }?.let {
-                            Text(it, color = CloverText2, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                            Text(it, color = colors.text2, maxLines = 5, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -106,7 +104,7 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
 
         when {
             state.cronLoading && state.cronJobs.isEmpty() -> {
-                Text("正在读取定时任务", color = CloverText2, modifier = Modifier.padding(16.dp))
+                Text("正在读取定时任务", color = cloverColors().text2, modifier = Modifier.padding(16.dp))
             }
             !state.cronLoading && state.cronJobs.isEmpty() -> {
                 EmptyState(
@@ -119,7 +117,7 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
                         Icon(
                             Icons.Outlined.EventBusy,
                             contentDescription = null,
-                            tint = CloverText3,
+                            tint = cloverColors().text3,
                             modifier = Modifier.size(48.dp),
                         )
                     },
@@ -201,6 +199,7 @@ private fun CronJobCard(
     onDelete: () -> Unit,
     busy: Boolean,
 ) {
+    val colors = cloverColors()
     CloverCard(onClick = onOpen) {
         CardTitleRow(
             title = job.name.ifBlank { job.id.ifBlank { "定时任务" } },
@@ -208,28 +207,28 @@ private fun CronJobCard(
             trailing = { StatusChip(job.status.ifBlank { "unknown" }) },
         )
         job.description.takeIf { it.isNotBlank() }?.let {
-            Text(it, color = CloverText2, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(it, color = colors.text2, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         val timing = listOfNotNull(
             job.nextRun?.let { "下次 ${formatCronTimestamp(it)}" },
             job.lastRun?.let { "上次 ${formatCronTimestamp(it)}" },
         ).joinToString(" · ")
         if (timing.isNotBlank()) {
-            Text(timing, color = CloverText3, style = MaterialTheme.typography.bodySmall)
+            Text(timing, color = colors.text3, style = MaterialTheme.typography.bodySmall)
         }
         job.metadata["session_id"]?.takeIf { it.isNotBlank() }?.let { sessionId ->
             val platform = job.metadata["platform"]?.takeIf { it.isNotBlank() } ?: "android"
             Text(
                 "结果发到 $platform · $sessionId",
-                color = CloverText3,
+                color = colors.text3,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetaChip("Runs ${job.runCount}")
-            if (job.errorCount > 0) MetaChip("Errors ${job.errorCount}")
+            MetaChip("运行 ${job.runCount}")
+            if (job.errorCount > 0) MetaChip("失败 ${job.errorCount}")
             job.metadata["mode"]?.takeIf { it.isNotBlank() }?.let { MetaChip(it) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -248,9 +247,9 @@ private fun CronJobCard(
             }
         }
         job.lastError?.takeIf { it.isNotBlank() }?.let {
-            Text(it, color = CloverError, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
-        Text("查看执行历史", color = CloverText3, style = MaterialTheme.typography.bodySmall)
+        Text("查看执行历史", color = colors.text3, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -261,6 +260,7 @@ private fun CronHistoryCard(
     onClose: () -> Unit,
     onRefresh: () -> Unit,
 ) {
+    val colors = cloverColors()
     CloverCard {
         CardTitleRow(
             title = "任务执行",
@@ -286,13 +286,13 @@ private fun CronHistoryCard(
         )
         when {
             state.cronHistoryError != null && state.cronHistory.isEmpty() -> {
-                Text(state.cronHistoryError!!, color = CloverError)
+                Text(state.cronHistoryError!!, color = colors.error)
             }
             state.cronHistoryLoading && state.cronHistory.isEmpty() -> {
-                Text("正在读取执行历史…", color = CloverText2)
+                Text("正在读取执行历史…", color = colors.text2)
             }
             state.cronHistory.isEmpty() -> {
-                Text("这条任务还没有执行记录。到点跑完一次后，每次执行都会记在这里。", color = CloverText2)
+                Text("这条任务还没有执行记录。到点跑完一次后，每次执行都会记在这里。", color = colors.text2)
             }
             else -> {
                 state.cronHistory.forEach { execution ->
@@ -301,7 +301,7 @@ private fun CronHistoryCard(
                         highlighted = execution.id == state.cronExecutionId,
                     )
                 }
-                state.cronHistoryError?.let { Text(it, color = CloverError) }
+                state.cronHistoryError?.let { Text(it, color = colors.error) }
             }
         }
     }
@@ -309,6 +309,7 @@ private fun CronHistoryCard(
 
 @Composable
 private fun CronHistoryRow(execution: CronExecution, highlighted: Boolean) {
+    val colors = cloverColors()
     val detail = execution.result.ifBlank { execution.error }
     Column(
         Modifier
@@ -322,19 +323,19 @@ private fun CronHistoryRow(execution: CronExecution, highlighted: Boolean) {
         ) {
             Text(
                 text = formatCronTimestamp(execution.scheduledAt),
-                color = if (highlighted) MaterialTheme.colorScheme.primary else CloverText2,
+                color = if (highlighted) MaterialTheme.colorScheme.primary else colors.text2,
                 style = MaterialTheme.typography.bodySmall,
             )
             StatusChip(execution.status)
             if (highlighted) {
-                Text("通知指向这一次", color = CloverText3, style = MaterialTheme.typography.labelSmall)
+                Text("通知指向这一次", color = colors.text3, style = MaterialTheme.typography.labelSmall)
             }
         }
         execution.finishedAt?.takeIf { it.isNotBlank() }?.let {
-            Text("结束 ${formatCronTimestamp(it)}", color = CloverText3, style = MaterialTheme.typography.labelSmall)
+            Text("结束 ${formatCronTimestamp(it)}", color = colors.text3, style = MaterialTheme.typography.labelSmall)
         }
         detail.takeIf { it.isNotBlank() }?.let {
-            Text(it, color = CloverText3, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(it, color = colors.text3, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -359,7 +360,7 @@ private fun CronCreateDialog(
         title = { Text("新建定时") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("任务会在已连接的电脑上运行。电脑关机或服务停止时不会执行。", color = CloverText2)
+                Text("任务会在已连接的电脑上运行。电脑关机或服务停止时不会执行。", color = cloverColors().text2)
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称（可选）") }, singleLine = true)
                 OutlinedTextField(value = schedule, onValueChange = { schedule = it }, label = { Text("何时发生") }, supportingText = { Text("例如：每天 09:00、每小时、每 30 分钟") }, singleLine = true)
                 OutlinedTextField(value = command, onValueChange = { command = it }, label = { Text("要做的事") }, minLines = 2)

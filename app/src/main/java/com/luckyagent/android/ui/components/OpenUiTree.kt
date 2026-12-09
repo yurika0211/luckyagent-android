@@ -26,11 +26,15 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -1372,8 +1376,12 @@ private fun OpenUiActions(
                         ),
                         border = if (selected) BorderStroke(1.dp, ion.clay) else BorderStroke(1.dp, ion.lineStrong),
                     ) {
+                        if (selected) {
+                            Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                        }
                         Text(
-                            if (selected) "✓ $label" else label,
+                            label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -1405,24 +1413,29 @@ private fun OpenUiActions(
                         ),
                         border = if (selected) BorderStroke(1.dp, ion.clay) else BorderStroke(1.dp, ion.lineStrong),
                     ) {
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
-                            Text(
-                                if (selected) "✓ $label" else label,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Start,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!hint.isNullOrBlank()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (selected) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
                                 Text(
-                                    hint,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
                                     textAlign = TextAlign.Start,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    color = if (selected) ion.onClay.copy(alpha = 0.82f) else ion.text3,
                                 )
+                                if (!hint.isNullOrBlank()) {
+                                    Text(
+                                        hint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        textAlign = TextAlign.Start,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (selected) ion.onClay.copy(alpha = 0.82f) else ion.text3,
+                                    )
+                                }
                             }
                         }
                     }

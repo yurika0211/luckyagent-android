@@ -17,8 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
-import com.luckyagent.android.ui.theme.CloverSurface
-import com.luckyagent.android.ui.theme.CloverText2
+import com.luckyagent.android.ui.theme.cloverColors
 import com.luckyagent.android.ui.util.TimelineRow
 import com.luckyagent.android.ui.util.floatingDateLabel
 import com.luckyagent.android.ui.util.visibleMessageDay
@@ -48,13 +47,14 @@ internal fun ChatFloatingDate(
         }
     }
     if (visible && label.isNotEmpty()) {
+        val colors = cloverColors()
         Text(
             label,
-            color = CloverText2,
+            color = colors.text2,
             style = MaterialTheme.typography.labelMedium,
             modifier = modifier.padding(top = 8.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(CloverSurface.copy(alpha = .94f))
+                .background(colors.surface.copy(alpha = .94f))
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         )
     }

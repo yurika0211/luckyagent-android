@@ -14,7 +14,7 @@ import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.luckyagent.android.ui.theme.CloverLine
+import com.luckyagent.android.ui.theme.cloverColors
 
 @Composable
 internal fun NativeHtmlContent(
@@ -101,10 +101,11 @@ private fun HtmlElementView(
         textDecoration = span.textDecoration ?: parent.textDecoration,
         textAlign = paragraph.textAlign,
     )
+    val line = cloverColors().line
     val foreground = span.color.takeIf { it != Color.Unspecified } ?: color
     when (node.tag) {
         "img" -> MarkdownImage(node.attributes["src"].orEmpty(), node.attributes["alt"].orEmpty(), headers, baseUrl)
-        "hr" -> HorizontalDivider(Modifier.padding(vertical = 8.dp), color = CloverLine)
+        "hr" -> HorizontalDivider(Modifier.padding(vertical = 8.dp), color = line)
         "pre" -> CodeText(htmlLiteralText(node.children))
         "details" -> {
             val summary = node.children.firstOrNull { it is HtmlNode.Element && it.tag == "summary" } as? HtmlNode.Element
@@ -137,7 +138,7 @@ private fun HtmlElementView(
                 else -> null
             }
             val modifier = Modifier.fillMaxWidth().padding(vertical = if (heading != null) 6.dp else 2.dp)
-                .then(if (node.tag == "blockquote") Modifier.border(1.dp, CloverLine).padding(8.dp) else Modifier)
+                .then(if (node.tag == "blockquote") Modifier.border(1.dp, line).padding(8.dp) else Modifier)
                 .then(if (span.background != Color.Unspecified) Modifier.background(span.background).padding(4.dp) else Modifier)
             Column(modifier) { HtmlFlow(node.children, foreground, headers, baseUrl,
                 if (heading != null) style.copy(fontSize = heading.fontSize, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) else style, details) }
@@ -153,12 +154,13 @@ private fun HtmlTable(
     fun rows(nodes: List<HtmlNode>): List<HtmlNode.Element> = nodes.filterIsInstance<HtmlNode.Element>().flatMap {
         when (it.tag) { "tr" -> listOf(it); "thead", "tbody", "tfoot" -> rows(it.children); else -> emptyList() }
     }
+    val line = cloverColors().line
     val rows = remember(node, details) { rows(node.children) }
     Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
         rows.forEach { row -> Row {
             row.children.filterIsInstance<HtmlNode.Element>().filter { it.tag == "td" || it.tag == "th" }.forEach { cell ->
                 val colspan = (cell.attributes["colspan"]?.toIntOrNull() ?: 1).coerceIn(1, 8)
-                Box(Modifier.width((160 * colspan).dp).border(1.dp, CloverLine).padding(8.dp)) {
+                Box(Modifier.width((160 * colspan).dp).border(1.dp, line).padding(8.dp)) {
                     HtmlElementView(cell, color, headers, baseUrl, style, details)
                 }
             }

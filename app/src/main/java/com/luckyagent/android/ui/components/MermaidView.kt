@@ -44,9 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.luckyagent.android.ui.theme.CloverBgSide
-import com.luckyagent.android.ui.theme.CloverLine
-import com.luckyagent.android.ui.theme.CloverText2
+import com.luckyagent.android.ui.theme.cloverColors
 import org.json.JSONObject
 
 private const val RENDER_TIMEOUT_MS = 3_000L
@@ -80,9 +78,10 @@ internal fun MermaidView(source: String) {
         SourceBlock(source)
         return
     }
-    val background = CloverBgSide.toArgb()
-    val foreground = CloverText2.toArgb()
-    val line = CloverLine.toArgb()
+    val colors = cloverColors()
+    val background = colors.bgSide.toArgb()
+    val foreground = colors.text2.toArgb()
+    val line = colors.line.toArgb()
     val density = LocalDensity.current
     val heightModifier = if (heightPx > 0) {
         val dp = with(density) { heightPx.toDp() }.coerceAtMost(480.dp)
@@ -97,8 +96,8 @@ internal fun MermaidView(source: String) {
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .then(heightModifier)
-            .background(CloverBgSide, RoundedCornerShape(8.dp))
-            .border(1.dp, CloverLine, RoundedCornerShape(8.dp))
+            .background(colors.bgSide, MaterialTheme.shapes.extraSmall)
+            .border(1.dp, colors.line, MaterialTheme.shapes.extraSmall)
             .verticalScroll(rememberScrollState()),
     ) {
         if (!expanded) {
@@ -124,7 +123,7 @@ internal fun MermaidView(source: String) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(CloverBgSide),
+                    .background(colors.bgSide),
             ) {
                 MermaidWebView(
                     source = source,
@@ -306,19 +305,20 @@ private fun hex(argb: Int): String = String.format("#%06X", argb and 0xFFFFFF)
 
 @Composable
 private fun SourceBlock(source: String) {
+    val colors = cloverColors()
     SelectionContainer {
         Text(
             text = source,
             style = MaterialTheme.typography.bodySmall.copy(
                 fontFamily = FontFamily.Monospace,
-                color = CloverText2,
+                color = colors.text2,
                 lineHeight = 18.sp,
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp)
-                .background(CloverBgSide, RoundedCornerShape(8.dp))
-                .border(1.dp, CloverLine, RoundedCornerShape(8.dp))
+                .background(colors.bgSide, MaterialTheme.shapes.extraSmall)
+                .border(1.dp, colors.line, MaterialTheme.shapes.extraSmall)
                 .horizontalScroll(rememberScrollState())
                 .padding(10.dp),
         )

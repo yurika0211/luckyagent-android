@@ -48,12 +48,7 @@ import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.DetailDisclosure
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverSurface2
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,6 +69,7 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
         }
     }
 
+    val colors = cloverColors()
     Column(
         Modifier
             .fillMaxSize(),
@@ -84,19 +80,19 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
             subtitle = state.skillsDir?.let { "目录 · $it" } ?: "已连接电脑上装好的技能",
             actions = {
                 IconButton(onClick = vm::refreshSkills) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
 
         if (state.skillsLoading) {
-            Text("正在读取技能", color = CloverText2, modifier = Modifier.padding(horizontal = 16.dp))
+            Text("正在读取技能", color = colors.text2, modifier = Modifier.padding(horizontal = 16.dp))
         }
         state.skillsError?.let { ErrorLine(it) }
 
         Text(
             "手机只查看已装技能。安装和启停仍在电脑上完成。",
-            color = CloverText3,
+            color = colors.text3,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
@@ -105,17 +101,17 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
             value = state.skillsQuery,
             onValueChange = vm::updateSkillsQuery,
             singleLine = true,
-            cursorBrush = SolidColor(CloverAccent),
+            cursorBrush = SolidColor(colors.accent),
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(CloverSurface2)
+                .clip(MaterialTheme.shapes.small)
+                .background(colors.surface2)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             decorationBox = { inner ->
                 if (state.skillsQuery.isEmpty()) {
-                    Text("搜索技能或工具", color = CloverText3)
+                    Text("搜索技能或工具", color = colors.text3)
                 }
                 inner()
             },
@@ -174,17 +170,18 @@ private fun skillIcon(skill: SkillSummary): androidx.compose.ui.graphics.vector.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SkillCard(skill: SkillSummary) {
+    val colors = cloverColors()
     CloverCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 skillIcon(skill),
                 contentDescription = null,
-                tint = CloverAccent,
+                tint = colors.accent,
                 modifier = Modifier.size(28.dp),
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                skill.name.ifBlank { "(unnamed)" },
+                skill.name.ifBlank { "未命名技能" },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
@@ -193,7 +190,7 @@ private fun SkillCard(skill: SkillSummary) {
         }
         val blurb = skill.summary?.takeIf { it.isNotBlank() } ?: skill.description
         if (!blurb.isNullOrBlank()) {
-            Text(blurb, color = CloverText2, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
+            Text(blurb, color = colors.text2, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
             if (skill.description != null && skill.description != blurb) {
                 DetailDisclosure("完整说明", skill.description, previewLines = 3)
             }
@@ -205,19 +202,19 @@ private fun SkillCard(skill: SkillSummary) {
             skill.version?.takeIf { it.isNotBlank() }?.let { MetaChip("v$it") }
             skill.author?.takeIf { it.isNotBlank() }?.let { MetaChip(it) }
             val toolCount = skill.toolCount ?: skill.tools.size
-            MetaChip("$toolCount tools")
-            if (skill.managed == true) MetaChip("managed")
-            if (skill.available == false) MetaChip("unavailable")
+            MetaChip("$toolCount 个工具")
+            if (skill.managed == true) MetaChip("托管")
+            if (skill.available == false) MetaChip("不可用")
             skill.aliases.take(4).forEach { MetaChip(it) }
         }
         if (skill.tools.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Tools", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                Text("包含工具", style = MaterialTheme.typography.labelSmall, color = colors.text3)
                 val toolText = skill.tools.joinToString("\n") { tool ->
                     buildString {
                         append(tool.fullName ?: tool.name)
-                        if (tool.enabled == false) append(" · off")
-                        if (tool.registered == false) append(" · missing")
+                        if (tool.enabled == false) append(" · 已停用")
+                        if (tool.registered == false) append(" · 未注册")
                     }
                 }
                 DetailDisclosure("工具列表（${skill.tools.size}）", toolText, previewLines = 4)
@@ -225,13 +222,13 @@ private fun SkillCard(skill: SkillSummary) {
         }
         if (skill.unhealthyTools.isNotEmpty()) {
             Text(
-                "Unhealthy: ${skill.unhealthyTools.joinToString()}",
-                color = CloverError,
+                "异常工具：${skill.unhealthyTools.joinToString()}",
+                color = colors.error,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
         if (!skill.error.isNullOrBlank()) {
-            Text(skill.error, color = CloverError, style = MaterialTheme.typography.bodyMedium)
+            Text(skill.error, color = colors.error, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

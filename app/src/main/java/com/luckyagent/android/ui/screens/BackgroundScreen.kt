@@ -61,13 +61,7 @@ import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverLeaf
-import com.luckyagent.android.ui.theme.CloverSurface2
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -133,6 +127,7 @@ fun BackgroundScreen(state: AppUiState, vm: AppViewModel) {
 
 @Composable
 private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSummary>, vm: AppViewModel) {
+    val colors = cloverColors()
     var canvasView by rememberSaveable { mutableStateOf(true) }
     var showFilters by rememberSaveable {
         mutableStateOf(state.backgroundFilter != BackgroundFilter.All || state.backgroundQuery.isNotBlank())
@@ -140,7 +135,7 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
     val hasFilter = state.backgroundFilter != BackgroundFilter.All || state.backgroundQuery.isNotBlank()
     state.backgroundError?.let { ErrorLine(it) }
     if (state.backgroundDetailLoading && state.selectedBackgroundTask == null) {
-        Text("正在加载任务详情…", color = CloverText2, modifier = Modifier.padding(horizontal = 16.dp))
+        Text("正在加载任务详情…", color = colors.text2, modifier = Modifier.padding(horizontal = 16.dp))
     }
     state.backgroundDetailError?.takeIf { state.selectedBackgroundTask == null }?.let { ErrorLine(it) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -181,16 +176,16 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
             value = state.backgroundQuery,
             onValueChange = vm::updateBackgroundQuery,
             singleLine = true,
-            cursorBrush = SolidColor(CloverAccent),
+            cursorBrush = SolidColor(colors.accent),
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(CloverSurface2)
+                .clip(MaterialTheme.shapes.small)
+                .background(colors.surface2)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             decorationBox = { inner ->
-                if (state.backgroundQuery.isEmpty()) Text("搜索任务、Worker 或状态", color = CloverText3)
+                if (state.backgroundQuery.isEmpty()) Text("搜索任务、Worker 或状态", color = colors.text3)
                 inner()
             },
         )
@@ -210,7 +205,7 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
 
     when {
         state.backgroundLoading && state.backgroundDashboard == null -> {
-            Text("正在读取后台任务", color = CloverText2, modifier = Modifier.padding(16.dp))
+            Text("正在读取后台任务", color = colors.text2, modifier = Modifier.padding(16.dp))
         }
         !state.backgroundLoading && tasks.isEmpty() && state.backgroundDashboard == null -> {
             EmptyState(
@@ -227,7 +222,7 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
                     Icon(
                         Icons.Outlined.HourglassEmpty,
                         contentDescription = null,
-                        tint = CloverText3,
+                        tint = colors.text3,
                         modifier = Modifier.size(48.dp),
                     )
                 },
@@ -246,7 +241,7 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
                 item(key = "runtime-workers") { BackgroundWorkers(state, vm) }
                 item(key = "runtime-heartbeat") { BackgroundHeartbeat(state) }
                 if (tasks.isEmpty()) item(key = "empty-tasks") {
-                    Text("当前筛选范围内没有任务。", color = CloverText3, modifier = Modifier.padding(12.dp))
+                    Text("当前筛选范围内没有任务。", color = colors.text3, modifier = Modifier.padding(12.dp))
                 }
                 items(tasks, key = { it.id }) { task ->
                     BackgroundTaskCard(
@@ -264,34 +259,35 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
 @Composable
 private fun BackgroundOverview(state: AppUiState, onOpenSettings: () -> Unit) {
     val dashboard = state.backgroundDashboard ?: return
+    val colors = cloverColors()
     CloverCard(Modifier.padding(vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             BackgroundStatusDot(if (dashboard.started) "running" else "stopped")
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text("Autonomy runtime", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("后台执行引擎", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (dashboard.started) "Workers are available for queued tasks" else "Runtime is stopped; monitoring is read-only",
+                    if (dashboard.started) "Worker 运行中，可承接排队任务" else "引擎已停止，当前为只读监控",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CloverText2,
+                    color = colors.text2,
                 )
             }
-            MetaChip(if (dashboard.started) "running" else "stopped")
+            StatusChip(if (dashboard.started) "running" else "stopped")
         }
         if (!dashboard.started) {
             TextButton(onClick = onOpenSettings) { Text("查看配置") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            BackgroundMetric("Ready", dashboard.queue.ready.toString())
-            BackgroundMetric("Running", dashboard.queue.inProgress.toString())
-            BackgroundMetric("Blocked", dashboard.queue.blocked.toString(), if (dashboard.queue.blocked > 0) CloverError else CloverText2)
-            BackgroundMetric("Done", dashboard.queue.done.toString(), CloverLeaf)
+            BackgroundMetric("待处理", dashboard.queue.ready.toString())
+            BackgroundMetric("运行中", dashboard.queue.inProgress.toString())
+            BackgroundMetric("阻塞", dashboard.queue.blocked.toString(), if (dashboard.queue.blocked > 0) colors.error else colors.text2)
+            BackgroundMetric("已完成", dashboard.queue.done.toString(), colors.leaf)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             BackgroundMetric("Workers", "${dashboard.pool.busyWorkers}/${dashboard.pool.workerCount}")
-            BackgroundMetric("Idle", dashboard.pool.idleWorkers.toString())
+            BackgroundMetric("空闲", dashboard.pool.idleWorkers.toString())
             Spacer(Modifier.weight(1f))
-            Text("Heartbeat ${formatBackgroundTime(dashboard.lastHeartbeat)}", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+            Text("心跳 ${formatBackgroundTime(dashboard.lastHeartbeat)}", style = MaterialTheme.typography.labelSmall, color = colors.text3)
         }
     }
 }
@@ -310,6 +306,7 @@ private fun BackgroundWorkers(state: AppUiState, vm: AppViewModel) {
 
 @Composable
 private fun BackgroundWorkerRow(worker: AutonomyWorker, onOpenSession: (String?) -> Unit) {
+    val colors = cloverColors()
     Row(verticalAlignment = Alignment.Top) {
         BackgroundStatusDot(worker.state)
         Spacer(Modifier.width(8.dp))
@@ -318,21 +315,21 @@ private fun BackgroundWorkerRow(worker: AutonomyWorker, onOpenSession: (String?)
             val currentTask = worker.currentTaskTitle?.takeIf { it.isNotBlank() }
                 ?: worker.currentTaskId?.takeIf { it.isNotBlank() }
             Text(
-                currentTask ?: "Idle",
+                currentTask ?: "空闲",
                 style = MaterialTheme.typography.bodySmall,
-                color = CloverText2,
+                color = colors.text2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Column(horizontalAlignment = Alignment.End) {
-            MetaChip(worker.state.ifBlank { "unknown" })
-            Text("${worker.taskCount} tasks", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+            StatusChip(worker.state.ifBlank { "unknown" })
+            Text("${worker.taskCount} 项任务", style = MaterialTheme.typography.labelSmall, color = colors.text3)
         }
     }
     worker.sessionId?.takeIf { it.isNotBlank() }?.let { sessionId ->
         TextButton(onClick = { onOpenSession(sessionId) }) {
-            Text("Open worker conversation")
+            Text("打开 Worker 对话")
         }
     }
 }
@@ -341,23 +338,24 @@ private fun BackgroundWorkerRow(worker: AutonomyWorker, onOpenSession: (String?)
 private fun BackgroundHeartbeat(state: AppUiState) {
     val events = state.backgroundDashboard?.heartbeatEvents.orEmpty().takeLast(3).asReversed()
     if (events.isEmpty()) return
+    val colors = cloverColors()
     CloverCard(Modifier.padding(vertical = 2.dp)) {
-        Text("Recent heartbeat", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("最近心跳", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         events.forEach { event ->
             Row(verticalAlignment = Alignment.Top) {
                 BackgroundStatusDot(event.mode)
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "${event.mode.ifBlank { "heartbeat" }} · pulled ${event.tasksPulled}",
+                        "${event.mode.ifBlank { "心跳" }} · 拉取 ${event.tasksPulled} 项",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     event.actions.firstOrNull()?.takeIf { it.isNotBlank() }?.let { action ->
-                        Text(action, style = MaterialTheme.typography.bodySmall, color = CloverText2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(action, style = MaterialTheme.typography.bodySmall, color = colors.text2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Text(formatBackgroundTime(event.timestamp), style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                Text(formatBackgroundTime(event.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.text3)
             }
         }
     }
@@ -370,6 +368,7 @@ private fun BackgroundTaskCard(
     onOpenSession: (() -> Unit)? = null,
     onHide: (() -> Unit)? = null,
 ) {
+    val colors = cloverColors()
     var confirmHide by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     if (confirmHide && onHide != null) {
         HideSessionCardDialog(
@@ -389,7 +388,7 @@ private fun BackgroundTaskCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onHide != null) {
                         IconButton(onClick = { confirmHide = true }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除后台", modifier = Modifier.size(16.dp), tint = CloverText3)
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除后台", modifier = Modifier.size(16.dp), tint = colors.text3)
                         }
                     }
                     StatusChip(task.state.ifBlank { "unknown" })
@@ -402,13 +401,13 @@ private fun BackgroundTaskCard(
             task.tags.firstOrNull()?.let { MetaChip(it) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            BackgroundMetric("Attempts", task.attempts.toString())
-            if (task.retries > 0) BackgroundMetric("Retries", task.retries.toString(), CloverError)
-            if (task.checkpointPresent) BackgroundMetric("Checkpoint", "saved", CloverAccent)
+            BackgroundMetric("尝试", task.attempts.toString())
+            if (task.retries > 0) BackgroundMetric("重试", task.retries.toString(), colors.error)
+            if (task.checkpointPresent) BackgroundMetric("检查点", "已保存", colors.accent)
             Spacer(Modifier.weight(1f))
-            Text(formatBackgroundTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall, color = CloverText3)
+            Text(formatBackgroundTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall, color = colors.text3)
         }
-        task.blockReason?.takeIf { it.isNotBlank() }?.let { Text(it, color = CloverError, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        task.blockReason?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.error, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         onOpenSession?.let { open ->
             TextButton(onClick = open, contentPadding = PaddingValues(horizontal = 0.dp)) {
                 Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -421,12 +420,13 @@ private fun BackgroundTaskCard(
 
 @Composable
 private fun BackgroundDetailContent(state: AppUiState, task: AutonomyTaskDetail, vm: AppViewModel) {
+    val colors = cloverColors()
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        if (state.backgroundDetailLoading) item { Text("Refreshing background task…", color = CloverText2) }
+        if (state.backgroundDetailLoading) item { Text("正在刷新后台任务…", color = colors.text2) }
         state.backgroundDetailError?.let { error -> item { ErrorLine(error, Modifier.padding(horizontal = 0.dp)) } }
         item {
             CloverCard {
@@ -435,39 +435,39 @@ private fun BackgroundDetailContent(state: AppUiState, task: AutonomyTaskDetail,
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(task.title.ifBlank { task.id }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text(task.id, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                        Text(task.id, style = MaterialTheme.typography.labelSmall, color = colors.text3)
                     }
-                    MetaChip(task.state.ifBlank { "unknown" })
+                    StatusChip(task.state.ifBlank { "unknown" })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetaChip(task.priority.ifBlank { "normal" })
                     task.assignedTo?.takeIf { it.isNotBlank() }?.let { MetaChip(it) }
-                    if (task.verified) MetaChip("verified")
+                    if (task.verified) MetaChip("已校验")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    BackgroundMetric("Attempts", task.attempts.toString())
-                    BackgroundMetric("Retries", task.retries.toString())
-                    BackgroundMetric("Continued", task.continuations.toString())
+                    BackgroundMetric("尝试", task.attempts.toString())
+                    BackgroundMetric("重试", task.retries.toString())
+                    BackgroundMetric("续跑", task.continuations.toString())
                 }
             }
         }
         task.description.takeIf { it.isNotBlank() }?.let { description ->
-            item { BackgroundDetailPayload("Description", description) }
+            item { BackgroundDetailPayload("任务说明", description) }
         }
         task.result?.takeIf { it.isNotBlank() }?.let { result ->
-            item { BackgroundDetailPayload("Result", result) }
+            item { BackgroundDetailPayload("结果", result) }
         }
         task.blockReason?.takeIf { it.isNotBlank() }?.let { reason ->
-            item { BackgroundDetailPayload("Block reason", reason, CloverError) }
+            item { BackgroundDetailPayload("阻塞原因", reason, colors.error) }
         }
         task.error?.takeIf { it.isNotBlank() }?.let { error ->
-            item { BackgroundDetailPayload("Error", error, CloverError) }
+            item { BackgroundDetailPayload("错误", error, colors.error) }
         }
         if (task.acceptanceCriteria.isNotEmpty()) {
-            item { BackgroundDetailPayload("Acceptance criteria", task.acceptanceCriteria.joinToString("\n")) }
+            item { BackgroundDetailPayload("验收标准", task.acceptanceCriteria.joinToString("\n")) }
         }
         if (task.operations.isNotEmpty()) {
-            item { Text("Operations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+            item { Text("操作记录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
             items(task.operations, key = { it.id }) { operation ->
                 CloverCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -475,17 +475,17 @@ private fun BackgroundDetailContent(state: AppUiState, task: AutonomyTaskDetail,
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(operation.name.ifBlank { operation.id }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(operation.id, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                            Text(operation.id, style = MaterialTheme.typography.labelSmall, color = colors.text3)
                         }
-                        MetaChip(operation.state.ifBlank { "unknown" })
+                        StatusChip(operation.state.ifBlank { "unknown" })
                     }
-                    operation.resolvedBy?.takeIf { it.isNotBlank() }?.let { Text("Resolved by $it", style = MaterialTheme.typography.labelSmall, color = CloverText3) }
+                    operation.resolvedBy?.takeIf { it.isNotBlank() }?.let { Text("处理人：$it", style = MaterialTheme.typography.labelSmall, color = colors.text3) }
                 }
             }
         }
         item {
             CloverCard {
-                BackgroundDetailPayload("Session", task.sessionId ?: "—")
+                BackgroundDetailPayload("会话", task.sessionId ?: "—")
                 task.executionSession()?.let { sessionId ->
                     TextButton(
                         onClick = { vm.openBackgroundSession(sessionId) },
@@ -495,22 +495,23 @@ private fun BackgroundDetailContent(state: AppUiState, task: AutonomyTaskDetail,
                         Spacer(Modifier.width(6.dp))
                         Text("打开结果")
                     }
-                } ?: Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = CloverText3)
-                BackgroundDetailPayload("Last activity", formatBackgroundTime(task.lastActivityAt))
-                BackgroundDetailPayload("Checkpoint", if (task.checkpointPresent) "Saved · ${formatBackgroundTime(task.checkpointAt)}" else "No checkpoint")
-                task.verification?.takeIf { it.isNotBlank() }?.let { BackgroundDetailPayload("Verification", it) }
+                } ?: Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = colors.text3)
+                BackgroundDetailPayload("最近活动", formatBackgroundTime(task.lastActivityAt))
+                BackgroundDetailPayload("检查点", if (task.checkpointPresent) "已保存 · ${formatBackgroundTime(task.checkpointAt)}" else "无检查点")
+                task.verification?.takeIf { it.isNotBlank() }?.let { BackgroundDetailPayload("校验结果", it) }
             }
         }
         if (task.metadata.isNotEmpty()) {
-            item { BackgroundDetailPayload("Metadata", task.metadata.entries.joinToString("\n") { "${it.key}: ${it.value}" }) }
+            item { BackgroundDetailPayload("元数据", task.metadata.entries.joinToString("\n") { "${it.key}: ${it.value}" }) }
         }
     }
 }
 
 @Composable
-private fun BackgroundMetric(label: String, value: String, color: Color = CloverText2) {
+private fun BackgroundMetric(label: String, value: String, color: Color = cloverColors().text2) {
+    val colors = cloverColors()
     Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.text3)
         Text(value, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -518,19 +519,20 @@ private fun BackgroundMetric(label: String, value: String, color: Color = Clover
 @Composable
 private fun BackgroundDetailPayload(label: String, value: String, color: Color = MaterialTheme.colorScheme.onSurface) {
     Column(Modifier.fillMaxWidth()) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
         Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), color = color)
     }
 }
 
 @Composable
 private fun BackgroundStatusDot(status: String) {
+    val colors = cloverColors()
     val normalized = status.lowercase()
     val color = when {
-        normalized == "done" -> CloverLeaf
-        normalized == "blocked" -> CloverError
-        normalized == "stopped" -> CloverText3
-        else -> CloverAccent
+        normalized == "done" -> colors.leaf
+        normalized == "blocked" -> colors.error
+        normalized == "stopped" -> colors.text3
+        else -> colors.accent
     }
     Box(Modifier.size(10.dp).clip(CircleShape).background(color))
 }

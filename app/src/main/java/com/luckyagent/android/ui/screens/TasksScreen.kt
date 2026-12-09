@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -70,13 +71,7 @@ import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.StatusChip
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverLeaf
-import com.luckyagent.android.ui.theme.CloverSurface2
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.cloverColors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -128,7 +123,7 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
             onBack = if (detail != null) vm::clearSelectedTask else ({ vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) }),
             actions = {
                 IconButton(onClick = { if (detail == null) vm.refreshTasks() else vm.selectTask(detail.root.summary.id) }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
@@ -143,6 +138,7 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
 
 @Composable
 private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: AppViewModel) {
+    val colors = cloverColors()
     state.tasksError?.let { ErrorLine(it) }
 
     val filters = listOf(
@@ -170,16 +166,16 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
         value = state.taskQuery,
         onValueChange = vm::updateTaskQuery,
         singleLine = true,
-        cursorBrush = SolidColor(CloverAccent),
+        cursorBrush = SolidColor(colors.accent),
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(CloverSurface2)
+            .clip(MaterialTheme.shapes.small)
+            .background(colors.surface2)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         decorationBox = { inner ->
-            if (state.taskQuery.isEmpty()) Text("搜索任务、代理或状态", color = CloverText3)
+            if (state.taskQuery.isEmpty()) Text("搜索任务、代理或状态", color = colors.text3)
             inner()
         },
     )
@@ -190,7 +186,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
 
     when {
         state.tasksLoading && state.tasks.isEmpty() -> {
-            Text("正在读取任务", color = CloverText2, modifier = Modifier.padding(16.dp))
+            Text("正在读取任务", color = colors.text2, modifier = Modifier.padding(16.dp))
         }
         !state.tasksLoading && tasks.isEmpty() -> {
             EmptyState(
@@ -207,7 +203,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
                     Icon(
                         Icons.Outlined.AssignmentLate,
                         contentDescription = null,
-                        tint = CloverText3,
+                        tint = colors.text3,
                         modifier = Modifier.size(48.dp),
                     )
                 },
@@ -224,7 +220,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
                 val running = tasks.filter { it.status.taskIsActive() && !it.status.taskNeedsAttention() }
                 val recent = tasks.filter { !it.status.taskNeedsAttention() && !it.status.taskIsActive() }
                 if (attention.isNotEmpty()) {
-                    item { TaskSectionHeader("Needs your attention", "Blocked or failed tasks") }
+                    item { TaskSectionHeader("需要处理", "阻塞或失败的任务") }
                     items(attention, key = { it.id }) { task ->
                         TaskSummaryCard(
                             task,
@@ -235,7 +231,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
                     }
                 }
                 if (running.isNotEmpty()) {
-                    item { TaskSectionHeader("In progress", "Work happening now") }
+                    item { TaskSectionHeader("进行中", "正在执行的任务") }
                     items(running, key = { it.id }) { task ->
                         TaskSummaryCard(
                             task,
@@ -246,7 +242,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
                     }
                 }
                 if (recent.isNotEmpty()) {
-                    item { TaskSectionHeader("Recent", "Finished and cancelled tasks") }
+                    item { TaskSectionHeader("最近结束", "已完成或已取消的任务") }
                     items(recent, key = { it.id }) { task ->
                         TaskSummaryCard(
                             task,
@@ -263,6 +259,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
 
 @Composable
 private fun TaskOverviewCard(tasks: List<TaskSummary>) {
+    val colors = cloverColors()
     val attention = tasks.count { it.status.taskNeedsAttention() }
     val active = tasks.count { it.status.taskIsActive() }
     val finished = tasks.count { it.status.equals("completed", ignoreCase = true) }
@@ -272,9 +269,9 @@ private fun TaskOverviewCard(tasks: List<TaskSummary>) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            OverviewMetric("需要处理", attention.toString(), if (attention > 0) CloverError else CloverText2)
-            OverviewMetric("进行中", active.toString(), CloverAccent)
-            OverviewMetric("已完成", finished.toString(), CloverLeaf)
+            OverviewMetric("需要处理", attention.toString(), if (attention > 0) colors.error else colors.text2)
+            OverviewMetric("进行中", active.toString(), colors.accent)
+            OverviewMetric("已完成", finished.toString(), colors.leaf)
         }
     }
 }
@@ -283,7 +280,7 @@ private fun TaskOverviewCard(tasks: List<TaskSummary>) {
 private fun OverviewMetric(label: String, value: String, color: androidx.compose.ui.graphics.Color) {
     Column {
         Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = color)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
     }
 }
 
@@ -291,7 +288,7 @@ private fun OverviewMetric(label: String, value: String, color: androidx.compose
 private fun TaskSectionHeader(title: String, subtitle: String) {
     Column(Modifier.padding(top = 8.dp, bottom = 2.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
     }
 }
 
@@ -302,6 +299,7 @@ private fun TaskSummaryCard(
     onOpenSession: (() -> Unit)? = null,
     onHide: (() -> Unit)? = null,
 ) {
+    val colors = cloverColors()
     var confirmHide by remember { mutableStateOf(false) }
     if (confirmHide && onHide != null) {
         HideSessionCardDialog(
@@ -321,7 +319,7 @@ private fun TaskSummaryCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onHide != null) {
                         IconButton(onClick = { confirmHide = true }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除任务", modifier = Modifier.size(16.dp), tint = CloverText3)
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除任务", modifier = Modifier.size(16.dp), tint = colors.text3)
                         }
                     }
                     StatusChip(friendlyTaskStatus(task.status))
@@ -332,12 +330,12 @@ private fun TaskSummaryCard(
             MetaChip(friendlyTaskMode(task.mode))
             MetaChip(friendlyTaskSource(task.source))
             task.role?.takeIf { it.isNotBlank() }?.let { MetaChip(friendlyTaskRole(it)) }
-            if (task.origin == TaskOrigin.Legacy) MetaChip("legacy")
+            if (task.origin == TaskOrigin.Legacy) MetaChip("旧记录")
         }
         Text(
             task.status.taskReadableAction(task),
             style = MaterialTheme.typography.bodySmall,
-            color = CloverText2,
+            color = colors.text2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -349,26 +347,27 @@ private fun TaskSummaryCard(
             }
         }
         if (onOpenSession == null) {
-            Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+            Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = colors.text3)
         }
         LinearProgressIndicator(
             progress = { task.progress.coerceIn(0.0, 1.0).toFloat() },
             modifier = Modifier.fillMaxWidth(),
-            color = if (task.status.equals("failed", ignoreCase = true)) CloverError else CloverAccent,
+            color = if (task.status.equals("failed", ignoreCase = true)) colors.error else colors.accent,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            TaskMetric("Progress", "${(task.progress * 100).toInt()}%")
-            if (task.childCount > 0) TaskMetric("Steps", task.childCount.toString())
-            if (task.completedChildren > 0) TaskMetric("Done", task.completedChildren.toString(), CloverLeaf)
-            if (task.failedChildren > 0) TaskMetric("Failed", task.failedChildren.toString(), CloverError)
+            TaskMetric("进度", "${(task.progress * 100).toInt()}%")
+            if (task.childCount > 0) TaskMetric("步骤", task.childCount.toString())
+            if (task.completedChildren > 0) TaskMetric("已完成", task.completedChildren.toString(), colors.leaf)
+            if (task.failedChildren > 0) TaskMetric("失败", task.failedChildren.toString(), colors.error)
             Spacer(Modifier.weight(1f))
-            Text(formatTaskTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall, color = CloverText3)
+            Text(formatTaskTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall, color = colors.text3)
         }
     }
 }
 
 @Composable
 private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppViewModel) {
+    val colors = cloverColors()
     val root = detail.root
     val summary = root.summary
     LazyColumn(
@@ -377,7 +376,7 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
         modifier = Modifier.fillMaxSize(),
     ) {
         if (state.taskDetailLoading) {
-            item { Text("Refreshing task…", color = CloverText2) }
+            item { Text("正在刷新任务…", color = colors.text2) }
         }
         state.taskDetailError?.let { error -> item { ErrorLine(error, Modifier.padding(horizontal = 0.dp)) } }
         item {
@@ -387,7 +386,7 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(summary.description, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text(summary.id, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                        Text(summary.id, style = MaterialTheme.typography.labelSmall, color = colors.text3)
                     }
                     StatusChip(friendlyTaskStatus(summary.status))
                 }
@@ -407,24 +406,24 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
                     }
                 }
                 if (summary.executionSession() == null) {
-                    Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                    Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = colors.text3)
                 }
                 Text(
                     summary.status.taskReadableAction(summary),
                     style = MaterialTheme.typography.bodySmall,
-                    color = CloverText2,
+                    color = colors.text2,
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 LinearProgressIndicator(
                     progress = { summary.progress.coerceIn(0.0, 1.0).toFloat() },
                     modifier = Modifier.fillMaxWidth(),
-                    color = if (summary.status.equals("failed", ignoreCase = true)) CloverError else CloverAccent,
+                    color = if (summary.status.equals("failed", ignoreCase = true)) colors.error else colors.accent,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    TaskMetric("Progress", "${(summary.progress * 100).toInt()}%")
-                    TaskMetric("In progress", summary.runningChildren.toString(), CloverAccent)
-                    TaskMetric("Done", summary.completedChildren.toString(), CloverLeaf)
-                    TaskMetric("Failed", summary.failedChildren.toString(), CloverError)
+                    TaskMetric("进度", "${(summary.progress * 100).toInt()}%")
+                    TaskMetric("进行中", summary.runningChildren.toString(), colors.accent)
+                    TaskMetric("已完成", summary.completedChildren.toString(), colors.leaf)
+                    TaskMetric("失败", summary.failedChildren.toString(), colors.error)
                 }
                 if (!summary.status.isTerminalTaskStatus()) {
                     Button(onClick = { vm.cancelTask(summary) }) {
@@ -436,13 +435,13 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
             }
         }
         if (!summary.input.isNullOrBlank()) {
-            item { DetailPayload("Input", summary.input) }
+            item { DetailPayload("输入", summary.input) }
         }
         detail.result?.takeIf { it.isNotBlank() }?.let { result ->
-            item { DetailPayload("Result", result) }
+            item { DetailPayload("结果", result) }
         }
         summary.error?.takeIf { it.isNotBlank() }?.let { error ->
-            item { DetailPayload("Blocker", error, CloverError) }
+            item { DetailPayload("阻塞/错误", error, colors.error) }
         }
         if (detail.plannerTrace != null || summary.metadata["planner_trace"] != null || summary.metadata["planner"] != null) {
             item { PlannerDecisionCard(summary, detail.plannerTrace) }
@@ -456,7 +455,7 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
         if (root.children.isNotEmpty()) {
             item { TaskFlowStrip(root.children, summary.mode, vm::openTaskSession) }
             item {
-                TaskSectionHeader("Steps", "State, progress and output for each step")
+                TaskSectionHeader("步骤", "各子步骤状态、进度与输出")
             }
             items(root.children, key = { it.summary.id }) { child ->
                 TaskNodeCard(child, onOpenSession = vm::openTaskSession)
@@ -464,7 +463,7 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
         }
         if (detail.events.isNotEmpty()) {
             item {
-                TaskSectionHeader("What happened", "A readable activity timeline")
+                TaskSectionHeader("执行时间线", "任务活动记录")
             }
             items(detail.events, key = { event -> "${event.type}-${event.time}-${event.childId}" }) { event ->
                 TaskEventCard(event)
@@ -484,40 +483,42 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
 
 @Composable
 private fun BlackboardCard(entries: List<BlackboardEntry>) {
+    val colors = cloverColors()
     var expanded by remember(entries.firstOrNull()?.taskId) { mutableStateOf(false) }
     CloverCard {
-        Text("Shared progress", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("共享进度", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
-            "Notes shared by the agents working on this task",
+            "协作 Agent 在任务中共享的记录",
             style = MaterialTheme.typography.labelSmall,
-            color = CloverText3,
+            color = colors.text3,
         )
         (if (expanded) entries else entries.takeLast(12)).forEach { entry ->
             Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(entry.key, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     entry.author?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = colors.text3)
                     }
                 }
-                DetailPayload("Shared note", entry.value)
+                DetailPayload("共享笔记", entry.value)
             }
         }
         if (entries.size > 12) TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "Show recent notes" else "Show all ${entries.size} notes")
+            Text(if (expanded) "只看最近几条" else "查看全部 ${entries.size} 条")
         }
     }
 }
 
 @Composable
 private fun AgentMessagesCard(messages: List<AgentMessage>) {
+    val colors = cloverColors()
     var expanded by remember(messages.firstOrNull()?.correlation) { mutableStateOf(false) }
     CloverCard {
-        Text("Agent collaboration", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("Agent 协作通信", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
-            "Messages exchanged while this task was running",
+            "任务执行期间交换的协作消息",
             style = MaterialTheme.typography.labelSmall,
-            color = CloverText3,
+            color = colors.text3,
         )
         (if (expanded) messages else messages.takeLast(12)).forEach { message ->
             Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -525,34 +526,34 @@ private fun AgentMessagesCard(messages: List<AgentMessage>) {
                     Text(
                         buildString {
                             append(friendlyAgentMessageType(message.type))
-                            message.payload["round"]?.let { append(" · Round ${jsonLabel(it)}") }
+                            message.payload["round"]?.let { append(" · 第 ${jsonLabel(it)} 轮") }
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(formatTaskTime(message.timestamp), style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                    Text(formatTaskTime(message.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.text3)
                 }
                 Text(
                     listOfNotNull(
-                        message.from.takeIf { it.isNotBlank() }?.let { "from $it" },
-                        message.to.takeIf { it.isNotBlank() }?.let { "to $it" },
+                        message.from.takeIf { it.isNotBlank() }?.let { "来自 $it" },
+                        message.to.takeIf { it.isNotBlank() }?.let { "发往 $it" },
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
+                    color = colors.text3,
                 )
                 agentMessageSummary(message)?.let {
-                    DetailPayload("Message", it)
+                    DetailPayload("内容", it)
                 }
                 if (message.correlation.isNotBlank()) Text(
-                    "Thread: ${message.correlation}",
+                    "链路：${message.correlation}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
+                    color = colors.text3,
                 )
             }
         }
         if (messages.size > 12) TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "Show recent messages" else "Show all ${messages.size} messages")
+            Text(if (expanded) "只看最近消息" else "查看全部 ${messages.size} 条消息")
         }
     }
 }
@@ -586,18 +587,19 @@ internal fun TaskFlowStrip(
     onOpenTask: ((TaskSummary) -> Unit)? = null,
     title: String? = null,
 ) {
+    val colors = cloverColors()
     val sequential = mode.equals("pipeline", ignoreCase = true)
     CloverCard {
         Text(title ?: friendlyTaskMode(mode), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
             if (onOpenTask != null) "点击节点查看子代理任务详情" else when (mode.lowercase()) {
-                "parallel" -> "These agents work independently, then their results are combined."
-                "pipeline" -> "Each step passes its output to the next."
-                "debate" -> "Participants exchange positions and votes. See their rounds in Agent collaboration."
-                else -> "Tap a linked agent to open its conversation."
+                "parallel" -> "各代理独立执行后汇总结果。"
+                "pipeline" -> "按步骤依次将输出传给下一步。"
+                "debate" -> "各方交换立场与投票，轮次见下方协作消息。"
+                else -> "点击关联代理打开对应会话。"
             },
             style = MaterialTheme.typography.bodySmall,
-            color = CloverText3,
+            color = colors.text3,
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(children, key = { _, node -> "flow-${node.summary.id}" }) { index, node ->
@@ -633,11 +635,11 @@ internal fun TaskFlowStrip(
                         Text(
                             friendlyTaskStatus(node.summary.status),
                             style = MaterialTheme.typography.labelSmall,
-                            color = CloverText3,
+                            color = colors.text3,
                         )
                     }
                     if (index < children.lastIndex && sequential) {
-                        Text("→", color = CloverText3, modifier = Modifier.padding(horizontal = 4.dp))
+                        Text("→", color = colors.text3, modifier = Modifier.padding(horizontal = 4.dp))
                     }
                 }
             }
@@ -650,6 +652,7 @@ private fun jsonLabel(value: kotlinx.serialization.json.JsonElement): String =
 
 @Composable
 private fun PlannerDecisionCard(summary: TaskSummary, plannerTrace: kotlinx.serialization.json.JsonElement?) {
+    val colors = cloverColors()
     var expanded by remember(summary.id) { mutableStateOf(false) }
     val trace = remember(summary.id, plannerTrace, summary.metadata["planner_trace"]) {
         when {
@@ -661,43 +664,49 @@ private fun PlannerDecisionCard(summary: TaskSummary, plannerTrace: kotlinx.seri
     CloverCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Scheduling decision", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text("Selected: ${friendlyTaskMode(chosen)}", style = MaterialTheme.typography.bodySmall, color = CloverText2)
+                Text("调度决策", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("已选模式：${friendlyTaskMode(chosen)}", style = MaterialTheme.typography.bodySmall, color = colors.text2)
             }
             IconButton(onClick = { expanded = !expanded }) {
-                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = "Scheduling details")
+                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = "调度详情")
             }
         }
         if (expanded) {
-            trace?.get("decision_basis")?.let { Text(jsonLabel(it), style = MaterialTheme.typography.bodySmall, color = CloverText2) }
+            trace?.get("decision_basis")?.let { Text(jsonLabel(it), style = MaterialTheme.typography.bodySmall, color = colors.text2) }
             (trace?.get("candidates") as? JsonArray)?.forEach { raw ->
                 val candidate = raw as? JsonObject ?: return@forEach
                 val candidateMode = candidate["mode"]?.let(::jsonLabel).orEmpty()
+                val isSelected = candidateMode == chosen
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "${if (candidateMode == chosen) "✓ " else ""}${friendlyTaskMode(candidateMode)}",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (candidateMode == chosen) CloverAccent else CloverText2,
-                    )
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (isSelected) {
+                            Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            friendlyTaskMode(candidateMode),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isSelected) colors.accent else colors.text2,
+                        )
+                    }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("Weight ${candidate["decision_weight"]?.let(::jsonLabel).orEmpty()}", style = MaterialTheme.typography.labelSmall)
-                        Text("Q ${candidate["mdp_q_value"]?.let(::jsonLabel).orEmpty()}", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                        Text("权重 ${candidate["decision_weight"]?.let(::jsonLabel).orEmpty()}", style = MaterialTheme.typography.labelSmall)
+                        Text("Q ${candidate["mdp_q_value"]?.let(::jsonLabel).orEmpty()}", style = MaterialTheme.typography.labelSmall, color = colors.text3)
                     }
                 }
             }
             val mdp = trace?.get("mdp") as? JsonObject
             (mdp?.get("state") as? JsonObject)?.let { state ->
-                DetailPayload("Decision inputs", state.entries.joinToString("\n") { "${it.key.replace('_', ' ')}: ${jsonLabel(it.value)}" })
+                DetailPayload("决策输入", state.entries.joinToString("\n") { "${it.key.replace('_', ' ')}: ${jsonLabel(it.value)}" })
             }
-            summary.metadata["planner_trace"]?.let { DetailPayload("Full planner trace", it) }
-                ?: DetailPayload("Planner", summary.metadata.filterKeys { it.startsWith("planner") || it.startsWith("mdp") }.entries.joinToString("\n"))
+            summary.metadata["planner_trace"]?.let { DetailPayload("完整调度轨迹", it) }
+                ?: DetailPayload("调度参数", summary.metadata.filterKeys { it.startsWith("planner") || it.startsWith("mdp") }.entries.joinToString("\n"))
         }
     }
 }
 
 @Composable
 private fun TaskNodeCard(node: TaskNode, onOpenSession: (TaskSummary) -> Unit) {
+    val colors = cloverColors()
     var expanded by remember(node.summary.id) { mutableStateOf(false) }
     CloverCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -712,12 +721,12 @@ private fun TaskNodeCard(node: TaskNode, onOpenSession: (TaskSummary) -> Unit) {
                         node.summary.progress.takeIf { it > 0.0 }?.let { "${(it * 100).toInt()}%" },
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
+                    color = colors.text3,
                 )
             }
             if (node.children.isNotEmpty()) {
                 IconButton(onClick = { expanded = !expanded }) {
-                    Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = "Expand")
+                    Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = "展开")
                 }
             }
         }
@@ -725,14 +734,14 @@ private fun TaskNodeCard(node: TaskNode, onOpenSession: (TaskSummary) -> Unit) {
             LinearProgressIndicator(
                 progress = { node.summary.progress.coerceIn(0.0, 1.0).toFloat() },
                 modifier = Modifier.fillMaxWidth(),
-                color = if (node.summary.status.taskNeedsAttention()) CloverError else CloverAccent,
+                color = if (node.summary.status.taskNeedsAttention()) colors.error else colors.accent,
             )
         }
         if (node.children.isNotEmpty()) {
             Text(
-                "${node.children.size} ${if (node.children.size == 1) "substep" else "substeps"}",
+                "${node.children.size} 个子步骤",
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverText3,
+                color = colors.text3,
             )
         }
         node.summary.executionSession()?.let { sessionId ->
@@ -745,8 +754,8 @@ private fun TaskNodeCard(node: TaskNode, onOpenSession: (TaskSummary) -> Unit) {
                 Text("打开结果")
             }
         }
-        node.summary.result?.takeIf { it.isNotBlank() }?.let { DetailPayload("Output", it) }
-        node.summary.error?.takeIf { it.isNotBlank() }?.let { DetailPayload("Error", it, CloverError) }
+        node.summary.result?.takeIf { it.isNotBlank() }?.let { DetailPayload("输出", it) }
+        node.summary.error?.takeIf { it.isNotBlank() }?.let { DetailPayload("错误", it, colors.error) }
         if (expanded) {
             Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 node.children.forEach { child -> TaskNodeCard(child, onOpenSession) }
@@ -757,6 +766,7 @@ private fun TaskNodeCard(node: TaskNode, onOpenSession: (TaskSummary) -> Unit) {
 
 @Composable
 private fun TaskEventCard(event: TaskEvent) {
+    val colors = cloverColors()
     var expanded by remember(event.type, event.time, event.childId) { mutableStateOf(false) }
     val hasDetails = event.evidence.isNotEmpty() || event.files.isNotEmpty() || event.tests.isNotEmpty() || !event.error.isNullOrBlank()
     CloverCard {
@@ -764,25 +774,25 @@ private fun TaskEventCard(event: TaskEvent) {
             StatusDot(event.status ?: event.type)
             Spacer(Modifier.width(8.dp))
             Text(friendlyEventType(event.type), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text(formatTaskTime(event.time), style = MaterialTheme.typography.labelSmall, color = CloverText3)
+            Text(formatTaskTime(event.time), style = MaterialTheme.typography.labelSmall, color = colors.text3)
             if (hasDetails) {
                 IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(32.dp)) {
                     Icon(
                         if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = if (expanded) "Hide details" else "Show details",
+                        contentDescription = if (expanded) "收起详情" else "查看详情",
                     )
                 }
             }
         }
-        event.childId?.let { Text("Step ${it.takeLast(8)}", style = MaterialTheme.typography.labelSmall, color = CloverText3) }
+        event.childId?.let { Text("步骤 ${it.takeLast(8)}", style = MaterialTheme.typography.labelSmall, color = colors.text3) }
         event.message?.takeIf { it.isNotBlank() }?.let {
-            Text(it, color = CloverText2, maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
+            Text(it, color = colors.text2, maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
         }
         if (expanded) {
-            event.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = CloverError) }
-            if (event.evidence.isNotEmpty()) DetailPayload("Evidence", event.evidence.joinToString("\n"))
-            if (event.files.isNotEmpty()) DetailPayload("Files", event.files.joinToString("\n"))
-            if (event.tests.isNotEmpty()) DetailPayload("Tests", event.tests.joinToString("\n"))
+            event.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.error) }
+            if (event.evidence.isNotEmpty()) DetailPayload("证据", event.evidence.joinToString("\n"))
+            if (event.files.isNotEmpty()) DetailPayload("文件", event.files.joinToString("\n"))
+            if (event.tests.isNotEmpty()) DetailPayload("测试", event.tests.joinToString("\n"))
         }
     }
 }
@@ -790,7 +800,7 @@ private fun TaskEventCard(event: TaskEvent) {
 @Composable
 private fun DetailPayload(label: String, value: String, color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface) {
     Column(Modifier.fillMaxWidth()) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
@@ -800,9 +810,9 @@ private fun DetailPayload(label: String, value: String, color: androidx.compose.
 }
 
 @Composable
-private fun TaskMetric(label: String, value: String, color: androidx.compose.ui.graphics.Color = CloverText2) {
+private fun TaskMetric(label: String, value: String, color: androidx.compose.ui.graphics.Color = cloverColors().text2) {
     Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cloverColors().text3)
         Text(value, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -868,13 +878,15 @@ private fun String.taskReadableAction(task: TaskSummary): String = when {
     else -> "Open to review the task details"
 }
 
+@Composable
 private fun taskStatusColor(status: String): androidx.compose.ui.graphics.Color {
+    val colors = cloverColors()
     val normalized = status.lowercase()
     return when {
-        normalized == "completed" || normalized == "done" -> CloverLeaf
-        normalized == "failed" || normalized == "timeout" || normalized == "error" || normalized == "blocked" -> CloverError
-        normalized == "cancelled" || normalized == "canceled" -> CloverText3
-        else -> CloverAccent
+        normalized == "completed" || normalized == "done" -> colors.leaf
+        normalized == "failed" || normalized == "timeout" || normalized == "error" || normalized == "blocked" -> colors.error
+        normalized == "cancelled" || normalized == "canceled" -> colors.text3
+        else -> colors.accent
     }
 }
 
