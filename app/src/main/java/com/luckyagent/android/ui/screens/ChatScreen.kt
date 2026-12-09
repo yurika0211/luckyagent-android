@@ -4093,7 +4093,7 @@ private fun ComposerBar(
                     OutboundQueueChip(
                         item = item,
                         onRetry = { vm.retryOutboundMessage(item.id) },
-                        onLongPress = if (!item.status.isInFlight()) {{ outboundMenuItem = item }} else null,
+                        onLongPress = { outboundMenuItem = item },
                     )
                 }
             }
@@ -4233,22 +4233,32 @@ private fun ComposerBar(
         }
     }
     outboundMenuItem?.let { item ->
+        val canRestore = !item.status.isInFlight()
         AlertDialog(
             onDismissRequest = { outboundMenuItem = null },
-            title = { Text("处理排队消息") },
+            title = { Text(if (canRestore) "处理排队消息" else "清理滞留状态") },
             text = { Text(item.preview) },
             confirmButton = {
-                TextButton(onClick = {
-                    outboundMenuItem = null
-                    onRestoreOutbound(item.id)
-                }) { Text("放回输入框") }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (canRestore) {
+                    TextButton(onClick = {
+                        outboundMenuItem = null
+                        onRestoreOutbound(item.id)
+                    }) { Text("放回输入框") }
+                } else {
                     TextButton(onClick = {
                         outboundMenuItem = null
                         onRemoveOutbound(item.id)
-                    }) { Text("删除", color = CloverError) }
+                    }) { Text("移除状态", color = CloverError) }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (canRestore) {
+                        TextButton(onClick = {
+                            outboundMenuItem = null
+                            onRemoveOutbound(item.id)
+                        }) { Text("删除", color = CloverError) }
+                    }
                     TextButton(onClick = { outboundMenuItem = null }) { Text("取消") }
                 }
             },

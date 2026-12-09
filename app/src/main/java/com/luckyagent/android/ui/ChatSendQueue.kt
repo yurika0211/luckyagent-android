@@ -94,6 +94,12 @@ class OutboundChatQueue {
     fun findByRequest(sessionId: String, requestId: String): OutboundQueueItem? =
         items.values.firstOrNull { it.sessionId == sessionId && it.requestId == requestId }
 
+    @Synchronized
+    fun findByRequestOrId(sessionId: String, requestIdOrId: String): OutboundQueueItem? =
+        items.values.firstOrNull {
+            it.sessionId == sessionId && (it.requestId == requestIdOrId || it.id == requestIdOrId)
+        }
+
     /** Oldest request that reached the socket and can be closed by a frame without an id. */
     @Synchronized
     fun firstInFlight(sessionId: String): OutboundQueueItem? =
@@ -134,6 +140,8 @@ class OutboundChatQueue {
  * but only a stored line that is not already claimed by its own id and is not
  * older than the outbox row. An earlier "好" must not retire a later unsent "好".
  */
+private const val IN_FLIGHT_CLOCK_SKEW_MS = 60_000L
+
 internal fun confirmedOutboundIds(
     items: List<OutboundQueueItem>,
     messages: List<ProviderMessage>,
@@ -155,8 +163,13 @@ internal fun confirmedOutboundIds(
             return@forEach
         }
         val text = item.message.trim()
+        val minCreatedAt = if (item.status.isInFlight() && item.createdAt > IN_FLIGHT_CLOCK_SKEW_MS) {
+            item.createdAt - IN_FLIGHT_CLOCK_SKEW_MS
+        } else {
+            item.createdAt
+        }
         val match = textCandidates.indexOfFirst { candidate ->
-            candidate.text == text && candidate.createdAtMillis?.let { it >= item.createdAt } != false
+            candidate.text == text && candidate.createdAtMillis?.let { it >= minCreatedAt } != false
         }
         if (match >= 0) {
             textCandidates.removeAt(match)
