@@ -1671,6 +1671,14 @@ private fun ChatConversation(
                 }
             },
         )
+        val proactiveBanner = state.proactiveBanners.firstOrNull()
+        if (proactiveBanner != null) {
+            ProactiveBannerCard(
+                banner = proactiveBanner,
+                onOpen = { vm.openProactiveBanner(proactiveBanner) },
+                onDismiss = { vm.dismissProactiveBanner(proactiveBanner) },
+            )
+        }
         val workCard = remember(
             state.focusedWorkCardId,
             state.focusedWorkCardBackground,
@@ -6674,6 +6682,51 @@ private fun SessionDrawerRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProactiveBannerCard(
+    banner: com.luckyagent.android.ui.ClaimedRecommendationBanner,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = CloverSurface2,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+        ) {
+            Text(
+                text = banner.safeTitle.ifBlank { "主动研究推荐" },
+                style = MaterialTheme.typography.titleSmall,
+                color = CloverText,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (banner.safeSummary.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = banner.safeSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CloverText2,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                androidx.compose.material3.Button(onClick = onOpen) {
+                    Text("打开会话")
+                }
+                androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    Text("关闭")
+                }
             }
         }
     }

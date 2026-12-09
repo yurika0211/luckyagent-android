@@ -530,6 +530,7 @@ data class AppUiState(
     val approvalsLoading: Boolean = false,
     val approvalsError: String? = null,
     val update: AppUpdateUiState = AppUpdateUiState(),
+    val proactiveBanners: List<ClaimedRecommendationBanner> = emptyList(),
 )
 
 class AppViewModel(
@@ -551,6 +552,7 @@ class AppViewModel(
     private var taskPollingJob: Job? = null
     private var backgroundPollingJob: Job? = null
     private var cronPollingJob: Job? = null
+    private var proactivePollingJob: Job? = null
     private var hostResourceJob: Job? = null
     private var runRecoveryJob: Job? = null
     private val taskFingerprints = mutableMapOf<String, String>()
@@ -2685,9 +2687,11 @@ class AppViewModel(
             ensureRuntimeWatch()
             startHostResourceWatch()
             refreshForegroundCronPending()
+            startProactiveBannerPolling()
         } else {
             stopRuntimeWatch()
             stopHostResourceWatch()
+            stopProactiveBannerPolling()
         }
     }
 
@@ -2816,6 +2820,166 @@ class AppViewModel(
 
     fun openSessionFromNotification(sessionId: String) {
         openSession(sessionId, keepWorkCard = focusedCardBelongsTo(sessionId))
+    }
+
+    private val proactiveStorage: ProactiveBannerStorage by lazy {
+        val prefs = container.appContext.getSharedPreferences(
+            "luckyagent_proactive_banners",
+            android.content.Context.MODE_PRIVATE,
+        )
+        object : ProactiveBannerStorage {
+            override fun getDismissedIds(): Set<String> =
+                prefs.getStringSet("dismissed_ids", emptySet())?.toSet() ?: emptySet()
+
+            override fun addDismissedId(recommendationId: String) {
+                val next = getDismissedIds().toMutableSet().apply { add(recommendationId) }
+                prefs.edit().putStringSet("dismissed_ids", next).apply()
+            }
+
+            override fun getAckedIds(): Set<String> =
+                prefs.getStringSet("acked_ids", emptySet())?.toSet() ?: emptySet()
+
+            override fun addAckedId(recommendationId: String) {
+                val next = getAckedIds().toMutableSet().apply { add(recommendationId) }
+                prefs.edit().putStringSet("acked_ids", next).apply()
+            }
+
+            override fun getPendingAcks(): List<PendingProactiveAck> {
+                val raw = prefs.getString("pending_acks", null) ?: return emptyList()
+                return runCatching {
+                    val arr = org.json.JSONArray(raw)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            add(
+                                PendingProactiveAck(
+                                    recommendationId = obj.optString("recommendationId"),
+                                    scopeId = obj.optString("scopeId"),
+                                    deviceId = obj.optString("deviceId"),
+                                    claimToken = obj.optString("claimToken"),
+                                ),
+                            )
+                        }
+                    }.filter { it.recommendationId.isNotBlank() && it.claimToken.isNotBlank() }
+                }.getOrElse { emptyList() }
+            }
+
+            override fun savePendingAcks(items: List<PendingProactiveAck>) {
+                val arr = org.json.JSONArray()
+                for (item in items) {
+                    val obj = org.json.JSONObject()
+                    obj.put("recommendationId", item.recommendationId)
+                    obj.put("scopeId", item.scopeId)
+                    obj.put("deviceId", item.deviceId)
+                    obj.put("claimToken", item.claimToken)
+                    arr.put(obj)
+                }
+                prefs.edit().putString("pending_acks", arr.toString()).apply()
+            }
+        }
+    }
+
+    private val proactiveCoordinator: ProactiveBannerCoordinator by lazy {
+        ProactiveBannerCoordinator(
+            storage = proactiveStorage,
+            transport = object : ProactiveBannerTransport {
+                override suspend fun ackDelivery(
+                    recommendationId: String,
+                    deviceId: String,
+                    claimToken: String,
+                ): Result<Unit> =
+                    container.api.ackProactiveRecommendation(recommendationId, deviceId, claimToken).map { Unit }
+
+                override suspend fun markSessionViewed(sessionId: String): Result<Unit> =
+                    container.api.markSessionViewed(sessionId).map { Unit }
+            },
+        )
+    }
+
+    private fun proactiveDeviceId(): String {
+        val prefs = container.appContext.getSharedPreferences(
+            com.luckyagent.android.data.work.CronWatchWorker.PREFS,
+            android.content.Context.MODE_PRIVATE,
+        )
+        return prefs.getString(com.luckyagent.android.data.work.CronWatchWorker.KEY_DEVICE_ID, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: java.util.UUID.randomUUID().toString().also {
+                prefs.edit().putString(com.luckyagent.android.data.work.CronWatchWorker.KEY_DEVICE_ID, it).apply()
+            }
+    }
+
+    private fun startProactiveBannerPolling() {
+        if (proactivePollingJob?.isActive == true) return
+        proactivePollingJob = viewModelScope.launch {
+            while (appInForeground) {
+                refreshProactiveBannersOnce()
+                delay(15_000L)
+            }
+        }
+    }
+
+    private fun stopProactiveBannerPolling() {
+        proactivePollingJob?.cancel()
+        proactivePollingJob = null
+    }
+
+    fun refreshProactiveBannersOnce() {
+        if (isStandaloneConnection()) return
+        viewModelScope.launch {
+            val deviceId = proactiveDeviceId()
+            proactiveCoordinator.reconcilePendingAcks(deviceId)
+            val listResp = container.api.getProactiveRecommendations(deviceId).getOrNull() ?: return@launch
+            val claimed = listResp.claims.toMutableList()
+            val alreadyClaimedRecs = claimed
+                .filter { it.deviceId == deviceId && it.claimToken.isNotBlank() && (it.state == "claimed" || it.state == "acked") }
+                .map { it.recommendationId }
+                .toMutableSet()
+            val dismissed = proactiveStorage.getDismissedIds()
+            for (rec in listResp.recommendations) {
+                if (rec.recommendationId.isBlank() || dismissed.contains(rec.recommendationId)) continue
+                if (alreadyClaimedRecs.contains(rec.recommendationId)) continue
+                val claimResp = container.api.claimProactiveRecommendation(rec.recommendationId, deviceId).getOrNull()
+                if (claimResp?.claim != null && claimResp.claim.claimToken.isNotBlank()) {
+                    claimed += claimResp.claim
+                    alreadyClaimedRecs += rec.recommendationId
+                }
+            }
+            val visible = proactiveCoordinator.selectVisibleBanners(
+                recommendations = listResp.recommendations,
+                claims = claimed,
+                currentDeviceId = deviceId,
+            )
+            for (banner in visible) {
+                proactiveCoordinator.commitDisplayAndAck(banner)
+            }
+            _ui.update { it.copy(proactiveBanners = visible) }
+        }
+    }
+
+    fun openProactiveBanner(banner: ClaimedRecommendationBanner) {
+        viewModelScope.launch {
+            proactiveCoordinator.openSession(banner) { sessionId ->
+                openSession(sessionId)
+            }
+            _ui.update { state ->
+                state.copy(
+                    proactiveBanners = state.proactiveBanners.filterNot {
+                        it.recommendationId == banner.recommendationId
+                    },
+                )
+            }
+        }
+    }
+
+    fun dismissProactiveBanner(banner: ClaimedRecommendationBanner) {
+        proactiveCoordinator.dismissBanner(banner)
+        _ui.update { state ->
+            state.copy(
+                proactiveBanners = state.proactiveBanners.filterNot {
+                    it.recommendationId == banner.recommendationId
+                },
+            )
+        }
     }
 
     /**
