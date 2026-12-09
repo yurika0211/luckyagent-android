@@ -220,6 +220,40 @@ class ChatSendQueueTest {
         assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
+    @Test
+    fun inFlightRowStillConfirmsWhenPhoneClockLeadsServerSlightly() {
+        val pending = listOf(
+            item("inflight-1", status = OutboundQueueStatus.Accepted, message = "你好", createdAt = 120_000L),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:01:55.000Z"),
+        )
+
+        assertEquals(setOf("inflight-1"), confirmedOutboundIds(pending, history))
+    }
+
+    @Test
+    fun queuedRowStillRejectsEarlierIdenticalHistoryWithinClockSkewWindow() {
+        val pending = listOf(
+            item("queued-1", status = OutboundQueueStatus.Queued, message = "你好", createdAt = 120_000L),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:01:55.000Z"),
+        )
+
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
+    }
+
+    @Test
+    fun findByRequestOrIdMatchesRequestIdOrClientId() {
+        val queue = OutboundChatQueue()
+        queue.add(item("out-1"))
+        queue.update("out-1", requestId = "req-9")
+
+        assertEquals("out-1", queue.findByRequestOrId("s1", "req-9")?.id)
+        assertEquals("out-1", queue.findByRequestOrId("s1", "out-1")?.id)
+    }
+
     private fun bubble(
         id: String,
         role: String,

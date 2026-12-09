@@ -1408,19 +1408,16 @@ class AppViewModel(
     ) {
         val item = requestId
             ?.takeIf(String::isNotBlank)
-            ?.let { outboundChatQueue.findByRequest(sessionId, it) }
+            ?.let { outboundChatQueue.findByRequestOrId(sessionId, it) }
             ?: outboundChatQueue.firstInFlight(sessionId)
             ?: run {
                 dispatchNextOutbound(sessionId)
                 return
             }
         if (success) {
-            val accepted = outboundChatQueue.update(
-                item.id,
-                status = OutboundQueueStatus.Accepted,
-                clearError = true,
-            )
-            if (accepted != null) persistOutbound(accepted)
+            // The turn reached a terminal event; retire its outbound chip immediately
+            // rather than leaving an "Accepted" pill waiting for a history sync.
+            outboundChatQueue.remove(item.id)?.let(::removePersistedOutbound)
         } else {
             val failed = outboundChatQueue.update(
                 item.id,
@@ -1432,8 +1429,6 @@ class AppViewModel(
         }
         publishOutboundQueue(sessionId)
         if (success && sessionId == currentSessionId()) {
-            // The server stored this turn, so pull the tail and retire the
-            // outbound row. Merging keeps this to the newest page.
             loadHistory(sessionId, reset = true, forceSync = true)
         }
         dispatchNextOutbound(sessionId)
@@ -1472,14 +1467,24 @@ class AppViewModel(
         dispatchNextOutbound(item.sessionId)
     }
 
-    /** Removes one queued/failed message without touching the rest of the FIFO. */
+    /** Removes one outbound item (including stuck in-flight indicators) without touching the rest of the FIFO. */
     fun removeQueuedOutboundMessage(itemId: String) {
         val item = outboundChatQueue.items(currentSessionId()).firstOrNull { it.id == itemId } ?: return
-        if (item.status.isInFlight()) return
         outboundChatQueue.remove(item.id)?.let(::removePersistedOutbound)
+        val dropBubble = !item.status.isInFlight()
         _ui.update { state ->
             state.copy(
-                bubbles = state.bubbles.filterNot { it.outboundId == item.id },
+                bubbles = if (dropBubble) {
+                    state.bubbles.filterNot { it.outboundId == item.id }
+                } else {
+                    state.bubbles.map { bubble ->
+                        if (bubble.outboundId == item.id) {
+                            bubble.copy(outboundStatus = null, outboundError = null)
+                        } else {
+                            bubble
+                        }
+                    }
+                },
                 outboundQueue = outboundChatQueue.items(item.sessionId),
             )
         }
@@ -1920,9 +1925,7 @@ class AppViewModel(
 
     private fun markOutboundAccepted(event: WsEvent) {
         val requestId = eventRequestId(event) ?: return
-        val item = outboundChatQueue.findByRequest(event.sessionId, requestId)
-            ?: outboundChatQueue.items(event.sessionId).firstOrNull { it.id == requestId }
-            ?: return
+        val item = outboundChatQueue.findByRequestOrId(event.sessionId, requestId) ?: return
         val state = extractField(event.envelope.data, "state")?.lowercase().orEmpty()
         val message = listOfNotNull(
             extractField(event.envelope.data, "message"),
@@ -1930,8 +1933,8 @@ class AppViewModel(
             extractText(event.envelope.data),
         ).firstOrNull().orEmpty().lowercase()
         val type = event.envelope.type.lowercase()
+        if (type == "error" || isTerminalEvent(event)) return
         val next = when {
-            type == "error" -> return
             state in setOf("queued", "pending", "waiting", "enqueued") ||
                 message.contains("message queued") ||
                 message.contains("queued") ||
@@ -4499,7 +4502,10 @@ class AppViewModel(
 
     private fun finishHistoryRefresh(sessionId: String, offline: Boolean, activity: String) {
         if (currentSessionId() != sessionId || historySessionId != sessionId) return
-        if (!offline) historyLoadError = null
+        if (!offline) {
+            historyLoadError = null
+            reconcileConfirmedOutbound(sessionId)
+        }
         _ui.update {
             it.copy(
                 historyLoading = false,
@@ -4509,6 +4515,15 @@ class AppViewModel(
                 activityLine = activity,
             )
         }
+    }
+
+    private fun reconcileConfirmedOutbound(sessionId: String) {
+        val confirmedIds = confirmedOutbound(sessionId, historyMessages)
+        if (confirmedIds.isEmpty()) return
+        confirmedIds.forEach { id ->
+            outboundChatQueue.remove(id)?.let(::removePersistedOutbound)
+        }
+        publishOutboundQueue(sessionId)
     }
 
     /**
