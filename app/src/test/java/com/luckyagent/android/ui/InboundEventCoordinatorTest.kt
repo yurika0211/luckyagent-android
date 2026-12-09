@@ -164,4 +164,102 @@ class InboundEventCoordinatorTest {
         assertTrue(gate.admit(status1) { false })
         assertTrue(gate.admit(status1) { false })
     }
+
+    private fun reasoningEvent(
+        connId: String,
+        sessionId: String,
+        cursorKey: String,
+        eventId: String,
+        stage: String,
+        round: Int,
+        content: String = "",
+        summary: String = "",
+    ): WsEvent {
+        val data = kotlinx.serialization.json.buildJsonObject {
+            put("stage", kotlinx.serialization.json.JsonPrimitive(stage))
+            put("round", kotlinx.serialization.json.JsonPrimitive(round))
+            if (content.isNotEmpty()) put("content", kotlinx.serialization.json.JsonPrimitive(content))
+            if (summary.isNotEmpty()) put("summary", kotlinx.serialization.json.JsonPrimitive(summary))
+        }
+        return WsEvent(
+            connectionId = connId,
+            sessionId = sessionId,
+            cursorKey = cursorKey,
+            envelope = WsEnvelope(
+                type = "reasoning",
+                sessionId = sessionId,
+                id = eventId,
+                eventId = eventId,
+                parentId = "run-1",
+                runId = "run-1",
+                data = data,
+            ),
+        )
+    }
+
+    @Test
+    fun reasoningDeltasAppendWithoutPrefixLossAndPreserveWhitespaceAndRepeats() {
+        val gate = InboundEventGate()
+        var bubbles = emptyList<ChatBubble>()
+        val events = listOf(
+            reasoningEvent("c1", "s1", "ck-1", "r-start", stage = "start", round = 1, summary = "Analyzing the request"),
+            reasoningEvent("c1", "s1", "ck-1", "r-1", stage = "content", round = 1, content = "正在"),
+            reasoningEvent("c1", "s1", "ck-1", "r-2", stage = "content", round = 1, content = " 分析"),
+            reasoningEvent("c1", "s1", "ck-1", "r-3", stage = "content", round = 1, content = "\n\n  - item 1"),
+            reasoningEvent("c1", "s1", "ck-1", "r-4", stage = "content", round = 1, content = "哈哈"),
+            reasoningEvent("c1", "s1", "ck-1", "r-5", stage = "content", round = 1, content = "哈哈"),
+            // Late status update after real content must not overwrite reasoning text.
+            reasoningEvent("c1", "s1", "ck-1", "r-update", stage = "update", round = 1, summary = "Still thinking"),
+        )
+
+        // Triple delivery + replay across connections must be idempotent per event_id.
+        repeat(3) { attempt ->
+            events.forEach { ev ->
+                val delivered = ev.copy(connectionId = "c-${attempt + 1}")
+                if (gate.admit(delivered) { false }) {
+                    val obj = delivered.envelope.data as kotlinx.serialization.json.JsonObject
+                    val stage = (obj["stage"] as kotlinx.serialization.json.JsonPrimitive).content
+                    val round = (obj["round"] as kotlinx.serialization.json.JsonPrimitive).content.toInt()
+                    val text = if (stage == "content") {
+                        (obj["content"] as kotlinx.serialization.json.JsonPrimitive).content
+                    } else {
+                        (obj["summary"] as kotlinx.serialization.json.JsonPrimitive).content
+                    }
+                    bubbles = upsertReasoningStepBubble(
+                        bubbles = bubbles,
+                        bubbleId = "reasoning-turn-1-$round",
+                        round = round,
+                        text = text,
+                        hasContent = stage == "content",
+                        assistantBufferId = null,
+                        maxChars = 20_000,
+                    )
+                }
+            }
+        }
+
+        val reasoning = bubbles.single()
+        assertTrue(reasoning.reasoningHasContent)
+        assertEquals(1, reasoning.reasoningRound)
+        assertEquals("正在 分析\n\n  - item 1哈哈哈哈", reasoning.content)
+    }
+
+    @Test
+    fun reasoningRoundsStayIsolatedFromIntermediateAssistantAndInsertedBeforeAnswer() {
+        var bubbles = listOf(
+            ChatBubble(id = "u-1", role = "user", content = "排查"),
+            ChatBubble(id = "a-round-1", role = "assistant", content = "我先看一下。", isIntermediate = true),
+            ChatBubble(id = "a-final", role = "assistant", content = "准备回答", streaming = true),
+        )
+
+        bubbles = upsertReasoningStepBubble(bubbles, "reasoning-t1-1", 1, "Round1 ", true, "a-final", 20_000)
+        bubbles = upsertReasoningStepBubble(bubbles, "reasoning-t1-1", 1, "done", true, "a-final", 20_000)
+        bubbles = upsertReasoningStepBubble(bubbles, "reasoning-t1-2", 2, "Reviewing", false, "a-final", 20_000)
+        bubbles = upsertReasoningStepBubble(bubbles, "reasoning-t1-2", 2, "\n\n- step 2", true, "a-final", 20_000)
+
+        assertEquals(listOf("u-1", "a-round-1", "reasoning-t1-1", "reasoning-t1-2", "a-final"), bubbles.map { it.id })
+        assertEquals("Round1 done", bubbles.first { it.id == "reasoning-t1-1" }.content)
+        assertEquals("\n\n- step 2", bubbles.first { it.id == "reasoning-t1-2" }.content)
+        assertEquals("我先看一下。", bubbles.first { it.id == "a-round-1" }.content)
+    }
 }

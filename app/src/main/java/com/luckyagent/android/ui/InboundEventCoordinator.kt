@@ -176,3 +176,48 @@ internal fun finalizeAssistantBubbles(
     }
     return list.filterNot(isPlaceholder)
 }
+
+internal fun upsertReasoningStepBubble(
+    bubbles: List<ChatBubble>,
+    bubbleId: String,
+    round: Int?,
+    text: String,
+    hasContent: Boolean,
+    assistantBufferId: String?,
+    maxChars: Int,
+): List<ChatBubble> {
+    val list = bubbles.toMutableList()
+    val index = list.indexOfLast { it.id == bubbleId }
+    if (index >= 0) {
+        val old = list[index]
+        if (hasContent) {
+            val nextContent = if (old.reasoningHasContent) {
+                appendUiText(old.content, text, maxChars)
+            } else {
+                capUiText(text, maxChars)
+            }
+            list[index] = old.copy(
+                content = nextContent,
+                searchText = null,
+                reasoningHasContent = true,
+            )
+        } else if (!old.reasoningHasContent) {
+            list[index] = old.copy(
+                content = capUiText(text, maxChars),
+                searchText = null,
+                reasoningHasContent = false,
+            )
+        }
+    } else {
+        val bubble = ChatBubble(
+            id = bubbleId,
+            role = "reasoning",
+            content = capUiText(text, maxChars),
+            reasoningRound = round,
+            reasoningHasContent = hasContent,
+        )
+        val answerIndex = assistantBufferId?.let { id -> list.indexOfLast { it.id == id } } ?: -1
+        if (answerIndex >= 0) list.add(answerIndex, bubble) else list.add(bubble)
+    }
+    return list
+}
