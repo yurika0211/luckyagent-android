@@ -609,6 +609,7 @@ class AppViewModel(
     /** New placeholder sessions get exactly one best-effort title attempt. */
     private val autoTitleCandidates = mutableSetOf<String>()
     private val autoTitleBlocked = mutableSetOf<String>()
+    private val inboundEventGate = InboundEventGate()
     private data class ActiveRun(
         val handle: WsChatHandle,
         var lastEventAt: Long = System.currentTimeMillis(),
@@ -921,9 +922,11 @@ class AppViewModel(
 
     private fun observeWs() {
         eventsJob?.cancel()
+        container.wsClient.deferCursorCommits(true)
         eventsJob = viewModelScope.launch {
             container.wsClient.events.collect { event ->
                 if (isStandaloneConnection()) return@collect
+                if (!inboundEventGate.admit(event, container.wsClient::isSupersededConnection)) return@collect
                 try {
                     val env = event.envelope
                     ensureReplayedRun(event)
@@ -1167,6 +1170,8 @@ class AppViewModel(
                     _ui.update {
                         it.copy(activityLine = "没能读到这条状态。重新连接后再试。")
                     }
+                } finally {
+                    container.wsClient.commitEventCursor(event)
                 }
             }
         }
@@ -2447,31 +2452,15 @@ class AppViewModel(
         assistantPending.setLength(0)
         val waitingTree = consumePendingOpenUi()
         _ui.update { st ->
-            val cachedIndex = assistantBufferIndex
-                ?.takeIf { it in st.bubbles.indices && st.bubbles[it].id == id }
-            val idx = cachedIndex ?: st.bubbles.indexOfLast { it.id == id }
-            val list: List<ChatBubble>
-            if (idx >= 0) {
-                val bubble = st.bubbles[idx]
-                list = st.bubbles.replaceBubbleAt(
-                    idx,
-                    bubble.copy(
-                        content = appendUiText(bubble.content, piece, MAX_UI_MESSAGE_CHARS),
-                        searchText = null,
-                        streaming = true,
-                        openUi = bubble.openUi ?: waitingTree,
-                    ),
-                )
-            } else {
-                list = st.bubbles + ChatBubble(
-                    id = id,
-                    role = "assistant",
-                    content = capUiText(piece, MAX_UI_MESSAGE_CHARS),
-                    streaming = true,
-                    openUi = waitingTree,
-                )
-            }
-            assistantBufferIndex = if (idx >= 0) idx else list.lastIndex
+            val (list, nextIndex) = appendAssistantChunkToBubbles(
+                bubbles = st.bubbles,
+                bufferId = id,
+                cachedIndex = assistantBufferIndex,
+                piece = piece,
+                waitingTree = waitingTree,
+                maxChars = MAX_UI_MESSAGE_CHARS,
+            )
+            assistantBufferIndex = nextIndex
             st.copy(bubbles = list, isResponding = true)
         }
     }
@@ -2482,8 +2471,6 @@ class AppViewModel(
         usage: TokenUsage? = null,
         attachments: List<ChatMedia> = emptyList(),
     ) {
-        val safeFull = full?.let { capUiText(it, MAX_UI_MESSAGE_CHARS) }
-        val safeAttachments = attachments.take(MAX_UI_ATTACHMENTS)
         assistantFlushJob?.cancel()
         assistantFlushJob = null
         val pending = assistantPending.toString()
@@ -2491,69 +2478,22 @@ class AppViewModel(
         val id = assistantBufferId
         val waitingTree = consumePendingOpenUi()
         _ui.update { st ->
-            val list = st.bubbles.toMutableList()
-            val lastAssistantIndex = list.indexOfLast { bubble ->
-                bubble.role == "assistant" && !bubble.streaming && !bubble.isIntermediate
-            }
-            val hasUserAfterLastAssistant = lastAssistantIndex >= 0 &&
-                list.subList(lastAssistantIndex + 1, list.size).any { bubble -> bubble.role == "user" }
-            val duplicateHistoryAnswer = id == null &&
-                !hasUserAfterLastAssistant &&
-                lastAssistantIndex >= 0 &&
-                (safeFull.isNullOrBlank() || list[lastAssistantIndex].content == safeFull) &&
-                (safeAttachments.isEmpty() || list[lastAssistantIndex].attachments.map(::mediaKey) == safeAttachments.map(::mediaKey))
-            if (duplicateHistoryAnswer) {
-                if (!full.isNullOrBlank()) {
-                    list[lastAssistantIndex] = list[lastAssistantIndex].copy(
-                        searchText = full.takeIf { it != list[lastAssistantIndex].content },
-                    )
-                }
-                return@update st.copy(bubbles = list, isResponding = false)
-            }
-            if (id != null) {
-                val idx = list.indexOfLast { it.id == id }
-                if (idx >= 0) {
-                    val content = safeFull?.takeIf { it.isNotBlank() }
-                        ?: appendUiText(list[idx].content, pending, MAX_UI_MESSAGE_CHARS)
-                    val answer = list.removeAt(idx)
-                    list += answer.copy(
-                        content = content,
-                        searchText = full?.takeIf { it.isNotBlank() && it != content },
-                        streaming = false,
-                        createdAt = createdAt ?: answer.createdAt,
-                        usage = usage ?: answer.usage,
-                        attachments = if (safeAttachments.isNotEmpty()) safeAttachments else answer.attachments,
-                        openUi = answer.openUi ?: waitingTree,
-                    )
-                } else if (!full.isNullOrBlank() || pending.isNotEmpty() ||
-                    attachments.isNotEmpty() || waitingTree != null
-                ) {
-                    list += ChatBubble(
-                        id = id,
-                        role = "assistant",
-                        content = safeFull?.takeIf { it.isNotBlank() } ?: capUiText(pending, MAX_UI_MESSAGE_CHARS),
-                        searchText = full?.takeIf { it.isNotBlank() && it != safeFull },
-                        streaming = false,
-                        createdAt = createdAt,
-                        usage = usage,
-                        attachments = safeAttachments,
-                        openUi = waitingTree,
-                    )
-                }
-            } else if (!full.isNullOrBlank() || attachments.isNotEmpty() || waitingTree != null) {
-                list += ChatBubble(
-                    id = "a-${System.currentTimeMillis()}",
-                    role = "assistant",
-                    content = safeFull.orEmpty(),
-                    searchText = full?.takeIf { it != safeFull },
-                    createdAt = createdAt,
-                    usage = usage,
-                    attachments = safeAttachments,
-                    openUi = waitingTree,
-                )
-            }
+            val updated = finalizeAssistantBubbles(
+                bubbles = st.bubbles,
+                bufferId = id,
+                pending = pending,
+                full = full,
+                createdAt = createdAt,
+                usage = usage,
+                attachments = attachments,
+                waitingTree = waitingTree,
+                maxChars = MAX_UI_MESSAGE_CHARS,
+                maxAttachments = MAX_UI_ATTACHMENTS,
+                fallbackBubbleId = "a-${System.currentTimeMillis()}",
+                isPlaceholder = ::isEmptyTurnStatusPlaceholder,
+            )
             st.copy(
-                bubbles = list.filterNot(::isEmptyTurnStatusPlaceholder),
+                bubbles = updated,
                 isResponding = false,
                 liveSummary = null,
                 processNotice = null,
@@ -2598,9 +2538,7 @@ class AppViewModel(
         // before closing this round and starting the next assistant buffer.
         flushAssistantPending()
         _ui.update { state ->
-            state.copy(bubbles = state.bubbles.map { bubble ->
-                if (bubble.id == id) bubble.copy(streaming = false, isIntermediate = true) else bubble
-            })
+            state.copy(bubbles = foldIntermediateAssistantBubble(state.bubbles, id))
         }
         resetAssistantStream()
     }

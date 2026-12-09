@@ -19,6 +19,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -90,6 +93,7 @@ class LuckyAgentWsClient internal constructor(
         @Volatile var reconnectJob: Job? = null
         @Volatile var leases: Int = 0
         @Volatile var lastUsedAt: Long = System.nanoTime()
+        @Volatile var hasLiveCursor: Boolean = false
 
         fun touch() {
             lastUsedAt = System.nanoTime()
@@ -97,14 +101,17 @@ class LuckyAgentWsClient internal constructor(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val registryLock = Any()
     private val connections = ConcurrentHashMap<String, ManagedConnection>()
+    private val activeByCursorKey = ConcurrentHashMap<String, String>()
     private val currentConnectionId = AtomicReference<String?>(null)
+    @Volatile private var deferCursorCommits = false
 
     private val _state = MutableStateFlow(SocketState.Idle)
     val state: StateFlow<SocketState> = _state.asStateFlow()
 
     private val _events = MutableSharedFlow<WsEvent>(
-        extraBufferCapacity = 128,
+        extraBufferCapacity = 4096,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val events: SharedFlow<WsEvent> = _events.asSharedFlow()
@@ -121,42 +128,84 @@ class LuckyAgentWsClient internal constructor(
     private val _reconnectInfo = MutableStateFlow<String?>(null)
     val reconnectInfo: StateFlow<String?> = _reconnectInfo.asStateFlow()
 
+    fun deferCursorCommits(enabled: Boolean) {
+        deferCursorCommits = enabled
+    }
+
+    fun isSupersededConnection(event: WsEvent): Boolean {
+        val key = event.cursorKey.ifBlank { return connections[event.connectionId] == null }
+        val activeId = activeByCursorKey[key]
+        if (activeId != null) return activeId != event.connectionId
+        return connections[event.connectionId] == null
+    }
+
+    fun commitEventCursor(event: WsEvent) {
+        if (isSupersededConnection(event)) return
+        val connection = connections[event.connectionId] ?: return
+        commitEventCursorInternal(connection, event.envelope)
+    }
+
     fun connect(
         sessionId: String = settingsRepository.snapshot().sessionId,
         force: Boolean = false,
     ): String {
         val config = snapshotConfig(sessionId)
-        if (!force) {
-            fun matches(connection: ManagedConnection) =
-                connection.config == config && !connection.userClosed.get()
-            // A forced retry may leave an older leased socket in the pool.
-            // Wait on the newly selected connection instead of that old socket.
-            val existing = currentConnectionId.get()?.let(connections::get)?.takeIf(::matches)
-                ?: connections.values.firstOrNull(::matches)
-            if (existing != null) {
-                currentConnectionId.set(existing.id)
-                existing.touch()
-                if (existing.socketRef.get() == null && existing.reconnectJob == null &&
-                    existing.readiness.value != SocketState.Error
-                ) {
-                    openSocket(existing, isReconnect = false)
-                } else {
-                    markCurrentConnected(existing)
-                }
-                return existing.id
+        val cursorKey = cursorKeyFor(config)
+        var reuseConnection: ManagedConnection? = null
+        var needOpen = false
+        var newConnection: ManagedConnection? = null
+        synchronized(registryLock) {
+            val matching = connections.values.filter { it.config == config && !it.userClosed.get() }
+            if (!force && matching.isNotEmpty()) {
+                val primary = activeByCursorKey[cursorKey]?.let(connections::get)
+                    ?.takeIf { it.config == config && !it.userClosed.get() }
+                    ?: matching.first()
+                // Clean up any stray duplicates that share the exact same config.
+                matching.filter { it !== primary }.forEach { closeConnectionLocked(it) }
+                activeByCursorKey[cursorKey] = primary.id
+                currentConnectionId.set(primary.id)
+                primary.touch()
+                needOpen = primary.socketRef.get() == null && primary.reconnectJob == null &&
+                    primary.readiness.value != SocketState.Error
+                reuseConnection = primary
+            } else {
+                val created = ManagedConnection(
+                    id = UUID.randomUUID().toString(),
+                    config = config,
+                )
+                connections[created.id] = created
+                activeByCursorKey[created.cursorKey] = created.id
+                currentConnectionId.set(created.id)
+                // Any forced connection for (endpoint, auth, session) supersedes all
+                // older connections with that same config so the server never fans out
+                // duplicate broadcasts to stale sockets.
+                matching.forEach { old -> closeConnectionLocked(old) }
+                trimIdleConnectionsLocked()
+                newConnection = created
+                reuseConnection = null
             }
         }
-
-        val connection = ManagedConnection(
-            id = UUID.randomUUID().toString(),
-            config = config,
-        )
-        connections[connection.id] = connection
-        currentConnectionId.set(connection.id)
-        trimIdleConnections()
-        openSocket(connection, isReconnect = false)
-        return connection.id
+        val reused = reuseConnection
+        if (reused != null) {
+            if (needOpen) {
+                openSocket(reused, isReconnect = false)
+            } else {
+                markCurrentConnected(reused)
+            }
+            return reused.id
+        }
+        val created = requireNotNull(newConnection)
+        openSocket(created, isReconnect = false)
+        return created.id
     }
+
+    private fun cursorKeyFor(config: ConnectionConfig): String = eventCursorKey(
+        apiBase = config.apiBase,
+        wsUrl = config.wsUrl,
+        apiKey = config.apiKey,
+        useBearer = config.useBearer,
+        sessionId = config.sessionId,
+    )
 
     /** Wait for the actual upgrade, including transient reconnect attempts, before sending. */
     suspend fun awaitConnected(sessionId: String, timeoutMs: Long = CONNECT_WAIT_MS): Boolean {
@@ -174,13 +223,21 @@ class LuckyAgentWsClient internal constructor(
     }
 
     fun reconnectNow() {
-        val id = currentConnectionId.get() ?: return
-        val connection = connections[id] ?: return
-        if (connection.config != snapshotConfig(connection.config.sessionId)) {
-            connect(connection.config.sessionId)
+        val target = synchronized(registryLock) {
+            val id = currentConnectionId.get() ?: return
+            val connection = connections[id]?.takeIf { !it.userClosed.get() } ?: return
+            if (connection.config != snapshotConfig(connection.config.sessionId)) {
+                null to connection.config.sessionId
+            } else {
+                connection.reconnectAttempt.set(0)
+                connection to connection.config.sessionId
+            }
+        }
+        val (connection, sessionId) = target
+        if (connection == null) {
+            connect(sessionId)
             return
         }
-        connection.reconnectAttempt.set(0)
         openSocket(connection, isReconnect = true)
     }
 
@@ -233,9 +290,10 @@ class LuckyAgentWsClient internal constructor(
 
     private fun openSocket(connection: ManagedConnection, isReconnect: Boolean) {
         synchronized(connection) {
-            if (connection.userClosed.get()) return
+            if (connection.userClosed.get() || connections[connection.id] !== connection) return
             connection.generation += 1
             val generation = connection.generation
+            connection.hasLiveCursor = false
             connection.reconnectJob?.cancel()
             connection.reconnectJob = null
             connection.readiness.value = SocketState.Connecting
@@ -279,7 +337,10 @@ class LuckyAgentWsClient internal constructor(
 
             val ws = client.newWebSocket(request, object : WebSocketListener() {
                 // Old socket callbacks must not clear or replace a newer connection.
-                private fun isActive() = connection.generation == generation && !connection.userClosed.get()
+                private fun isActive() =
+                    connection.generation == generation &&
+                        !connection.userClosed.get() &&
+                        connections[connection.id] === connection
 
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     synchronized(connection) {
@@ -350,6 +411,7 @@ class LuckyAgentWsClient internal constructor(
      * frame or an already-marked truncation, never a sliced JSON document.
      */
     private fun handleInboundFrame(connection: ManagedConnection, text: String) {
+        if (connection.userClosed.get() || connections[connection.id] !== connection) return
         // Receiving a frame is a use of the socket too. Keep the LRU clock
         // current even when the frame is too large to decode or render.
         connection.touch()
@@ -369,6 +431,7 @@ class LuckyAgentWsClient internal constructor(
                 WsEvent(
                     connectionId = connection.id,
                     sessionId = connection.config.sessionId,
+                    cursorKey = connection.cursorKey,
                     envelope = WsEnvelope(
                         type = "error",
                         eventId = cursor.takeIf { it.isNotEmpty() },
@@ -381,18 +444,17 @@ class LuckyAgentWsClient internal constructor(
         _raw.tryEmit(text)
         val parsed = runCatching {
             val env = json.decodeFromString(WsEnvelope.serializer(), text)
-            settingsRepository.saveEventCursor(
-                connection.cursorKey,
-                env.eventId ?: env.id.orEmpty(),
-            )
+            if (!deferCursorCommits) {
+                commitEventCursorInternal(connection, env)
+            }
             if (isCurrent(connection)) {
                 when (env.type) {
                     "stream_chunk", "assistant_delta", "delta", "chunk", "ui_delta",
                     "tool_call", "tool", "running", "status", "reasoning", "approval",
                     -> {
-                        val stateHint = (env.data as? kotlinx.serialization.json.JsonObject)
+                        val stateHint = (env.data as? JsonObject)
                             ?.get("state")
-                            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                            ?.let { (it as? JsonPrimitive)?.content }
                         _state.value = when (stateHint) {
                             "connected", "idle", "completed", "cancelled" -> SocketState.Connected
                             "error" -> SocketState.Error
@@ -410,6 +472,7 @@ class LuckyAgentWsClient internal constructor(
                 WsEvent(
                     connectionId = connection.id,
                     sessionId = connection.config.sessionId,
+                    cursorKey = connection.cursorKey,
                     envelope = env,
                 ),
             )
@@ -419,9 +482,28 @@ class LuckyAgentWsClient internal constructor(
                 WsEvent(
                     connectionId = connection.id,
                     sessionId = connection.config.sessionId,
+                    cursorKey = connection.cursorKey,
                     envelope = WsEnvelope(type = "raw", data = null, error = text.take(500)),
                 ),
             )
+        }
+    }
+
+    private fun isReplayEnvelope(env: WsEnvelope): Boolean =
+        (env.data as? JsonObject)
+            ?.get("replay")
+            ?.let { (it as? JsonPrimitive)?.booleanOrNull } == true
+
+    private fun commitEventCursorInternal(connection: ManagedConnection, env: WsEnvelope) {
+        val cursor = env.eventId?.takeIf { it.isNotBlank() }
+            ?: env.id?.takeIf { it.isNotBlank() }
+            ?: return
+        val replay = isReplayEnvelope(env)
+        synchronized(connection) {
+            if (connection.userClosed.get() || connections[connection.id] !== connection) return
+            if (replay && connection.hasLiveCursor) return
+            if (!replay) connection.hasLiveCursor = true
+            settingsRepository.saveEventCursor(connection.cursorKey, cursor)
         }
     }
 
@@ -567,7 +649,7 @@ class LuckyAgentWsClient internal constructor(
     }
 
     fun cancel(handle: WsChatHandle): Boolean {
-        val connection = connections[handle.connectionId] ?: return false
+        val connection = connections[handle.connectionId] ?: connectionFor(handle.sessionId) ?: return false
         val payload =
             """{"type":"cancel","session_id":${json.encodeToString(handle.sessionId)},"data":{"session_id":${json.encodeToString(handle.sessionId)}}}"""
         synchronized(connection) {
@@ -586,7 +668,11 @@ class LuckyAgentWsClient internal constructor(
             if (connection.leases == 0) connection.touch()
             connection.leases == 0
         }
-        if (idle) trimIdleConnections()
+        if (idle) {
+            synchronized(registryLock) {
+                trimIdleConnectionsLocked()
+            }
+        }
     }
 
     fun replayHandle(sessionId: String, requestId: String, connectionId: String): WsChatHandle =
@@ -597,7 +683,7 @@ class LuckyAgentWsClient internal constructor(
      * not pay for a new handshake. Sockets for an old endpoint or key are
      * closed once idle; leased and current sockets are never touched.
      */
-    private fun trimIdleConnections() {
+    private fun trimIdleConnectionsLocked() {
         val currentId = currentConnectionId.get()
         val current = currentId?.let(connections::get)
         val idle = connections.values.mapNotNull { connection ->
@@ -609,20 +695,21 @@ class LuckyAgentWsClient internal constructor(
         val (sameEndpoint, staleEndpoint) = idle.partition { (connection, _) ->
             current == null || sameEndpoint(connection.config, current.config)
         }
-        staleEndpoint.forEach { (connection, _) -> closeConnection(connection) }
+        staleEndpoint.forEach { (connection, _) -> closeConnectionLocked(connection) }
         val evict = idleConnectionsToEvict(
             sameEndpoint.map { (connection, lastUsedAt) -> connection.id to lastUsedAt },
             MAX_IDLE_CONNECTIONS,
         ).toSet()
         sameEndpoint.filter { (connection, _) -> connection.id in evict }
-            .forEach { (connection, _) -> closeConnection(connection) }
+            .forEach { (connection, _) -> closeConnectionLocked(connection) }
     }
 
     private fun sameEndpoint(a: ConnectionConfig, b: ConnectionConfig): Boolean =
         a.apiBase == b.apiBase && a.wsUrl == b.wsUrl && a.apiKey == b.apiKey && a.useBearer == b.useBearer
 
-    private fun closeConnection(connection: ManagedConnection) {
+    private fun closeConnectionLocked(connection: ManagedConnection) {
         if (!connections.remove(connection.id, connection)) return
+        activeByCursorKey.remove(connection.cursorKey, connection.id)
         synchronized(connection) {
             connection.userClosed.set(true)
             connection.generation += 1
@@ -634,8 +721,11 @@ class LuckyAgentWsClient internal constructor(
     }
 
     fun disconnect() {
-        currentConnectionId.set(null)
-        connections.values.toList().forEach(::closeConnection)
+        synchronized(registryLock) {
+            currentConnectionId.set(null)
+            activeByCursorKey.clear()
+            connections.values.toList().forEach(::closeConnectionLocked)
+        }
         _reconnectInfo.value = null
         _state.value = SocketState.Closed
     }
