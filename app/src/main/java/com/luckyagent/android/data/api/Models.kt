@@ -213,6 +213,7 @@ data class WsEvent(
     val connectionId: String,
     val sessionId: String,
     val envelope: WsEnvelope,
+    val cursorKey: String = "",
 )
 
 data class WsChatHandle(
