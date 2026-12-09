@@ -1352,4 +1352,79 @@ class LuckyAgentApi(
             }
         }
     }
+
+    suspend fun getProactiveRecommendations(deviceId: String): Result<ProactiveRecommendationsResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url(url("/api/v1/proactive/recommendations", mapOf("device_id" to deviceId)))
+                    .get()
+                    .build()
+                client.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("proactive recommendations ${resp.code}: $body")
+                    json.decodeFromString(ProactiveRecommendationsResponse.serializer(), body)
+                }
+            }
+        }
+
+    suspend fun claimProactiveRecommendation(recommendationId: String, deviceId: String): Result<ClaimProactiveResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = json.encodeToString(
+                    ClaimProactiveRequest.serializer(),
+                    ClaimProactiveRequest(recommendationId = recommendationId, deviceId = deviceId),
+                )
+                val request = Request.Builder()
+                    .url(url("/api/v1/proactive/recommendations/claim"))
+                    .post(payload.toRequestBody(jsonMedia))
+                    .header("Content-Type", "application/json")
+                    .build()
+                client.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("claim proactive ${resp.code}: $body")
+                    json.decodeFromString(ClaimProactiveResponse.serializer(), body)
+                }
+            }
+        }
+
+    suspend fun ackProactiveRecommendation(
+        recommendationId: String,
+        deviceId: String,
+        claimToken: String,
+    ): Result<AckProactiveResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = json.encodeToString(
+                    AckProactiveRequest.serializer(),
+                    AckProactiveRequest(recommendationId = recommendationId, deviceId = deviceId, claimToken = claimToken),
+                )
+                val request = Request.Builder()
+                    .url(url("/api/v1/proactive/recommendations/ack"))
+                    .post(payload.toRequestBody(jsonMedia))
+                    .header("Content-Type", "application/json")
+                    .build()
+                client.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("ack proactive ${resp.code}: $body")
+                    json.decodeFromString(AckProactiveResponse.serializer(), body)
+                }
+            }
+        }
+
+    suspend fun markSessionViewed(sessionId: String): Result<SessionViewedResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url(url("/api/v1/sessions/$sessionId/viewed"))
+                    .post("".toRequestBody(jsonMedia))
+                    .header("Content-Type", "application/json")
+                    .build()
+                client.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("mark viewed ${resp.code}: $body")
+                    json.decodeFromString(SessionViewedResponse.serializer(), body)
+                }
+            }
+        }
 }
