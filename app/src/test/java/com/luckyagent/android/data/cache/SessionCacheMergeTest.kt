@@ -387,6 +387,41 @@ class SessionCacheMergeTest {
         assertEquals(HistoryCacheWrite.Replace, historyCacheWrite(stored, incoming))
     }
 
+    @Test
+    fun overlapLengthAndLargePrependPreserveExactSemantics() {
+        val cachedMessages = (40 until 540).map { msg("m$it", created = "c$it") }
+        val cached = page(start = 40, count = 540, messages = cachedMessages)
+        val cleanOlder = (0 until 40).map { msg("m$it", created = "c$it") }
+        val appended = prependOlderPage(
+            cached = cached,
+            older = cleanOlder,
+            remoteCount = 540,
+            serverHasMore = false,
+            requestedOffset = 500,
+        ) as LatestMerge.Appended
+        assertEquals(0, appended.page.startIndex)
+        assertEquals(540, appended.page.messages.size)
+
+        val driftedOlder = cleanOlder.dropLast(1) + msg("m40", created = "c40")
+        assertTrue(
+            prependOlderPage(
+                cached = cached,
+                older = driftedOlder,
+                remoteCount = 540,
+                serverHasMore = false,
+                requestedOffset = 500,
+            ) is LatestMerge.Invalidate,
+        )
+
+        assertEquals(
+            3,
+            overlapLength(
+                cached = listOf(msg("a"), msg("b"), msg("c"), msg("d")),
+                incoming = listOf(msg("b"), msg("c"), msg("d"), msg("e")),
+            ),
+        )
+    }
+
     private fun msg(
         content: String,
         created: String? = null,

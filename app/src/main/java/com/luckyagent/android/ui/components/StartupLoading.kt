@@ -135,20 +135,31 @@ fun CloverMark(
     contentDescription: String? = null,
 ) {
     val context = LocalContext.current
-    val scale = runCatching {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-    }.getOrDefault(1f)
-    val still = !animate || startupMotionReduced(scale)
-    val transition = rememberInfiniteTransition(label = "clover")
-    val step by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "clover-step",
-    )
+    val still = remember(animate, context) {
+        if (!animate) true
+        else {
+            val scale = runCatching {
+                Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            }.getOrDefault(1f)
+            startupMotionReduced(scale)
+        }
+    }
+    val step = if (still) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "clover")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "clover-step",
+        ).value
+    }
+    var cachedSide by remember { mutableStateOf(-1f) }
+    var cachedGeometry by remember { mutableStateOf<CloverGeometry?>(null) }
     Canvas(
         modifier
             .size(size)
@@ -157,7 +168,12 @@ fun CloverMark(
                 else Modifier.semantics { this.contentDescription = contentDescription },
             ),
     ) {
-        val geometry = cloverGeometry(this.size.minDimension)
+        val side = this.size.minDimension
+        val geometry = cachedGeometry?.takeIf { cachedSide == side }
+            ?: cloverGeometry(side).also {
+                cachedSide = side
+                cachedGeometry = it
+            }
         val active = if (still) -1 else step.toInt().mod(3)
         geometry.leaves.forEachIndexed { index, leaf ->
             rotate(degrees = leaf.rotationDegrees, pivot = leaf.center) {

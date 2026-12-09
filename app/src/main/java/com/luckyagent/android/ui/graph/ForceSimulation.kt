@@ -54,6 +54,10 @@ class ForceSimulation(
     private val degrees = IntArray(bodies.size).also { counts ->
         links.forEach { (a, b) -> counts[a]++; counts[b]++ }
     }
+    private val cellX = IntArray(bodies.size)
+    private val cellY = IntArray(bodies.size)
+    private val collisionBuckets = HashMap<Long, MutableList<Int>>()
+    private val maxBodyRadius = bodies.maxOfOrNull { it.radius } ?: 0f
     var temperature = 1f
         private set
     val active: Boolean get() = bodies.isNotEmpty() && temperature > .001f
@@ -204,18 +208,26 @@ class ForceSimulation(
 
     /** Spatial buckets avoid another all-pairs loop just to prevent overlapping nodes. */
     private fun separateCollisions(pinned: Int?) {
-        val cellSize = 2f * (bodies.maxOf { it.radius } + 12f)
-        val buckets = mutableMapOf<Long, MutableList<Int>>()
+        val cellSize = 2f * (maxBodyRadius + 12f)
         fun key(x: Int, y: Int) = (x.toLong() shl 32) xor (y.toLong() and 0xffffffffL)
-        val cells = bodies.map { body ->
-            floor((body.x + body.vx) / cellSize).toInt() to floor((body.y + body.vy) / cellSize).toInt()
+        collisionBuckets.values.forEach { it.clear() }
+        for (index in bodies.indices) {
+            val body = bodies[index]
+            val cx = floor((body.x + body.vx) / cellSize).toInt()
+            val cy = floor((body.y + body.vy) / cellSize).toInt()
+            cellX[index] = cx
+            cellY[index] = cy
+            collisionBuckets.getOrPut(key(cx, cy)) { ArrayList(4) }.add(index)
         }
-        cells.forEachIndexed { index, (x, y) -> buckets.getOrPut(key(x, y)) { mutableListOf() }.add(index) }
-        bodies.forEachIndexed { index, body ->
-            val (cx, cy) = cells[index]
+        for (index in bodies.indices) {
+            val body = bodies[index]
+            val cx = cellX[index]
+            val cy = cellY[index]
             for (x in cx - 1..cx + 1) for (y in cy - 1..cy + 1) {
-                buckets[key(x, y)].orEmpty().forEach { other ->
-                    if (other <= index) return@forEach
+                val bucket = collisionBuckets[key(x, y)] ?: continue
+                for (bIndex in bucket.indices) {
+                    val other = bucket[bIndex]
+                    if (other <= index) continue
                     val neighbor = bodies[other]
                     var dx = body.x + body.vx - neighbor.x - neighbor.vx
                     var dy = body.y + body.vy - neighbor.y - neighbor.vy

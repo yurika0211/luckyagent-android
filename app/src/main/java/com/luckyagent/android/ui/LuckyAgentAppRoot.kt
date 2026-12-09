@@ -163,6 +163,10 @@ private fun badgeColor(dest: AppDestination, state: AppUiState): Color? = when (
 @Composable
 fun LuckyAgentAppRoot(vm: AppViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
+    if (!state.settingsReady) {
+        Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverBg))
+        return
+    }
     val navigationPager = rememberPagerState(initialPage = 1, pageCount = { 2 })
     val compactNavigationDiagnosticsEnabled = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 700
     SideEffect {
@@ -427,21 +431,13 @@ private fun AppScaffold(
 
 @Composable
 private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.ClientSettings) {
-    val context = LocalContext.current
-    val file = settings.chatBackgroundFile.takeIf { it.isNotBlank() }?.let {
-        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
-    }?.takeIf { it.exists() }
-    if (file == null) {
+    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile)
+    if (model == null) {
         Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverBg))
         return
     }
     AsyncImage(
-        model = ImageRequest.Builder(context)
-            .data(file)
-            .memoryCacheKey(file.absolutePath + file.lastModified())
-            .diskCacheKey(file.absolutePath + file.lastModified())
-            .crossfade(true)
-            .build(),
+        model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
@@ -578,18 +574,10 @@ private fun NavigationPage(
 
 @Composable
 private fun BrandMark(avatarFile: String, size: androidx.compose.ui.unit.Dp, corner: androidx.compose.ui.unit.Dp) {
-    val context = LocalContext.current
-    val file = avatarFile.takeIf { it.isNotBlank() }?.let {
-        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
-    }?.takeIf { it.exists() }
-    if (file != null) {
+    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(avatarFile)
+    if (model != null) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(file)
-                .memoryCacheKey(file.absolutePath + file.lastModified())
-                .diskCacheKey(file.absolutePath + file.lastModified())
-                .crossfade(true)
-                .build(),
+            model = model,
             contentDescription = "设置头像",
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(size).clip(CircleShape),

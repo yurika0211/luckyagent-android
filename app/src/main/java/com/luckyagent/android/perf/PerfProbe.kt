@@ -10,8 +10,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class PerfProbe(
     var enabled: Boolean = false,
-    private val clock: PerfClock = PerfClock.system,
-    private val memory: MemoryProbe = MemoryProbe.runtime,
+    @PublishedApi internal val clock: PerfClock = PerfClock.system,
+    @PublishedApi internal val memory: MemoryProbe = MemoryProbe.runtime,
     private val capacity: Int = DEFAULT_CAPACITY,
 ) {
     private val samples = ArrayDeque<PerfSample>(capacity)
@@ -21,7 +21,7 @@ class PerfProbe(
     @Volatile
     var sink: ((PerfSample) -> Unit)? = null
 
-    fun <T> measure(
+    inline fun <T> measure(
         section: String,
         variant: PerfVariant = PerfVariant.TREATMENT,
         inputUnits: Int = 0,
@@ -75,9 +75,9 @@ class PerfProbe(
                 section = section,
                 variant = variant,
                 elapsedNanos = elapsedNanos.coerceAtLeast(0L),
-                memoryBefore = MemorySample(0L, 0L, 0L),
-                memoryAfter = MemorySample(0L, 0L, 0L),
-                stack = StackSnapshot("aggregated", emptyList()),
+                memoryBefore = EMPTY_MEMORY_SAMPLE,
+                memoryAfter = EMPTY_MEMORY_SAMPLE,
+                stack = EMPTY_STACK,
                 inputUnits = inputUnits,
                 attributes = attributes,
             ),
@@ -100,6 +100,8 @@ class PerfProbe(
 
     companion object {
         const val DEFAULT_CAPACITY = 256
+        private val EMPTY_MEMORY_SAMPLE = MemorySample(0L, 0L, 0L)
+        private val EMPTY_STACK = StackSnapshot("aggregated", emptyList())
 
         val shared = PerfProbe(enabled = false)
     }

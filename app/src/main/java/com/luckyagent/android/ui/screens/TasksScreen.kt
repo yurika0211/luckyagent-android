@@ -895,9 +895,11 @@ private fun StatusDot(status: String) {
     Box(Modifier.size(10.dp).clip(CircleShape).background(taskStatusColor(status)))
 }
 
+private val taskTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
+
 private fun formatTaskTime(raw: String?): String {
     if (raw.isNullOrBlank()) return "—"
     return runCatching {
-        Instant.parse(raw).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault()))
+        Instant.parse(raw).atZone(ZoneId.systemDefault()).format(taskTimeFormatter)
     }.getOrElse { raw.take(16).replace('T', ' ') }
 }

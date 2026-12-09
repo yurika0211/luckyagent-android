@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 data class CachedOutboundMessage(
     val sessionId: String,
@@ -43,6 +44,8 @@ class SessionCacheRepository internal constructor(
         },
     ) : this(database.dao(), json)
 
+    private val cacheKeyCache = ConcurrentHashMap<Pair<String, String>, String>()
+
     /**
      * Isolate cached data by both runtime URL and credential. The same runtime
      * can serve different accounts, so apiBase alone is not a safe namespace.
@@ -51,10 +54,13 @@ class SessionCacheRepository internal constructor(
 
     private fun cacheKey(apiBase: String, apiKey: String): String {
         val normalizedBase = endpointKey(apiBase)
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(apiKey.trim().toByteArray(Charsets.UTF_8))
-            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
-        return "$normalizedBase#key:$digest"
+        val trimmedKey = apiKey.trim()
+        return cacheKeyCache.getOrPut(normalizedBase to trimmedKey) {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(trimmedKey.toByteArray(Charsets.UTF_8))
+                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+            "$normalizedBase#key:$digest"
+        }
     }
 
     suspend fun listSessions(apiBase: String, apiKey: String = ""): List<RuntimeSession> =

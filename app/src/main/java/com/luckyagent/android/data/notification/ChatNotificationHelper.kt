@@ -182,7 +182,16 @@ class ChatNotificationHelper(private val context: Context) {
         } catch (_: SecurityException) {
             return false
         }
-        if (remember && dedupeKey.isNotBlank()) delivered.edit().putBoolean(dedupeKey, true).apply()
+        if (remember && dedupeKey.isNotBlank()) {
+            delivered.edit().apply {
+                val all = delivered.all
+                if (all.size >= MAX_DEDUPE_ENTRIES) {
+                    val toRemove = all.keys.take(all.size - MAX_DEDUPE_ENTRIES + 1)
+                    toRemove.forEach(::remove)
+                }
+                putBoolean(dedupeKey, true)
+            }.apply()
+        }
         return true
     }
 
@@ -211,9 +220,9 @@ class ChatNotificationHelper(private val context: Context) {
 
     private fun summarize(value: String?): String {
         val cleaned = value.orEmpty()
-            .replace(Regex("```[\\s\\S]*?```"), "[代码]")
-            .replace(Regex("[`*_>#|]"), "")
-            .replace(Regex("\\s+"), " ")
+            .replace(codeFenceRegex, "[代码]")
+            .replace(markdownDecorRegex, "")
+            .replace(whitespaceRegex, " ")
             .trim()
         return when {
             cleaned.isBlank() -> "回复已完成"
@@ -224,5 +233,9 @@ class ChatNotificationHelper(private val context: Context) {
 
     companion object {
         const val CHANNEL_ID = "chat_completed"
+        private const val MAX_DEDUPE_ENTRIES = 500
+        private val codeFenceRegex = Regex("```[\\s\\S]*?```")
+        private val markdownDecorRegex = Regex("[`*_>#|]")
+        private val whitespaceRegex = Regex("\\s+")
     }
 }

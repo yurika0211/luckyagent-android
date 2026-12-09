@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -51,6 +52,15 @@ import org.json.JSONObject
 private const val RENDER_TIMEOUT_MS = 3_000L
 
 private val BRIDGE_KEY = "mermaid-bridge".hashCode()
+private val RENDER_SPEC_KEY = "mermaid-render-spec".hashCode()
+
+private data class MermaidRenderSpec(
+    val source: String,
+    val background: Int,
+    val foreground: Int,
+    val line: Int,
+    val fit: Boolean,
+)
 
 /**
  * Draws one mermaid block with the bundled mermaid 11 build.
@@ -91,18 +101,20 @@ internal fun MermaidView(source: String) {
             .border(1.dp, CloverLine, RoundedCornerShape(8.dp))
             .verticalScroll(rememberScrollState()),
     ) {
-        MermaidWebView(
-            source = source,
-            background = background,
-            foreground = foreground,
-            line = line,
-            zoomable = false,
-            fit = true,
-            modifier = Modifier.fillMaxWidth(),
-            onRendered = { heightPx = it },
-            onFailed = { failed = true },
-            onClick = { expanded = true },
-        )
+        if (!expanded) {
+            MermaidWebView(
+                source = source,
+                background = background,
+                foreground = foreground,
+                line = line,
+                zoomable = false,
+                fit = true,
+                modifier = Modifier.fillMaxWidth(),
+                onRendered = { heightPx = it },
+                onFailed = { failed = true },
+                onClick = { expanded = true },
+            )
+        }
     }
     if (expanded) {
         Dialog(
@@ -155,6 +167,13 @@ private fun MermaidWebView(
     onFailed: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val spec = remember(source, background, foreground, line, fit) {
+        MermaidRenderSpec(source, background, foreground, line, fit)
+    }
+    val latestSpec by rememberUpdatedState(spec)
+    val latestOnRendered by rememberUpdatedState(onRendered)
+    val latestOnFailed by rememberUpdatedState(onFailed)
+    val latestOnClick by rememberUpdatedState(onClick)
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -170,15 +189,17 @@ private fun MermaidWebView(
                 }
                 isClickable = false
                 val bridge = MermaidBridge(
-                    onRendered = onRendered,
-                    onFailed = onFailed,
-                    onClick = onClick,
+                    onRendered = { latestOnRendered(it) },
+                    onFailed = { latestOnFailed() },
+                    onClick = { latestOnClick() },
                 )
                 addJavascriptInterface(bridge, "MermaidBridge")
                 setTag(BRIDGE_KEY, bridge)
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String) {
-                        view.render(source, background, foreground, line, fit, bridge)
+                        val current = latestSpec
+                        view.setTag(RENDER_SPEC_KEY, current)
+                        view.render(current.source, current.background, current.foreground, current.line, current.fit, bridge)
                     }
 
                     override fun shouldInterceptRequest(
@@ -194,12 +215,21 @@ private fun MermaidWebView(
             }
         },
         update = { webView ->
+            if (webView.getTag(RENDER_SPEC_KEY) == spec) return@AndroidView
             val bridge = webView.getTag(BRIDGE_KEY) as? MermaidBridge ?: return@AndroidView
             webView.evaluateJavascript("window.__ready === true") { ready ->
-                if (ready == "true") webView.render(source, background, foreground, line, fit, bridge)
+                if (ready == "true") {
+                    webView.setTag(RENDER_SPEC_KEY, spec)
+                    webView.render(spec.source, spec.background, spec.foreground, spec.line, spec.fit, bridge)
+                }
             }
         },
-        onRelease = { it.destroy() },
+        onRelease = { webView ->
+            (webView.getTag(BRIDGE_KEY) as? MermaidBridge)?.dispose()
+            webView.stopLoading()
+            webView.removeJavascriptInterface("MermaidBridge")
+            webView.destroy()
+        },
     )
 }
 
@@ -229,15 +259,23 @@ private class MermaidBridge(
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private var pending: Runnable? = null
+    @Volatile private var disposed = false
 
     fun arm() {
+        if (disposed) return
         pending?.let { handler.removeCallbacks(it) }
         val task = Runnable {
             pending = null
-            onFailed()
+            if (!disposed) onFailed()
         }
         pending = task
         handler.postDelayed(task, RENDER_TIMEOUT_MS)
+    }
+
+    fun dispose() {
+        disposed = true
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
     }
 
     @JavascriptInterface
@@ -245,7 +283,7 @@ private class MermaidBridge(
         handler.post {
             pending?.let { handler.removeCallbacks(it) }
             pending = null
-            onRendered(heightPx)
+            if (!disposed) onRendered(heightPx)
         }
     }
 
@@ -254,13 +292,13 @@ private class MermaidBridge(
         handler.post {
             pending?.let { handler.removeCallbacks(it) }
             pending = null
-            onFailed()
+            if (!disposed) onFailed()
         }
     }
 
     @JavascriptInterface
     fun onTapped() {
-        handler.post { onClick() }
+        handler.post { if (!disposed) onClick() }
     }
 }
 

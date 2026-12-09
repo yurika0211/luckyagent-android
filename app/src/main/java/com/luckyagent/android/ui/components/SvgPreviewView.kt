@@ -34,9 +34,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
@@ -163,13 +166,17 @@ private fun SvgPage(
     onSize: (Int, Int) -> Unit,
     onCrashed: () -> Unit,
 ) {
-    val document = remember(svg, fit) { svgPreviewDocument(svg, fit) }
+    val documentState by produceState<String?>(null, svg, fit) {
+        value = withContext(Dispatchers.Default) { svgPreviewDocument(svg, fit) }
+    }
+    val document = documentState ?: return
     // A declared viewBox/width/height already gives the Compose card its exact
     // aspect ratio. Do not start a JavaScript runtime or run getBBox for every
     // ordinary SVG; the probe is only needed for the legacy no-frame case.
     val measureSize = svg.frame == null
     val reportSize by rememberUpdatedState(onSize)
     val reportCrash by rememberUpdatedState(onCrashed)
+    val currentFit by rememberUpdatedState(fit)
     val bridge = remember { SvgSizeBridge { w, h -> reportSize(w, h) } }
     AndroidView(
         modifier = modifier,
@@ -221,6 +228,23 @@ private fun SvgPage(
                         return true
                     }
                 }
+                var lastY = 0f
+                setOnTouchListener { touched, event ->
+                    val keep = when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            lastY = event.y
+                            !currentFit
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val goingDown = event.y - lastY > 0f
+                            lastY = event.y
+                            !currentFit && touched.canScrollVertically(if (goingDown) -1 else 1)
+                        }
+                        else -> false
+                    }
+                    touched.parent?.requestDisallowInterceptTouchEvent(keep)
+                    false
+                }
             }
         },
         update = { view ->
@@ -233,29 +257,12 @@ private fun SvgPage(
                 view.tag = document
                 view.loadDataWithBaseURL(null, document, "text/html", "utf-8", null)
             }
-            // fit: the drawing fills the card, so a drag belongs to the chat list.
-            // scrolling: keep the drag while the drawing can still move that way.
-            var lastY = 0f
-            view.setOnTouchListener { touched, event ->
-                val keep = when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        lastY = event.y
-                        !fit
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val goingDown = event.y - lastY > 0f
-                        lastY = event.y
-                        !fit && touched.canScrollVertically(if (goingDown) -1 else 1)
-                    }
-                    else -> false
-                }
-                touched.parent?.requestDisallowInterceptTouchEvent(keep)
-                false
-            }
         },
         onRelease = { view ->
             view.stopLoading()
             view.onPause()
+            view.removeJavascriptInterface("LuckySvgBridge")
+            view.webViewClient = WebViewClient()
             view.destroy()
         },
     )

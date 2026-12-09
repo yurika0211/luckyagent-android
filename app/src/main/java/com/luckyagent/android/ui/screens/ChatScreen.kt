@@ -12,6 +12,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
@@ -644,27 +646,31 @@ internal fun surfaceStaysLive(visibleKeys: List<Any>, key: Any, wasLive: Boolean
  */
 @Composable
 internal fun bubbleSurfaceActive(listState: LazyListState, key: Any): Boolean {
-    com.luckyagent.android.perf.PerfProbe.shared.bumpCounter("scroll.bubble_surface_reads")
-    // Start cold. LazyColumn composes a prefetch window before it has reported
-    // visible keys; mounting a WebView for every prefetched history row was the
-    // source of the first-scroll hitch. Once layout settles, only rows that are
-    // actually visible become live. The empty-layout case remains cold and will
-    // be revisited when LazyListState publishes its first layoutInfo snapshot.
-    var live by remember(key) { mutableStateOf(false) }
-    val visibleNow by remember(listState, key) {
+    val settledVisibleKeys by remember(listState) {
         derivedStateOf {
             if (listState.isScrollInProgress) null
-            else listState.layoutInfo.visibleItemsInfo.takeIf { it.isNotEmpty() }?.let {
-                surfaceStaysLive(it.map { item -> item.key }, key, wasLive = false)
-            }
+            else listState.layoutInfo.visibleItemsInfo.takeIf { it.isNotEmpty() }?.mapTo(hashSetOf()) { it.key }
         }
     }
-    LaunchedEffect(visibleNow) { visibleNow?.let { live = it } }
+    return bubbleSurfaceActive(settledVisibleKeys, key)
+}
+
+@Composable
+internal fun bubbleSurfaceActive(settledVisibleKeys: Set<Any>?, key: Any): Boolean {
+    com.luckyagent.android.perf.PerfProbe.shared.bumpCounter("scroll.bubble_surface_reads")
+    var live by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(settledVisibleKeys, key) {
+        if (settledVisibleKeys != null) {
+            live = key in settledVisibleKeys
+        }
+    }
     return live
 }
 
+private val THINKING_COLLAB_MODES = setOf("parallel", "pipeline", "debate", "auto", "autonomy_queue")
+
 internal fun collabFoldLabel(tasks: List<TaskSummary>, responding: Boolean): String? {
-    val collabModes = setOf("parallel", "pipeline", "debate", "auto", "autonomy_queue")
+    val collabModes = THINKING_COLLAB_MODES
     val matched = tasks.filter { task ->
         task.mode.lowercase() in collabModes && (task.childCount > 0 || task.mode.lowercase() in setOf("parallel", "pipeline", "debate"))
     }
@@ -1755,6 +1761,18 @@ private fun ChatConversation(
                 .lastOrNull { it.role.equals("assistant", ignoreCase = true) && !it.isIntermediate && it.content.isNotBlank() }
                 ?.id
         }
+        val retryableAssistantIds = remember(state.bubbles) {
+            var sawUser = false
+            buildSet {
+                for (bubble in state.bubbles) {
+                    if (bubble.role.equals("user", ignoreCase = true) && bubble.content.isNotBlank()) {
+                        sawUser = true
+                    } else if (sawUser && bubble.role.equals("assistant", ignoreCase = true)) {
+                        add(bubble.id)
+                    }
+                }
+            }
+        }
         val atBottom by remember(listState) {
             derivedStateOf {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()
@@ -1958,6 +1976,32 @@ private fun ChatConversation(
                 },
             ) {
                 val timelineByKey = remember(timeline) { timeline.associateBy { it.key } }
+                val lastProcessKey = remember(timeline) {
+                    timeline.lastOrNull { it is ChatTimelineItem.Process }?.key
+                }
+                val ownerProcessKey = remember(timeline) {
+                    val last = timeline.lastOrNull { it is ChatTimelineItem.Process } as? ChatTimelineItem.Process
+                    if (last != null && processOwnsTurn(last.steps, timeline)) last.key else null
+                }
+                val settledVisibleKeys by remember(listState) {
+                    derivedStateOf {
+                        if (listState.isScrollInProgress) null
+                        else listState.layoutInfo.visibleItemsInfo.takeIf { it.isNotEmpty() }?.mapTo(hashSetOf()) { it.key }
+                    }
+                }
+                val onDownloadAction = remember(vm, context) { { media: ChatMedia -> vm.downloadAttachment(context, media) } }
+                val onCancelDownloadAction = remember(vm) { { media: ChatMedia -> vm.cancelAttachmentDownload(media) } }
+                val onOpenFileAction = remember(vm, context) { { media: ChatMedia -> openSavedFile(context, vm, media) } }
+                val downloadForAction = remember(vm) { { media: ChatMedia -> vm.downloadUiFor(media) } }
+                val onQuoteAction = remember(vm) { { bubble: ChatBubble -> vm.quoteMessage(bubble) } }
+                val onCopyAction = remember(vm, context) {
+                    { bubble: ChatBubble ->
+                        val copied = vm.copyBubbleText(bubble)
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("luckyagent-message", copied))
+                        vm.notifyCopied()
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1968,7 +2012,15 @@ private fun ChatConversation(
                         items = displayRows,
                         key = { it.key },
                         contentType = { row ->
-                            if (row is com.luckyagent.android.ui.util.UnreadSeparatorRow) "unread" else "message"
+                            when (row) {
+                                is com.luckyagent.android.ui.util.UnreadSeparatorRow -> "unread"
+                                is com.luckyagent.android.ui.util.DateSeparatorRow -> "date"
+                                else -> when (timelineByKey[row.key]) {
+                                    is ChatTimelineItem.Process -> "process"
+                                    is ChatTimelineItem.Message -> "message"
+                                    null -> "empty"
+                                }
+                            }
                         },
                     ) { row ->
                         if (row is com.luckyagent.android.ui.util.UnreadSeparatorRow || row is com.luckyagent.android.ui.util.DateSeparatorRow) {
@@ -1996,23 +2048,18 @@ private fun ChatConversation(
                                 bubbleOpacity = state.settings.bubbleOpacity,
                                 imageHeaders = imageHeaders,
                                 imageBaseUrl = state.settings.apiBase,
-                                surfaceActive = bubbleSurfaceActive(listState, item.key),
-                                onDownload = { media -> vm.downloadAttachment(context, media) },
-                                onCancelDownload = { media -> vm.cancelAttachmentDownload(media) },
-                                onOpenFile = { media -> openSavedFile(context, vm, media) },
-                                downloadFor = { media -> vm.downloadUiFor(media) },
-                                onQuote = { vm.quoteMessage(it) },
-                                onCopy = { bubble ->
-                                    val copied = vm.copyBubbleText(bubble)
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("luckyagent-message", copied))
-                                    vm.notifyCopied()
-                                },
+                                surfaceActive = bubbleSurfaceActive(settledVisibleKeys, item.key),
+                                onDownload = onDownloadAction,
+                                onCancelDownload = onCancelDownloadAction,
+                                onOpenFile = onOpenFileAction,
+                                downloadFor = downloadForAction,
+                                onQuote = onQuoteAction,
+                                onCopy = onCopyAction,
                                 showActions = item.bubble.id == latestAssistantId,
                                 onDelete = vm::deleteBubble,
                                 onRetry = { vm.retryAssistantResponse(item.bubble.id) },
                                 onRetryFromPartial = { vm.retryAssistantResponseFromPartial(item.bubble.id) },
-                                canRetry = retrySourceForAssistant(state.bubbles, item.bubble.id) != null,
+                                canRetry = item.bubble.id in retryableAssistantIds,
                                 onRetryOutbound = vm::retryOutboundMessage,
                                 onSpeak = { bubble -> messageSpeaker.speak(bubble.content) },
                                 onExpand = vm::expandTruncatedMessage,
@@ -2025,47 +2072,48 @@ private fun ChatConversation(
                                 chartServerError = state.openUiChartError,
                                 highlighted = item.key == activeHitId,
                                 growing = item.bubble.streaming,
-                                dragging = listState.isScrollInProgress && !followLatest,
+                                dragging = item.bubble.streaming && !followLatest && listState.isScrollInProgress,
                                 flatTop = edges?.flatTop == true,
                                 flatBottom = edges?.flatBottom == true,
                                 showAvatar = edges?.showAvatar != false,
                             )
                             }
-                            is ChatTimelineItem.Process -> ProcessTimeline(
-                                steps = item.steps,
-                                highlighted = item.key == activeHitId,
-                                isResponding = state.isResponding && processOwnsTurn(item.steps, timeline),
-                                liveSummary = outerProcessLabel(
-                                    liveSummary = state.liveSummary,
-                                    processNotice = state.processNotice,
-                                    isResponding = state.isResponding,
-                                    isLatestProcess = item.key == timeline.lastOrNull { it is ChatTimelineItem.Process }?.key,
-                                    ownsCurrentTurn = processOwnsTurn(item.steps, timeline),
-                                ),
-                                imageHeaders = imageHeaders,
-                                imageBaseUrl = state.settings.apiBase,
-                                onDownload = { media -> vm.downloadAttachment(context, media) },
-                                onCancelDownload = { media -> vm.cancelAttachmentDownload(media) },
-                                onOpenFile = { media -> openSavedFile(context, vm, media) },
-                                downloadFor = { media -> vm.downloadUiFor(media) },
-                                onQuote = { vm.quoteMessage(it) },
-                                onCopy = { bubble ->
-                                    val copied = vm.copyBubbleText(bubble)
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("luckyagent-message", copied))
-                                    vm.notifyCopied()
-                                },
-                                onExpand = vm::expandTruncatedMessage,
-                                expandingHistoryIndex = state.expandingHistoryIndex,
-                                onOpenThinking = {
-                                    selectedThinkingSteps = item.steps.filterNot(::isTurnStatusPlaceholder)
-                                    showThinkingSheet = true
-                                },
-                                collabLabel = collabFoldLabel(
-                                    collabTasksForTurn(item.steps, state.tasks, state.settings.sessionId),
-                                    state.isResponding,
-                                ),
-                            )
+                            is ChatTimelineItem.Process -> {
+                                val ownsTurn = item.key == ownerProcessKey
+                                val collabLabel = remember(item.steps, state.tasks, state.settings.sessionId, state.isResponding) {
+                                    collabFoldLabel(
+                                        collabTasksForTurn(item.steps, state.tasks, state.settings.sessionId),
+                                        state.isResponding,
+                                    )
+                                }
+                                ProcessTimeline(
+                                    steps = item.steps,
+                                    highlighted = item.key == activeHitId,
+                                    isResponding = state.isResponding && ownsTurn,
+                                    liveSummary = outerProcessLabel(
+                                        liveSummary = state.liveSummary,
+                                        processNotice = state.processNotice,
+                                        isResponding = state.isResponding,
+                                        isLatestProcess = item.key == lastProcessKey,
+                                        ownsCurrentTurn = ownsTurn,
+                                    ),
+                                    imageHeaders = imageHeaders,
+                                    imageBaseUrl = state.settings.apiBase,
+                                    onDownload = onDownloadAction,
+                                    onCancelDownload = onCancelDownloadAction,
+                                    onOpenFile = onOpenFileAction,
+                                    downloadFor = downloadForAction,
+                                    onQuote = onQuoteAction,
+                                    onCopy = onCopyAction,
+                                    onExpand = vm::expandTruncatedMessage,
+                                    expandingHistoryIndex = state.expandingHistoryIndex,
+                                    onOpenThinking = {
+                                        selectedThinkingSteps = item.steps.filterNot(::isTurnStatusPlaceholder)
+                                        showThinkingSheet = true
+                                    },
+                                    collabLabel = collabLabel,
+                                )
+                            }
                         }
                     }
                     approvalError?.let { error ->
@@ -2147,7 +2195,9 @@ private fun ChatConversation(
                             modifier = Modifier.size(16.dp),
                             tint = CloverText3,
                         )
-                        val unreadCount = displayRows.filterIsInstance<com.luckyagent.android.ui.util.UnreadSeparatorRow>().firstOrNull()?.count ?: 0
+                        val unreadCount = remember(displayRows) {
+                            displayRows.filterIsInstance<com.luckyagent.android.ui.util.UnreadSeparatorRow>().firstOrNull()?.count ?: 0
+                        }
                         if (unreadCount > 0) {
                             Text(
                                 unreadCount.toString(),
@@ -2716,16 +2766,13 @@ internal fun ChatTopBar(
 
 @Composable
 private fun ChatBackground(settings: com.luckyagent.android.data.settings.ClientSettings) {
-    val context = LocalContext.current
-    val file = settings.chatBackgroundFile.takeIf { it.isNotBlank() }?.let {
-        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
-    }?.takeIf { it.exists() }
-    if (file == null) {
+    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile)
+    if (model == null) {
         Box(Modifier.fillMaxSize().background(CloverBg))
         return
     }
     AsyncImage(
-        model = ImageRequest.Builder(context).data(file).memoryCacheKey(file.absolutePath + file.lastModified()).diskCacheKey(file.absolutePath + file.lastModified()).crossfade(true).build(),
+        model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
@@ -2735,15 +2782,12 @@ private fun ChatBackground(settings: com.luckyagent.android.data.settings.Client
 
 @Composable
 private fun ProfileAvatar(fileName: String, onClick: (() -> Unit)? = null, size: androidx.compose.ui.unit.Dp = 32.dp) {
-    val context = LocalContext.current
-    val file = fileName.takeIf { it.isNotBlank() }?.let {
-        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
-    }?.takeIf { it.exists() }
+    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(fileName)
     val shape = Modifier
         .size(size)
         .clip(CircleShape)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-    if (file == null) {
+    if (model == null) {
         Icon(
             Icons.Outlined.AccountCircle,
             contentDescription = null,
@@ -2753,7 +2797,7 @@ private fun ProfileAvatar(fileName: String, onClick: (() -> Unit)? = null, size:
         return
     }
     AsyncImage(
-        model = ImageRequest.Builder(context).data(file).memoryCacheKey(file.absolutePath + file.lastModified()).diskCacheKey(file.absolutePath + file.lastModified()).crossfade(true).build(),
+        model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = shape,
@@ -2937,6 +2981,7 @@ internal fun BubbleRow(
                                 chartServerError = chartServerError,
                                 imageHeaders = imageHeaders,
                                 imageBaseUrl = imageBaseUrl,
+                                surfaceActive = surfaceActive,
                             )
                         }
                         if (bubble.attachments.isNotEmpty()) {
@@ -3623,6 +3668,12 @@ private fun ThinkingSheet(
     expandingHistoryIndex: Int = -1,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CloverBg) {
+        val delegates = remember(collabTasks) {
+            collabTasks.filter { it.mode.equals("single", ignoreCase = true) && it.childCount == 0 }
+        }
+        val groupTasks = remember(collabTasks) {
+            collabTasks.filter { it.childCount > 0 || it.mode.lowercase() in THINKING_COLLAB_MODES }
+        }
         LazyColumn(
             Modifier
                 .fillMaxWidth()
@@ -3649,9 +3700,8 @@ private fun ThinkingSheet(
                     }
                 }
             }
-            val delegates = collabTasks.filter { it.mode.equals("single", ignoreCase = true) && it.childCount == 0 }
             if (delegates.isNotEmpty()) {
-                item(key = "subagent-flow") {
+                item(key = "subagent-flow", contentType = "subagent-flow") {
                     TaskFlowStrip(
                         children = delegates.map { TaskNode(it) },
                         mode = "single",
@@ -3660,7 +3710,7 @@ private fun ThinkingSheet(
                     )
                 }
             }
-            items(collabTasks.filter { it.childCount > 0 || it.mode.lowercase() in setOf("parallel", "pipeline", "debate", "auto", "autonomy_queue") }) { task ->
+            items(groupTasks, key = { it.id }, contentType = { "collab-task" }) { task ->
                 Surface(
                     onClick = { onOpenTask(task.id) },
                     color = CloverSurface2,
@@ -3677,7 +3727,13 @@ private fun ThinkingSheet(
                     }
                 }
             }
-            items(steps) { step ->
+            items(steps, key = { it.id }, contentType = { step ->
+                when {
+                    step.role == "compact" -> "compact"
+                    step.role == "reasoning" || step.isIntermediate -> "reasoning"
+                    else -> "tool"
+                }
+            }) { step ->
                 when {
                     step.role == "compact" -> CompactProgressRow(step.content)
                     step.role == "reasoning" || step.isIntermediate -> ReasoningPart(step, imageHeaders, imageBaseUrl)
@@ -3878,11 +3934,12 @@ private fun ComposerBar(
         kotlinx.coroutines.delay(400)
         onDraftChanged()
     }
-    val chatWorking = state.isResponding || state.bubbles.any { it.streaming }
+    val hasStreamingBubble = remember(state.bubbles) { state.bubbles.any { it.streaming } }
+    val chatWorking = state.isResponding || hasStreamingBubble
     val activityLabel = composerActivityLabel(
         agentWorking = state.isResponding,
         commandExecuting = state.commandExecuting,
-        streaming = state.bubbles.any { it.streaming },
+        streaming = hasStreamingBubble,
     )
     val activityWorking = activityLabel != ComposerActivityLabel.Hidden
     val hasInput = state.composer.isNotBlank() || state.pendingMedia.isNotEmpty() || state.pendingQuote != null
@@ -5469,34 +5526,38 @@ private fun StreamingDots() {
 
 @Composable
 private fun VoiceWaveform(modifier: Modifier = Modifier) {
-    Row(
-        modifier,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        repeat(10) { index ->
-            val transition = rememberInfiniteTransition(label = "voice-wave-$index")
-            val level = transition.animateFloat(
-                initialValue = .25f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = keyframes {
-                        durationMillis = 900
-                        .25f at 0
-                        (if (index % 3 == 0) 1f else .55f) at 260
-                        .25f at 520
-                        .25f at 900
-                    },
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "voice-bar-$index",
-            ).value
-            Box(
-                Modifier
-                    .width(2.dp)
-                    .height((5f + level * 13f).dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(CloverLeaf),
+    val transition = rememberInfiniteTransition(label = "voice-wave")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "voice-wave-phase",
+    )
+    Canvas(modifier.width(47.dp).height(18.dp)) {
+        val barWidth = 2.dp.toPx()
+        val gap = 3.dp.toPx()
+        val minHeight = 5.dp.toPx()
+        val maxExtra = 13.dp.toPx()
+        val radius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        for (index in 0 until 10) {
+            val local = ((phase - index * 0.08f) % 1f + 1f) % 1f
+            val weight = if (local < 0.58f) {
+                kotlin.math.sin((local / 0.58f) * kotlin.math.PI).toFloat()
+            } else {
+                0f
+            }
+            val peak = if (index % 3 == 0) 1f else 0.4f
+            val h = minHeight + maxExtra * peak * weight
+            val x = index * (barWidth + gap)
+            val top = (size.height - h) / 2f
+            drawRoundRect(
+                color = CloverLeaf,
+                topLeft = Offset(x, top),
+                size = Size(barWidth, h),
+                cornerRadius = radius,
             )
         }
     }
@@ -5536,15 +5597,16 @@ internal fun ChatMediaPreview(
     var showImageViewer by remember(sourceUri?.toString(), kind) { mutableStateOf(false) }
     var showHtmlViewer by remember(sourceUri?.toString(), kind) { mutableStateOf(false) }
     var playbackError by remember(sourceUri?.toString(), descriptor.mimeType, kind) { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableStateOf(0L) }
-    var durationMs by remember { mutableStateOf(0L) }
+    var playerRequested by remember(sourceUri?.toString(), descriptor.mimeType, kind) { mutableStateOf(false) }
+    var isPlaying by remember(sourceUri?.toString(), kind) { mutableStateOf(false) }
+    var positionMs by remember(sourceUri?.toString(), kind) { mutableStateOf(0L) }
+    var durationMs by remember(sourceUri?.toString(), kind) { mutableStateOf(0L) }
     val player = rememberAttachmentPlayer(
         context = context,
         sourceUri = sourceUri,
         mimeType = descriptor.mimeType,
         headers = if (remoteUrl != null && sameMediaOrigin(remoteUrl, imageBaseUrl)) imageHeaders else emptyMap(),
-        enabled = (kind == "audio" || kind == "video") && sourceUri != null && !playbackError,
+        enabled = playerRequested && (kind == "audio" || kind == "video") && sourceUri != null && !playbackError,
     )
     DisposableEffect(player) {
         if (player == null) {
@@ -5553,10 +5615,13 @@ internal fun ChatMediaPreview(
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                    positionMs = player.currentPosition.coerceAtLeast(0L)
+                    durationMs = player.duration.takeIf { it > 0 } ?: durationMs
                 }
 
                 override fun onPlaybackStateChanged(state: Int) {
                     durationMs = player.duration.takeIf { it > 0 } ?: 0L
+                    positionMs = player.currentPosition.coerceAtLeast(0L)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -5579,16 +5644,15 @@ internal fun ChatMediaPreview(
             }
             .build()
         player.setMediaItem(item)
+        player.playWhenReady = true
         player.prepare()
     }
 
-    LaunchedEffect(player) {
+    LaunchedEffect(player, isPlaying) {
+        if (player == null || !isPlaying) return@LaunchedEffect
         while (true) {
-            if (player != null) {
-                positionMs = player.currentPosition.coerceAtLeast(0L)
-                durationMs = player.duration.takeIf { it > 0 } ?: durationMs
-                isPlaying = player.isPlaying
-            }
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            durationMs = player.duration.takeIf { it > 0 } ?: durationMs
             kotlinx.coroutines.delay(250)
         }
     }
@@ -5600,11 +5664,36 @@ internal fun ChatMediaPreview(
         kind == "image" && sourceUri != null && media.localUri != null -> {
             ImageAttachmentCard(media, sourceUri, compact, imageBaseUrl, { showImageViewer = true }, onDownload, download)
         }
-        kind == "audio" && player != null -> {
-            AudioAttachmentCard(media, imageBaseUrl, player, isPlaying, positionMs, durationMs, onDownload, download)
+        kind == "audio" && sourceUri != null && !playbackError -> {
+            AudioAttachmentCard(
+                media = media,
+                imageBaseUrl = imageBaseUrl,
+                isPlaying = isPlaying,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                onTogglePlay = {
+                    val active = player
+                    if (active == null) {
+                        playerRequested = true
+                    } else if (active.isPlaying) {
+                        active.pause()
+                    } else {
+                        active.play()
+                    }
+                },
+                onDownload = onDownload,
+                download = download,
+            )
         }
-        kind == "video" && player != null -> {
-            VideoAttachmentCard(media, imageBaseUrl, player, onDownload, download)
+        kind == "video" && sourceUri != null && !playbackError -> {
+            VideoAttachmentCard(
+                media = media,
+                imageBaseUrl = imageBaseUrl,
+                player = player,
+                onRequestPlay = { playerRequested = true },
+                onDownload = onDownload,
+                download = download,
+            )
         }
         kind == "html" -> Column {
             AttachmentFileCard(media, kind, imageBaseUrl, onDownload, onCancelDownload, onOpenFile, download)
@@ -5697,10 +5786,10 @@ private fun ImageAttachmentCard(
 private fun AudioAttachmentCard(
     media: ChatMedia,
     imageBaseUrl: String,
-    player: ExoPlayer,
     isPlaying: Boolean,
     positionMs: Long,
     durationMs: Long,
+    onTogglePlay: () -> Unit,
     onDownload: (ChatMedia) -> Unit,
     download: AttachmentDownloadUi? = null,
 ) {
@@ -5722,7 +5811,7 @@ private fun AudioAttachmentCard(
                     .background(CloverAccent),
                 contentAlignment = Alignment.Center,
             ) {
-                IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
+                IconButton(onClick = onTogglePlay) {
                     Icon(
                         if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                         contentDescription = if (isPlaying) "暂停音频" else "播放音频",
@@ -5761,7 +5850,8 @@ private fun AudioAttachmentCard(
 private fun VideoAttachmentCard(
     media: ChatMedia,
     imageBaseUrl: String,
-    player: ExoPlayer,
+    player: ExoPlayer?,
+    onRequestPlay: () -> Unit,
     onDownload: (ChatMedia) -> Unit,
     download: AttachmentDownloadUi? = null,
 ) {
@@ -5778,16 +5868,34 @@ private fun VideoAttachmentCard(
                 .fillMaxWidth()
                 .heightIn(min = 190.dp, max = 260.dp)
                 .background(Color.Black),
+            contentAlignment = Alignment.Center,
         ) {
-            AndroidView(
-                factory = { PlayerView(it) },
-                update = { view ->
-                    view.player = player
-                    view.useController = true
-                    view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (player != null) {
+                AndroidView(
+                    factory = { PlayerView(it) },
+                    update = { view ->
+                        view.player = player
+                        view.useController = true
+                        view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                IconButton(
+                    onClick = onRequestPlay,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(CloverAccent.copy(alpha = 0.9f)),
+                ) {
+                    Icon(
+                        Icons.Outlined.PlayArrow,
+                        contentDescription = "播放视频",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
             Row(
                 Modifier
                     .align(Alignment.TopStart)
@@ -5972,8 +6080,10 @@ private fun AttachmentFileCard(
     val action = fileBubbleAction(download)
     var lockedTotal by remember(media.descriptor.fileUrl, media.descriptor.filePath, safeName) { mutableStateOf<Long?>(null) }
     val reportedTotal = download?.bytesTotal
-    if (reportedTotal != null && reportedTotal > 0L && lockedTotal == null) {
-        lockedTotal = lockDownloadTotal(lockedTotal, reportedTotal)
+    LaunchedEffect(reportedTotal) {
+        if (reportedTotal != null && reportedTotal > 0L && lockedTotal == null) {
+            lockedTotal = lockDownloadTotal(lockedTotal, reportedTotal)
+        }
     }
     val subtitle = fileBubbleSubtitle(descriptor.fileSize, descriptor.mimeType, safeName, download, lockedTotal)
     val openReady = action == FileBubbleAction.Open
@@ -6407,6 +6517,10 @@ private fun SessionDrawer(
             }
 
             else -> {
+                val groups = remember(sessions) { sessionGroups(sessions) }
+                val openKeys = remember(expandedGroups, groups) {
+                    expandedSessionGroups(expandedGroups, groups.map { it.key })
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -6423,11 +6537,9 @@ private fun SessionDrawer(
                             )
                         }
                     }
-                    val groups = sessionGroups(sessions)
-                    val openKeys = expandedSessionGroups(expandedGroups, groups.map { it.key })
                     groups.forEach { group ->
                         val expanded = group.key in openKeys
-                        item(key = "group-${group.key}") {
+                        item(key = "group-${group.key}", contentType = "session-group") {
                             SessionGroupHeader(
                                 name = group.name,
                                 count = group.sessions.size,
@@ -6443,8 +6555,7 @@ private fun SessionDrawer(
                             )
                         }
                         if (expanded) {
-                            val scrolling = listState.isScrollInProgress
-                            items(group.sessions, key = { it.id }) { session ->
+                            items(group.sessions, key = { it.id }, contentType = { "session-row" }) { session ->
                                 val preview = state.draftPreviews[session.id]
                                 val prepared = remember(
                                     session.id, session.title, session.recap, session.pinned,
@@ -6463,7 +6574,6 @@ private fun SessionDrawer(
                                     content = prepared,
                                     selected = session.id == state.settings.sessionId,
                                     working = session.id in state.workingSessionIds,
-                                    scrolling = scrolling,
                                     nested = true,
                                     onSelect = { onSelect(session.id) },
                                     onRename = { onRename(session) },
@@ -6616,7 +6726,6 @@ private fun SessionDrawerRow(
     content: SessionDrawerRowContent,
     selected: Boolean,
     working: Boolean,
-    scrolling: Boolean,
     nested: Boolean = false,
     onSelect: () -> Unit,
     onRename: () -> Unit,

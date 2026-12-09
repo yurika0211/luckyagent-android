@@ -535,9 +535,11 @@ private fun BackgroundStatusDot(status: String) {
     Box(Modifier.size(10.dp).clip(CircleShape).background(color))
 }
 
+private val backgroundTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
+
 private fun formatBackgroundTime(raw: String?): String {
     if (raw.isNullOrBlank()) return "—"
     return runCatching {
-        Instant.parse(raw).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault()))
+        Instant.parse(raw).atZone(ZoneId.systemDefault()).format(backgroundTimeFormatter)
     }.getOrElse { raw.take(16).replace('T', ' ') }
 }

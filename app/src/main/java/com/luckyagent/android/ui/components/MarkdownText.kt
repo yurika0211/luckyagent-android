@@ -59,9 +59,12 @@ fun MarkdownText(
         )
         return
     }
-    val parsed by produceState<ParsedMarkdown?>(null, markdown) {
-        value = withContext(Dispatchers.Default) {
-            MarkdownParseCache.getOrParse(markdown, streaming = false)
+    val cachedParsed = remember(markdown) { MarkdownParseCache.peek(markdown, streaming = false) }
+    val parsed by produceState<ParsedMarkdown?>(cachedParsed, markdown) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) {
+                MarkdownParseCache.getOrParse(markdown, streaming = false)
+            }
         }
     }
     val parsedMarkdown = parsed
@@ -321,7 +324,7 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier) {
     // long reply expensive to scroll; the message body stays selectable.
     // A horizontal scroller is only worth it when a line can actually overflow.
     // Short fences used to pay for one on every block.
-    val wide = source.lineSequence().any { it.length > 72 }
+    val wide = remember(source) { source.lineSequence().any { it.length > 72 } }
     val scroll = if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier
     Text(
         source,
@@ -376,13 +379,26 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
 }
 
 @Composable
-internal fun htmlColorPalette(): Map<String, Color> = mapOf(
-    "accent" to MaterialTheme.colorScheme.primary,
-    "muted" to MaterialTheme.colorScheme.onSurfaceVariant,
-    "success" to CloverAccent,
-    "warning" to CloverWarning,
-    "error" to MaterialTheme.colorScheme.error,
-)
+internal fun htmlColorPalette(): Map<String, Color> {
+    val primary = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val error = MaterialTheme.colorScheme.error
+    return remember(primary, muted, error) {
+        mapOf(
+            "accent" to primary,
+            "muted" to muted,
+            "success" to CloverAccent,
+            "warning" to CloverWarning,
+            "error" to error,
+        )
+    }
+}
+
+private val htmlMediaTags = setOf("img", "details", "table", "ul", "ol", "pre")
+
+private fun containsHtmlMedia(nodes: List<HtmlNode>): Boolean = nodes.any {
+    it is HtmlNode.Element && (it.tag in htmlMediaTags || containsHtmlMedia(it.children))
+}
 
 @Composable
 private fun RichMarkdownText(
@@ -398,9 +414,8 @@ private fun RichMarkdownText(
 ) {
     val colors = htmlColorPalette()
     val nodes = precomputedNodes ?: remember(text) { richTextNodes(text) }
-    fun hasMedia(nodes: List<HtmlNode>): Boolean = nodes.any { it is HtmlNode.Element &&
-        (it.tag in setOf("img", "details", "table", "ul", "ol", "pre") || hasMedia(it.children)) }
-    if (hasMedia(nodes)) {
+    val hasMedia = remember(nodes) { containsHtmlMedia(nodes) }
+    if (hasMedia) {
         Box(modifier) { HtmlFlow(nodes, color, headers, baseUrl, style) }
         return
     }
@@ -417,19 +432,26 @@ internal fun RichAnnotatedText(
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
-    val math = text.getStringAnnotations("math", 0, text.length)
-    if (math.isEmpty()) {
+    val runs = remember(text) {
+        val math = text.getStringAnnotations("math", 0, text.length)
+        if (math.isEmpty()) {
+            null
+        } else {
+            buildList<InlineMathRun> {
+                var cursor = 0
+                math.forEach { span ->
+                    if (cursor < span.start) add(InlineMathRun.Text(text.subSequence(cursor, span.start)))
+                    val latex = text.text.substring(span.start, span.end)
+                    add(InlineMathRun.Math(latex, span.item == "display" || latex.contains("\\displaystyle") || latex.contains("\\dfrac")))
+                    cursor = span.end
+                }
+                if (cursor < text.length) add(InlineMathRun.Text(text.subSequence(cursor, text.length)))
+            }
+        }
+    }
+    if (runs == null) {
         LinkedText(text, style, color, modifier, softWrap, overflow)
     } else {
-        val runs = mutableListOf<InlineMathRun>()
-        var cursor = 0
-        math.forEach { span ->
-            if (cursor < span.start) runs += InlineMathRun.Text(text.subSequence(cursor, span.start))
-            val latex = text.text.substring(span.start, span.end)
-            runs += InlineMathRun.Math(latex, span.item == "display" || latex.contains("\\displaystyle") || latex.contains("\\dfrac"))
-            cursor = span.end
-        }
-        if (cursor < text.length) runs += InlineMathRun.Text(text.subSequence(cursor, text.length))
         InlineMathText(runs, style, color, modifier.fillMaxWidth())
     }
 }
@@ -443,13 +465,16 @@ internal fun LinkedText(
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
-    if (text.getStringAnnotations("url", 0, text.length).isEmpty()) {
+    val pages = remember(text) {
+        val urls = text.getStringAnnotations("url", 0, text.length)
+        if (urls.isEmpty()) emptyList() else urls.map { it.item }.distinct()
+    }
+    if (pages.isEmpty()) {
         Text(text, style = style, color = color, modifier = modifier, softWrap = softWrap, overflow = overflow)
     } else {
         val handler = LocalUriHandler.current
         var browserUrl by remember { mutableStateOf<String?>(null) }
         browserUrl?.let { InAppBrowser(it) { browserUrl = null } }
-        val pages = text.getStringAnnotations("url", 0, text.length).map { it.item }.distinct()
         pages.forEach { page ->
             if (inAppBrowserUrl(page) != null && text.text.trim() == page) {
                 LinkPreviewCard(page) { browserUrl = page }

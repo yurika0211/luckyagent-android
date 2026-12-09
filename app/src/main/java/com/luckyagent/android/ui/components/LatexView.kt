@@ -65,10 +65,16 @@ internal fun LatexView(
             factory = { context ->
                 ImageView(context).apply {
                     adjustViewBounds = true
+                    tag = drawable
                     setImageDrawable(drawable)
                 }
             },
-            update = { view -> view.setImageDrawable(drawable) },
+            update = { view ->
+                if (view.tag !== drawable) {
+                    view.tag = drawable
+                    view.setImageDrawable(drawable)
+                }
+            },
         )
     }
 }

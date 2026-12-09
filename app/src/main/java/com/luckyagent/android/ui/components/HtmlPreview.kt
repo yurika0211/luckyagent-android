@@ -302,7 +302,12 @@ private fun HtmlPageView(
     onContentHeight: ((Int) -> Unit)? = null,
     onRenderCrashed: () -> Unit = {},
 ) {
-    val document = remember(source, baseUrl, zoomable) { htmlPreviewDocument(source, baseUrl, inline = !zoomable) }
+    val documentState by produceState<String?>(null, source, baseUrl, zoomable) {
+        value = withContext(Dispatchers.Default) {
+            htmlPreviewDocument(source, baseUrl, inline = !zoomable)
+        }
+    }
+    val document = documentState ?: return
     val currentBase by rememberUpdatedState(baseUrl)
     val currentLoader by rememberUpdatedState(loader)
     val reportHeight by rememberUpdatedState(onContentHeight)
@@ -394,9 +399,11 @@ private fun HtmlPageView(
         // Hidden means the fullscreen viewer owns this page. Pause the inline
         // instance so two WebViews are not running the same document.
         if (visible) {
-            view.onResume()
-            view.visibility = android.view.View.VISIBLE
-        } else {
+            if (view.visibility != android.view.View.VISIBLE) {
+                view.onResume()
+                view.visibility = android.view.View.VISIBLE
+            }
+        } else if (view.visibility != android.view.View.INVISIBLE) {
             view.onPause()
             view.visibility = android.view.View.INVISIBLE
         }
@@ -408,6 +415,8 @@ private fun HtmlPageView(
     }, onRelease = { view ->
         view.stopLoading()
         view.onPause()
+        view.removeJavascriptInterface("LuckyHtmlBridge")
+        view.webViewClient = WebViewClient()
         view.destroy()
     })
 }

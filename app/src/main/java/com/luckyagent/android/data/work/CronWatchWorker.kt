@@ -20,6 +20,7 @@ class CronWatchWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext as? LuckyAgentApp ?: return Result.failure()
+        app.container.settingsRepository.awaitReady()
         if (!app.container.settingsRepository.snapshot().notifyOnCron) {
             // The switch silences the banner, not the watch chain. Polling stays
             // alive so turning it back on does not wait for the next app launch,
@@ -72,9 +73,11 @@ class CronWatchWorker(
         while (true) {
             val pending = app.container.api.pendingCronResults(deviceId, limit = 10).getOrElse { return Result.retry() }
             if (pending.items.isEmpty()) break
-            when (drainCronDeliveries(
+            var postedDirty = false
+            var lastAcked: CronPendingItem? = null
+            val outcome = drainCronDeliveries(
                 items = pending.items,
-                alreadyPosted = posted.encoded().lineSequence().filter { it.isNotEmpty() }.toSet(),
+                alreadyPosted = posted.asSet(),
                 notify = { item ->
                     val failed = item.execution.status.equals("failed", ignoreCase = true)
                     val detail = item.execution.error.ifBlank { item.execution.result }
@@ -91,15 +94,22 @@ class CronWatchWorker(
                 ack = { item -> app.container.api.ackCronDelivery(item.delivery.id, deviceId).isSuccess },
                 onPosted = { item ->
                     posted = posted.remember(item.execution.id)
-                    prefs.edit().putString(KEY_POSTED_EXECUTIONS, posted.encoded()).apply()
+                    postedDirty = true
                 },
                 onAck = { item ->
-                    prefs.edit()
-                        .putString(KEY_CURSOR_AT, item.execution.scheduledAt)
-                        .putString(KEY_CURSOR_EXECUTION_ID, item.execution.id)
-                        .apply()
+                    lastAcked = item
                 },
-            )) {
+            )
+            if (postedDirty || lastAcked != null) {
+                prefs.edit().apply {
+                    if (postedDirty) putString(KEY_POSTED_EXECUTIONS, posted.encoded())
+                    lastAcked?.let { acked ->
+                        putString(KEY_CURSOR_AT, acked.execution.scheduledAt)
+                        putString(KEY_CURSOR_EXECUTION_ID, acked.execution.id)
+                    }
+                }.apply()
+            }
+            when (outcome) {
                 CronDrainOutcome.COMPLETE -> Unit
                 CronDrainOutcome.NOTIFICATION_BLOCKED -> break
                 CronDrainOutcome.ACK_FAILED -> return Result.retry()
@@ -133,6 +143,8 @@ internal enum class CronDrainOutcome {
  */
 internal class PostedCronNotifications(private val raw: Set<String>) {
     fun contains(executionId: String): Boolean = raw.contains(executionId)
+
+    fun asSet(): Set<String> = raw
 
     fun remember(executionId: String): PostedCronNotifications {
         if (executionId.isBlank() || raw.contains(executionId)) return this

@@ -43,6 +43,7 @@ class AgentTaskWorker(
         val initial = notification("LuckyAgent · Task running", "Watching task $taskId", taskId, executionSessionId, autonomy)
         setForeground(foregroundInfo(notificationId, initial))
 
+        var lastRendered: Triple<String, String, String>? = null
         repeat(MAX_POLLS) {
             if (isStopped) return Result.failure()
             val result = if (autonomy) {
@@ -104,14 +105,18 @@ class AgentTaskWorker(
                 )
                 return if (task.successful) Result.success() else Result.failure()
             }
-            update(
-                notificationId,
-                title,
-                body,
-                taskId,
-                task.executionSessionId,
-                autonomy,
-            )
+            val rendered = Triple(title, body, task.executionSessionId)
+            if (rendered != lastRendered) {
+                lastRendered = rendered
+                update(
+                    notificationId,
+                    title,
+                    body,
+                    taskId,
+                    task.executionSessionId,
+                    autonomy,
+                )
+            }
             delay(POLL_INTERVAL_MS)
         }
         return Result.retry()

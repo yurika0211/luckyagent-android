@@ -75,7 +75,7 @@ class AppUpdateRepository(private val context: Context) {
     }
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val client = OkHttpClient.Builder()
+    private val client = com.luckyagent.android.data.api.SharedHttpClient.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()

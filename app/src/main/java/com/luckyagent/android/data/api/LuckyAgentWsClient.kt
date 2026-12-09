@@ -45,7 +45,7 @@ internal interface WsSettings {
 
 class LuckyAgentWsClient internal constructor(
     private val settingsRepository: WsSettings,
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = SharedHttpClient.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
@@ -378,7 +378,7 @@ class LuckyAgentWsClient internal constructor(
             )
             return
         }
-        _raw.tryEmit(text)
+        _raw.tryEmit(if (text.length > MAX_RAW_MESSAGE_CHARS) oversizedFrameNotice(text.length) else text)
         val parsed = runCatching {
             val env = json.decodeFromString(WsEnvelope.serializer(), text)
             settingsRepository.saveEventCursor(

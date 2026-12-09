@@ -27,6 +27,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,6 +63,8 @@ fun BackgroundBlackboardCanvas(
     modifier: Modifier = Modifier,
 ) {
     val graph = remember(dashboard, tasks) { buildBackgroundBoardGraph(dashboard, tasks) }
+    val nodeMap = remember(graph) { graph.nodes.associateBy { it.id } }
+    val nodeIds = remember(graph) { graph.nodes.map { it.id } }
     var camera by remember { mutableStateOf(GraphCamera()) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var autoFit by remember { mutableStateOf(true) }
@@ -70,7 +74,12 @@ fun BackgroundBlackboardCanvas(
     val density = LocalDensity.current
     val padding = with(density) { 18.dp.toPx() }
     val latestGraph by rememberUpdatedState(graph)
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 128)
+    val edgePath = remember { Path() }
+    val gridPoints = remember { mutableListOf<Offset>() }
+    val dashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) }
+    }
     val colors = MaterialTheme.colorScheme
     val titleStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold, color = colors.onSurface)
     val secondaryStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant)
@@ -80,7 +89,7 @@ fun BackgroundBlackboardCanvas(
             camera = GraphCamera.fit(graph.bounds, viewport.width.toFloat(), viewport.height.toFloat(), padding)
         }
     }
-    LaunchedEffect(graph.nodes.map { it.id }) {
+    LaunchedEffect(nodeIds) {
         autoFit = true
         if (selectedId != null && selected == null) selectedId = null
     }
@@ -140,16 +149,25 @@ fun BackgroundBlackboardCanvas(
                 fun screen(point: GraphPoint): Offset = camera.toScreen(point, size.width, size.height).let { Offset(it.x, it.y) }
                 val grid = (24f * camera.scale).coerceAtLeast(12.dp.toPx())
                 val origin = screen(GraphPoint(0f, 0f))
+                gridPoints.clear()
                 var x = ((origin.x % grid) + grid) % grid
                 while (x < size.width) {
                     var y = ((origin.y % grid) + grid) % grid
                     while (y < size.height) {
-                        drawCircle(colors.outlineVariant.copy(alpha = .65f), .8.dp.toPx(), Offset(x, y))
+                        gridPoints += Offset(x, y)
                         y += grid
                     }
                     x += grid
                 }
-                val nodeMap = graph.nodes.associateBy { it.id }
+                if (gridPoints.isNotEmpty()) {
+                    drawPoints(
+                        points = gridPoints,
+                        pointMode = PointMode.Points,
+                        color = colors.outlineVariant.copy(alpha = .65f),
+                        strokeWidth = 1.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
                 graph.edges.forEach { edge ->
                     val from = nodeMap[edge.from] ?: return@forEach
                     val to = nodeMap[edge.to] ?: return@forEach
@@ -163,7 +181,8 @@ fun BackgroundBlackboardCanvas(
                     )) else screen(GraphPoint(to.position.x + to.width / 2, to.position.y))
                     val middle = (start.y + end.y) / 2
                     val color = boardStatusColor(to.status, colors).copy(alpha = if (edge.historical) .5f else .7f)
-                    val path = Path().apply {
+                    edgePath.reset()
+                    edgePath.apply {
                         moveTo(start.x, start.y)
                         if (isTask) {
                             // Route through the gap (or outer margin for unclaimed work), never through another card.
@@ -174,9 +193,11 @@ fun BackgroundBlackboardCanvas(
                             lineTo(end.x, end.y)
                         } else cubicTo(start.x, middle, end.x, middle, end.x, end.y)
                     }
-                    drawPath(path,
-                        color, style = Stroke(1.3.dp.toPx(), pathEffect = if (edge.historical)
-                            PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) else null))
+                    drawPath(
+                        edgePath,
+                        color,
+                        style = Stroke(1.3.dp.toPx(), pathEffect = if (edge.historical) dashEffect else null),
+                    )
                     val arrow = 4.dp.toPx()
                     if (isTask) {
                         val direction = if (unassigned == left) -1 else 1

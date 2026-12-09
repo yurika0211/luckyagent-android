@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -124,7 +125,7 @@ fun SettingsScreen(
             ) {
                 Column(Modifier.weight(1.25f)) {
                     SettingsSectionTitle("连接")
-                    StandaloneConnectionCard(s, vm)
+                    StandaloneConnectionCard(s, state.standaloneNotice, vm)
                     Spacer(Modifier.height(12.dp))
                     SettingsEndpointCard(s, vm, onScan, onPickQrImage)
                     Spacer(Modifier.height(12.dp))
@@ -147,7 +148,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SettingsSectionTitle("连接")
-                StandaloneConnectionCard(s, vm)
+                StandaloneConnectionCard(s, state.standaloneNotice, vm)
                 SettingsEndpointCard(s, vm, onScan, onPickQrImage)
                 SettingsSessionCard(s, vm)
                 SettingsSectionTitle("状态与外观")
@@ -198,7 +199,11 @@ private fun SettingsConnectionSummary(
 }
 
 @Composable
-private fun StandaloneConnectionCard(settings: ClientSettings, vm: AppViewModel) {
+private fun StandaloneConnectionCard(
+    settings: ClientSettings,
+    standaloneNotice: String?,
+    vm: AppViewModel,
+) {
     var apiBase by rememberSaveable(settings.standaloneApiBase) { mutableStateOf(settings.standaloneApiBase) }
     var apiKey by rememberSaveable(settings.standaloneApiKey) { mutableStateOf(settings.standaloneApiKey) }
     var model by rememberSaveable(settings.standaloneModel) { mutableStateOf(settings.standaloneModel) }
@@ -218,8 +223,7 @@ private fun StandaloneConnectionCard(settings: ClientSettings, vm: AppViewModel)
             enabled = apiBase.isNotBlank() && apiKey.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("保存并检查") }
-        val notice = vm.ui.collectAsStateWithLifecycle().value.standaloneNotice
-        notice?.let { Text(it, color = CloverText2, style = MaterialTheme.typography.bodySmall) }
+        standaloneNotice?.let { Text(it, color = CloverText2, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
@@ -244,12 +248,8 @@ private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
     val avatarPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri -> if (uri != null) vm.setAvatar(uri) }
-    val background = s.chatBackgroundFile.takeIf { it.isNotBlank() }?.let {
-        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
-    }?.takeIf { it.exists() }
-    val avatar = s.avatarFile.takeIf { it.isNotBlank() }?.let {
-        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
-    }?.takeIf { it.exists() }
+    val backgroundModel = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(s.chatBackgroundFile, crossfade = false)
+    val avatarModel = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(s.avatarFile, crossfade = false)
     CloverCard {
         Text("外观", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text("只保存在这台手机上，不会上传。背景铺在每个页面后面。输入区只留中间那条。开始收集在加号菜单里；收集中的状态显示在输入框上方，可以查看、提交或放弃。", color = CloverText2, style = MaterialTheme.typography.bodySmall)
@@ -257,10 +257,10 @@ private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
             Text(message, color = if (message.contains("没能")) CloverError else CloverText, style = MaterialTheme.typography.bodyMedium)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AppearancePreview(background, avatar)
+            AppearancePreview(backgroundModel, avatarModel)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(if (background != null) "聊天背景已设置" else "聊天背景使用默认浅色", color = CloverText2, style = MaterialTheme.typography.bodySmall)
-                Text(if (avatar != null) "右上角使用自定义头像" else "右上角使用默认图标", color = CloverText2, style = MaterialTheme.typography.bodySmall)
+                Text(if (backgroundModel != null) "聊天背景已设置" else "聊天背景使用默认浅色", color = CloverText2, style = MaterialTheme.typography.bodySmall)
+                Text(if (avatarModel != null) "右上角使用自定义头像" else "右上角使用默认图标", color = CloverText2, style = MaterialTheme.typography.bodySmall)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -270,9 +270,9 @@ private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
                 },
                 enabled = !state.appearanceBusy,
             ) { Text(if (state.appearanceBusy) "处理中" else "选择背景") }
-            if (background != null) TextButton(onClick = { vm.setChatBackground(null) }) { Text("恢复默认") }
+            if (backgroundModel != null) TextButton(onClick = { vm.setChatBackground(null) }) { Text("恢复默认") }
         }
-        if (background != null) {
+        if (backgroundModel != null) {
             Text("遮罩 ${s.chatBackgroundDim}", color = CloverText3, style = MaterialTheme.typography.labelSmall)
             androidx.compose.material3.Slider(
                 value = s.chatBackgroundDim.toFloat(),
@@ -329,7 +329,7 @@ private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
                 },
                 enabled = !state.appearanceBusy,
             ) { Text(if (state.appearanceBusy) "处理中" else "选择头像") }
-            if (avatar != null) TextButton(onClick = { vm.setAvatar(null) }) { Text("恢复默认") }
+            if (avatarModel != null) TextButton(onClick = { vm.setAvatar(null) }) { Text("恢复默认") }
         }
     }
 }
@@ -345,24 +345,23 @@ private fun OpacitySlider(label: String, value: Int, onChange: (Int) -> Unit) {
 }
 
 @Composable
-private fun AppearancePreview(background: java.io.File?, avatar: java.io.File?) {
-    val context = LocalContext.current
+private fun AppearancePreview(backgroundModel: coil.request.ImageRequest?, avatarModel: coil.request.ImageRequest?) {
     Box(
         Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).background(CloverBg),
         contentAlignment = Alignment.TopEnd,
     ) {
-        if (background != null) {
+        if (backgroundModel != null) {
             coil.compose.AsyncImage(
-                model = coil.request.ImageRequest.Builder(context).data(background).memoryCacheKey(background.absolutePath + background.lastModified()).build(),
+                model = backgroundModel,
                 contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
         }
         Box(Modifier.padding(6.dp).size(22.dp).clip(CircleShape).background(CloverBg)) {
-            if (avatar != null) {
+            if (avatarModel != null) {
                 coil.compose.AsyncImage(
-                    model = coil.request.ImageRequest.Builder(context).data(avatar).memoryCacheKey(avatar.absolutePath + avatar.lastModified()).build(),
+                    model = avatarModel,
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -398,12 +397,22 @@ private fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
             },
         )
         if (state.settings.notifyOnCron) {
-            val capability = ChatNotificationHelper(context).cronNotificationCapability()
-            Text(
-                "推送：开。系统通知权限：${if (capability.notificationsEnabled) "开" else "关"}。定时渠道：${if (capability.channelEnabled) "开" else "关"}。",
-                color = CloverText2,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            val capability by produceState<ChatNotificationHelper.CronNotificationCapability?>(
+                initialValue = null,
+                state.settings.notifyOnCron,
+                context,
+            ) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ChatNotificationHelper(context).cronNotificationCapability()
+                }
+            }
+            capability?.let { cap ->
+                Text(
+                    "推送：开。系统通知权限：${if (cap.notificationsEnabled) "开" else "关"}。定时渠道：${if (cap.channelEnabled) "开" else "关"}。",
+                    color = CloverText2,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
         NotificationToggle(
             title = "子代理",

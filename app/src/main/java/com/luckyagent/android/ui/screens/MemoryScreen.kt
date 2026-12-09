@@ -53,6 +53,9 @@ import com.luckyagent.android.ui.theme.CloverText2
 import com.luckyagent.android.ui.theme.CloverText3
 import kotlinx.coroutines.delay
 
+private val isolatedSummaryRegex = Regex("isolated=(\\d+)")
+private val unresolvedSummaryRegex = Regex("unresolved=(\\d+)")
+
 @Composable
 fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
     var graphSearch by remember { mutableStateOf("") }
@@ -94,7 +97,7 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
     }
 
     val nodes = state.memoryGraphNodes
-    val selectedNode = nodes.firstOrNull { it.id == selectedId }
+    val selectedNode = remember(nodes, selectedId) { nodes.firstOrNull { it.id == selectedId } }
     val neighbors = remember(selectedNode, state.memoryGraphEdges, nodes) {
         if (selectedNode == null) emptyList() else state.memoryGraphEdges.mapNotNull { edge ->
             when (selectedNode.id) { edge.source -> edge.target; edge.target -> edge.source; else -> null }
@@ -116,11 +119,17 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
             )
         }
         item(key = "stats") {
+            val isolatedCount = remember(state.memoryGraphSummary) {
+                state.memoryGraphSummary?.let { isolatedSummaryRegex.find(it)?.groupValues?.get(1) } ?: "—"
+            }
+            val unresolvedCount = remember(state.memoryGraphSummary) {
+                state.memoryGraphSummary?.let { unresolvedSummaryRegex.find(it)?.groupValues?.get(1) } ?: "—"
+            }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatPill("Notes shown", nodes.size.toString())
                 StatPill("Links", state.memoryGraphEdges.size.toString())
-                StatPill("Isolated", state.memoryGraphSummary?.let { Regex("isolated=(\\d+)").find(it)?.groupValues?.get(1) } ?: "—")
-                StatPill("Unresolved", state.memoryGraphSummary?.let { Regex("unresolved=(\\d+)").find(it)?.groupValues?.get(1) } ?: "—")
+                StatPill("Isolated", isolatedCount)
+                StatPill("Unresolved", unresolvedCount)
                 StatPill("Vault total", state.memoryStats?.total?.toString() ?: "—")
             }
         }
@@ -145,7 +154,9 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     (1..3).forEach { depth -> FilterChip(selected = state.memoryTraceDepth == depth, onClick = { vm.setMemoryTraceDepth(depth) }, label = { Text("${depth} hop") }) }
                     OutlinedButton(onClick = { seenLiveAt = System.currentTimeMillis(); liveDialog = true }) {
-                        val unseen = state.memoryLiveTraces.count { it.receivedAt > seenLiveAt }
+                        val unseen = remember(state.memoryLiveTraces, seenLiveAt) {
+                            state.memoryLiveTraces.count { it.receivedAt > seenLiveAt }
+                        }
                         Text("Live ${state.memoryLiveTraces.size}" + if (unseen > 0) " · $unseen new" else "")
                     }
                     if (trace != null) TextButton(onClick = { vm.selectMemoryTrace(null); selectedId = null }) { Text("Clear") }

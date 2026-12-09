@@ -102,6 +102,9 @@ fun MemoryGraphPanel(
     val density = LocalDensity.current
     val padding = with(density) { 32.dp.toPx() }
     val hitRadius = with(density) { 24.dp.toPx() }
+    val dashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) }
+    }
     val labelFontSize = MaterialTheme.typography.labelMedium.fontSize
     val labelSize = with(density) { labelFontSize.toPx() }
     val labelWidth = with(density) { 160.dp.toPx() }
@@ -137,6 +140,14 @@ fun MemoryGraphPanel(
         }
     }
 
+    val edgeHops = remember(graph, revealedEdges) {
+        Array(graph.links.size) { i ->
+            val edge = graph.links[i]
+            revealedEdges["${edge.source}|${edge.target}"] ?: revealedEdges["${edge.target}|${edge.source}"]
+        }
+    }
+    val latestAutoFit by rememberUpdatedState(autoFit)
+    val latestViewport by rememberUpdatedState(viewport)
     LaunchedEffect(graph, forces, paused, reheat, dragged?.id) {
         layoutActive = false
         if (graph.nodeIds.isEmpty()) return@LaunchedEffect
@@ -144,7 +155,7 @@ fun MemoryGraphPanel(
         val simulation = withContext(Dispatchers.Default) { ForceSimulation(graph, seeds, forces) }
         if (paused && seeds.isEmpty()) {
             // System reduced-motion users receive one settled frame, then the layout stops.
-            positions = withContext(Dispatchers.Default) {
+            val settled = withContext(Dispatchers.Default) {
                 var steps = 0
                 while (simulation.active && steps < 300) {
                     ensureActive()
@@ -153,9 +164,16 @@ fun MemoryGraphPanel(
                 }
                 simulation.snapshot()
             }
+            positions = settled
+            val vp = latestViewport
+            if (latestAutoFit && vp.width > 0 && vp.height > 0) {
+                camera = GraphCamera.fit(settled.filterKeys { it in visibleIds }.values,
+                    vp.width.toFloat(), vp.height.toFloat(), padding)
+            }
             return@LaunchedEffect
         }
-        positions = seeds + simulation.snapshot()
+        val initialFrame = seeds + simulation.snapshot()
+        positions = initialFrame
         if (paused) return@LaunchedEffect
         layoutActive = true
         try {
@@ -171,16 +189,20 @@ fun MemoryGraphPanel(
                     simulation.snapshot()
                 }
                 if (!simulation.active && pin == null) break
-                positions = positions.filterKeys { it in nodeMap } + frame
-                // A pointer update during a worker tick must not be overwritten by that old pin.
-                dragged?.let { positions = positions + (it.id to it.point) }
+                val nextPositions = if (dragged == null) frame else frame + (dragged!!.id to dragged!!.point)
+                positions = nextPositions
+                val vp = latestViewport
+                if (latestAutoFit && vp.width > 0 && vp.height > 0) {
+                    camera = GraphCamera.fit(nextPositions.filterKeys { it in visibleIds }.values,
+                        vp.width.toFloat(), vp.height.toFloat(), padding)
+                }
             }
         } finally {
             layoutActive = false
         }
     }
-    LaunchedEffect(positions, graph, viewport, autoFit, padding) {
-        if (autoFit && viewport.width > 0 && viewport.height > 0) {
+    LaunchedEffect(graph, viewport, autoFit, padding) {
+        if (autoFit && viewport.width > 0 && viewport.height > 0 && positions.isNotEmpty()) {
             camera = GraphCamera.fit(positions.filterKeys { it in visibleIds }.values,
                 viewport.width.toFloat(), viewport.height.toFloat(), padding)
         }
@@ -310,14 +332,14 @@ fun MemoryGraphPanel(
             val width = size.width
             val height = size.height
             fun screen(point: GraphPoint): Offset = camera.toScreen(point, width, height).let { Offset(it.x, it.y) }
-            graph.links.forEach { edge ->
-                val from = positions[edge.source] ?: return@forEach
-                val to = positions[edge.target] ?: return@forEach
+            graph.links.forEachIndexed { linkIndex, edge ->
+                val from = positions[edge.source] ?: return@forEachIndexed
+                val to = positions[edge.target] ?: return@forEachIndexed
                 val a = screen(from)
                 val b = screen(to)
                 if ((a.x < 0 && b.x < 0) || (a.x > width && b.x > width) ||
-                    (a.y < 0 && b.y < 0) || (a.y > height && b.y > height)) return@forEach
-                val hop = revealedEdges["${edge.source}|${edge.target}"] ?: revealedEdges["${edge.target}|${edge.source}"]
+                    (a.y < 0 && b.y < 0) || (a.y > height && b.y > height)) return@forEachIndexed
+                val hop = edgeHops.getOrNull(linkIndex)
                 val color = when {
                     hop != null -> traceColor(hop)
                     revealed.isNotEmpty() -> CloverLine.copy(alpha = .25f)
@@ -344,7 +366,7 @@ fun MemoryGraphPanel(
                 val alpha = if (focusIds.isNotEmpty() && id !in focusIds && id !in revealed) .3f else 1f
                 if (node.resolved != false) drawCircle(fill.copy(alpha = alpha), radius, p)
                 else drawCircle(CloverAccent.copy(alpha = alpha), radius, p, style = Stroke(2.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))))
+                    pathEffect = dashEffect))
                 if (id == selected || id == localRoot) drawCircle(CloverAccent, radius + 4.dp.toPx(), p, style = Stroke(2.dp.toPx()))
                 if (id == selected || id == localRoot || id in revealed || id in standingLabels || camera.scale > 1.5f) {
                     labelPaint.color = CloverText2.copy(alpha = alpha).toArgb()

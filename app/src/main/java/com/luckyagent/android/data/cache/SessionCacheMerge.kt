@@ -189,8 +189,13 @@ fun prependOlderPage(
     if (olderStart + older.size != cached.startIndex) return LatestMerge.Invalidate
     // A touching identity means the offset drifted into rows we already stored.
     // An expanded body and its own preview are the same row, not drift.
+    val cachedByIdentity = HashMap<String, MutableList<ProviderMessage>>(cached.messages.size)
+    for (cachedMessage in cached.messages) {
+        cachedByIdentity.getOrPut(messageIdentity(cachedMessage)) { ArrayList(1) }.add(cachedMessage)
+    }
     val driftedIntoCache = older.any { olderMessage ->
-        cached.messages.any { cachedMessage -> sameDistinctRow(olderMessage, cachedMessage) }
+        val matches = cachedByIdentity[messageIdentity(olderMessage)] ?: return@any false
+        matches.any { cachedMessage -> sameDistinctRow(olderMessage, cachedMessage) }
     }
     if (driftedIntoCache) return LatestMerge.Invalidate
     return LatestMerge.Appended(
@@ -374,15 +379,30 @@ internal fun overlapLength(cached: List<ProviderMessage>, incoming: List<Provide
     if (cached.isEmpty() || incoming.isEmpty()) return -1
     val max = minOf(cached.size, incoming.size)
     for (len in max downTo 1) {
-        if (rowsMatch(cached.takeLast(len), incoming.take(len))) return len
+        val cachedStart = cached.size - len
+        var matched = true
+        for (i in 0 until len) {
+            if (!sameHistoryRow(cached[cachedStart + i], incoming[i])) {
+                matched = false
+                break
+            }
+        }
+        if (matched) return len
     }
     val incomingStart = incoming.first()
     val cachedPos = cached.indexOfLast { sameHistoryRow(it, incomingStart) }
-    if (cachedPos >= 0 && rowsMatch(cached.drop(cachedPos), incoming.take(cached.size - cachedPos))) {
-        return cached.size - cachedPos
+    if (cachedPos >= 0) {
+        val len = cached.size - cachedPos
+        if (len <= incoming.size) {
+            var matched = true
+            for (i in 0 until len) {
+                if (!sameHistoryRow(cached[cachedPos + i], incoming[i])) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) return len
+        }
     }
     return -1
 }
-
-private fun rowsMatch(left: List<ProviderMessage>, right: List<ProviderMessage>): Boolean =
-    left.size == right.size && left.indices.all { index -> sameHistoryRow(left[index], right[index]) }

@@ -19,9 +19,11 @@ internal fun TaskSummary.belongsToChatSession(session: String): Boolean = sessio
 ).any { it?.trim() == session.trim() }
 
 private val subagentTools = setOf("subagent", "delegate_task", "delegate_status", "wait_for_tasks", "delegate_cancel")
+private val projectionJson = Json { ignoreUnknownKeys = true }
+private val emptyJsonObject = JsonObject(emptyMap())
 
 private fun String?.taskObject(): JsonObject? = this?.let {
-    runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull()
+    runCatching { projectionJson.parseToJsonElement(it) as? JsonObject }.getOrNull()
 }
 
 private fun JsonObject.taskText(key: String): String? =
@@ -33,18 +35,30 @@ internal fun collabTasksForTurn(
     tasks: List<TaskSummary>,
     session: String,
 ): List<TaskSummary> {
-    val argumentsByCall = steps.mapNotNull { step ->
-        step.stepId?.let { id -> step.toolArgs.taskObject()?.let { id to it } }
-    }.toMap()
+    if (session.isBlank()) return emptyList()
+    val subagentSteps = steps.filter { it.role == "tool" && it.toolName?.lowercase() in subagentTools }
+    if (subagentSteps.isEmpty()) return emptyList()
+    val stepByCallId by lazy(LazyThreadSafetyMode.NONE) {
+        buildMap {
+            for (step in steps) {
+                val id = step.stepId
+                if (id != null && !step.toolArgs.isNullOrBlank()) {
+                    putIfAbsent(id, step.toolArgs)
+                }
+            }
+        }
+    }
+    val parsedArgsByCallId = hashMapOf<String, JsonObject?>()
     val references = linkedMapOf<String, JsonObject>()
     fun rememberTask(id: String, value: JsonObject) {
-        references[id] = JsonObject(references[id].orEmpty() + value)
+        val prev = references[id]
+        references[id] = if (prev == null || prev.isEmpty()) value else JsonObject(prev + value)
     }
     fun collect(value: JsonObject, includeTaskList: Boolean = true) {
         (value.taskText("task_id") ?: value.taskText("id"))?.let { rememberTask(it, value) }
         (value["task_ids"] as? JsonArray)?.forEach { raw ->
             (raw as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)?.let {
-                references.putIfAbsent(it, JsonObject(emptyMap()))
+                references.putIfAbsent(it, emptyJsonObject)
             }
         }
         (value["tasks"] as? JsonArray)?.takeIf { includeTaskList }?.forEach { raw ->
@@ -53,10 +67,13 @@ internal fun collabTasksForTurn(
             }
         }
     }
-    steps.filter { it.role == "tool" && it.toolName?.lowercase() in subagentTools }.forEach { step ->
-        val args = step.toolArgs.taskObject() ?: argumentsByCall[step.stepId]
+    for (step in subagentSteps) {
+        val args = step.toolArgs.taskObject()
+            ?: step.stepId?.let { id ->
+                parsedArgsByCallId.getOrPut(id) { stepByCallId[id].taskObject() }
+            }
         // Listing tasks is a global inspection, not a new collaboration group.
-        if (args?.taskText("action")?.lowercase() == "list") return@forEach
+        if (args?.taskText("action")?.lowercase() == "list") continue
         args?.let { collect(it) }
         (step.toolOutput ?: step.content).taskObject()?.let {
             // A page can begin with an unpaired list/wait result. Its global
@@ -64,6 +81,7 @@ internal fun collabTasksForTurn(
             collect(it, includeTaskList = args != null || step.toolName == "wait_for_tasks")
         }
     }
+    if (references.isEmpty()) return emptyList()
     val byId = tasks.associateBy { it.id }
     val scoped = references.mapNotNull { (id, wire) ->
         val metadata = (wire["metadata"] as? JsonObject).orEmpty().mapNotNull { (key, value) ->
