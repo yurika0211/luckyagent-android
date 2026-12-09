@@ -1139,7 +1139,8 @@ class AppViewModel(
                             val stage = extractField(env.data, "stage").orEmpty()
                             val round = extractField(env.data, "round")?.toIntOrNull()
                             val summary = extractField(env.data, "summary")?.trim().orEmpty()
-                            val content = extractField(env.data, "content")?.trim().orEmpty()
+                            // Reasoning content chunks are verbatim append-only deltas; keep leading spaces and newlines intact.
+                            val content = extractField(env.data, "content").orEmpty()
                             if (stage == "continue") foldAssistantRound()
                             val label = when {
                                 summary.isNotEmpty() -> summary
@@ -2279,27 +2280,19 @@ class AppViewModel(
 
     private fun upsertReasoningBubble(round: Int?, text: String, hasContent: Boolean) {
         val id = "reasoning-$currentTurnId-${round ?: 0}"
-        val safeText = text
+        val activeAssistantId = assistantBufferId
         _ui.update { state ->
-            val bubbles = state.bubbles.toMutableList()
-            val index = bubbles.indexOfLast { it.id == id }
-            if (index >= 0) {
-                val old = bubbles[index]
-                if (!old.reasoningHasContent || hasContent) {
-                    bubbles[index] = old.copy(content = safeText, searchText = null, reasoningHasContent = hasContent)
-                }
-            } else {
-                bubbles.insertBeforeStreamingAnswer(
-                    ChatBubble(
-                        id = id,
-                        role = "reasoning",
-                        content = safeText,
-                        reasoningRound = round,
-                        reasoningHasContent = hasContent,
-                    ),
-                )
-            }
-            state.copy(bubbles = bubbles)
+            state.copy(
+                bubbles = upsertReasoningStepBubble(
+                    bubbles = state.bubbles,
+                    bubbleId = id,
+                    round = round,
+                    text = text,
+                    hasContent = hasContent,
+                    assistantBufferId = activeAssistantId,
+                    maxChars = MAX_UI_MESSAGE_CHARS,
+                ),
+            )
         }
     }
 
