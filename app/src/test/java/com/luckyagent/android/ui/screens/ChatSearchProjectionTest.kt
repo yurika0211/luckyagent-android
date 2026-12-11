@@ -65,7 +65,7 @@ class ChatSearchProjectionTest {
         }
     }
 
-    @Test fun exposedReasoningIsCountedAtItsVisibleMessageRatherThanTwice() {
+    @Test fun reasoningIsSearchableThroughTheFoldOnly() {
         val earlier = ChatBubble(
             "same-reasoning-id", "reasoning", "earlier-only marker",
             reasoningHasContent = true, reasoningRound = 1,
@@ -83,17 +83,14 @@ class ChatSearchProjectionTest {
             ),
         )
         val process = timeline.filterIsInstance<ChatTimelineItem.Process>().single()
-        val exposed = timeline.filterIsInstance<ChatTimelineItem.Message>().single { it.bubble === latest }
         val rows = searchableTimelineRows(timeline)
 
-        assertEquals(
-            listOf(exposed.key),
-            sessionSearchHits(rows, "latest-only", SessionSearchTab.Messages).map { it.rowKey },
-        )
-        // An older object with the same server id must remain searchable in the fold.
-        assertEquals(
-            listOf(process.key),
-            sessionSearchHits(rows, "earlier-only", SessionSearchTab.Messages).map { it.rowKey },
-        )
+        // Every round lives in the fold, so each marker resolves to that one row.
+        for (needle in listOf("latest-only", "earlier-only")) {
+            assertEquals(
+                listOf(process.key),
+                sessionSearchHits(rows, needle, SessionSearchTab.Messages).map { it.rowKey },
+            )
+        }
     }
 }

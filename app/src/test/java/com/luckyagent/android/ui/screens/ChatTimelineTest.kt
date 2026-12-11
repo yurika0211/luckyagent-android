@@ -81,7 +81,7 @@ class ChatTimelineTest {
         val outer = items.filterIsInstance<ChatTimelineItem.Message>().filter { it.bubble.role == "reasoning" }
 
         assertEquals(2, fold.steps.count { it.isIntermediate })
-        assertEquals(listOf("Reasoning 2"), outer.map { it.bubble.content })
+        assertTrue(outer.isEmpty())
         assertTrue(items.none { item ->
             item is ChatTimelineItem.Message &&
                 item.bubble.role == "assistant" &&
@@ -463,7 +463,7 @@ class ChatTimelineTest {
     }
 
     @Test
-    fun currentRoundReasoningShowsOutsideAndYieldsToTheAnswer() {
+    fun currentRoundReasoningStaysInsideTheFold() {
         val round1 = "r".repeat(16_001) + "ROUND1"
         val round2 = "s".repeat(16_001) + "ROUND2"
         val open = listOf(
@@ -476,12 +476,12 @@ class ChatTimelineTest {
         val outer = shown.filterIsInstance<ChatTimelineItem.Message>().filter { it.bubble.role == "reasoning" }
         val sheet = shown.filterIsInstance<ChatTimelineItem.Process>().single().steps
 
-        assertEquals(listOf(round2), outer.map { it.bubble.content })
-        assertEquals("exposed:reasoning-turn-2", outer.single().key.removePrefix("timeline:"))
+        assertTrue(outer.isEmpty())
         assertTrue(sheet.any { it.id == "reasoning-turn-1" && it.content == round1 })
         assertTrue(sheet.any { it.id == "reasoning-turn-2" && it.content == round2 })
         assertTrue(sheet.any { it.role == "tool" })
-        assertFalse(outer.single().bubble.content.contains("内容已截断"))
+        // The fold keeps the full text; only the bounded pane renders it.
+        assertEquals("reasoning-turn-2", currentRoundReasoning(sheet, live = true)?.id)
 
         val answered = open + ChatBubble("final", "assistant", "Final answer")
         val done = buildTimeline(answered)
