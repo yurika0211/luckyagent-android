@@ -16,8 +16,8 @@ android {
             "com.luckyagent.android.uitest" else "com.luckyagent.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 62
-        versionName = "0.1.74"
+        versionCode = 63
+        versionName = "0.1.75"
         buildConfigField("String", "DEFAULT_API_BASE", "\"http://10.0.2.2:9090\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
