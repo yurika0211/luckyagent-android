@@ -65,6 +65,16 @@ class ChatTimelineTest {
     }
 
     @Test
+    fun onlyTheOpenTurnShowsItsLatestReasoningRound() {
+        val older = ChatBubble(id = "old", role = "reasoning", content = "Earlier round", reasoningHasContent = true, reasoningRound = 1)
+        val current = ChatBubble(id = "now", role = "reasoning", content = "Current round", reasoningHasContent = true, reasoningRound = 2)
+        val steps = listOf(older, current)
+        assertEquals("now", currentRoundReasoning(steps, live = true)?.id)
+        assertEquals(null, currentRoundReasoning(steps, live = false))
+        assertEquals(null, currentRoundReasoning(listOf(older.copy(content = "   ")), live = true))
+    }
+
+    @Test
     fun unfinishedQueryKeepsCommentaryInTheFoldWithoutInventingAnAnswer() {
         val items = timeline(listOf(ProviderMessage(role = "user", content = "Continue working")) + round(1) + round(2))
         val fold = items.filterIsInstance<ChatTimelineItem.Process>().single()

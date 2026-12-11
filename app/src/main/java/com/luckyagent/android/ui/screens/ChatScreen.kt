@@ -173,6 +173,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -200,6 +201,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -2035,6 +2038,7 @@ private fun ChatConversation(
                                 steps = item.steps,
                                 highlighted = item.key == activeHitId,
                                 isResponding = state.isResponding && processOwnsTurn(item.steps, timeline),
+                                showCurrentRound = state.isResponding && processOwnsTurn(item.steps, timeline),
                                 liveSummary = outerProcessLabel(
                                     liveSummary = state.liveSummary,
                                     processNotice = state.processNotice,
@@ -3548,6 +3552,7 @@ private fun ApprovalCard(
 internal fun ProcessTimeline(
     steps: List<ChatBubble>,
     isResponding: Boolean,
+    showCurrentRound: Boolean = false,
     liveSummary: String? = null,
     collabLabel: String? = null,
     imageHeaders: Map<String, String>,
@@ -3599,6 +3604,83 @@ internal fun ProcessTimeline(
                 contentDescription = "查看思考过程",
                 tint = CloverText3,
                 modifier = Modifier.size(18.dp),
+            )
+        }
+        currentRoundReasoning(steps, showCurrentRound)?.let { body ->
+            CurrentRoundPane(body, imageHeaders, imageBaseUrl)
+        }
+    }
+}
+
+/** The reasoning round still growing, inside a fixed-height quiet pane. */
+internal fun currentRoundReasoning(steps: List<ChatBubble>, live: Boolean): ChatBubble? {
+    if (!live) return null
+    return steps.lastOrNull { bubble ->
+        bubble.role == "reasoning" && bubble.reasoningHasContent && bubble.content.isNotBlank()
+    }
+}
+
+/** Fixed-height pane for the round that is still growing. A quiet track is the only chrome. */
+@Composable
+private fun CurrentRoundPane(
+    bubble: ChatBubble,
+    imageHeaders: Map<String, String>,
+    imageBaseUrl: String,
+) {
+    val scroll = rememberScrollState()
+    var viewportHeight by remember { mutableIntStateOf(0) }
+    LaunchedEffect(bubble.content) {
+        scroll.scrollTo(scroll.maxValue)
+    }
+    val shape = RoundedCornerShape(12.dp)
+    val surface = MaterialTheme.colorScheme.surfaceVariant
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(end = 8.dp)
+            .heightIn(max = 160.dp)
+            .clip(shape)
+            .background(surface)
+            .onSizeChanged { viewportHeight = it.height }
+            .testTag("current-round-pane"),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(scroll)
+                .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        ) {
+            MarkdownText(
+                markdown = bubble.content,
+                color = CloverText2,
+                imageHeaders = imageHeaders,
+                imageBaseUrl = imageBaseUrl,
+                streaming = bubble.streaming,
+            )
+        }
+        if (scroll.maxValue > 0 && viewportHeight > 0) {
+            val travel = (viewportHeight - 28).coerceAtLeast(1)
+            val thumb = ((viewportHeight.toFloat() / (viewportHeight + scroll.maxValue)) * travel)
+                .coerceIn(18f, travel.toFloat())
+            val span = (travel - thumb).coerceAtLeast(1f)
+            val top = scroll.value / scroll.maxValue.toFloat() * span
+            Canvas(Modifier.align(Alignment.CenterEnd).padding(end = 5.dp).width(2.dp).fillMaxHeight()) {
+                drawLine(
+                    color = CloverText3.copy(alpha = 0.35f),
+                    start = Offset(size.width / 2f, top),
+                    end = Offset(size.width / 2f, top + thumb),
+                    strokeWidth = size.width,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+        if (scroll.value > 0) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(12.dp)
+                    .background(Brush.verticalGradient(listOf(surface, Color.Transparent))),
             )
         }
     }
