@@ -492,23 +492,21 @@ class ChatTimelineTest {
     }
 
     @Test
-    fun sameRoundReasoningReplacesTheOuterBody() {
-        val first = buildTimeline(
-            listOf(
-                ChatBubble("u", "user", "question"),
-                ChatBubble("reasoning-turn-1", "reasoning", "first body", reasoningHasContent = true, reasoningRound = 1),
-            ),
-        )
-        val second = buildTimeline(
-            listOf(
-                ChatBubble("u", "user", "question"),
-                ChatBubble("reasoning-turn-1", "reasoning", "replaced body", reasoningHasContent = true, reasoningRound = 1),
-            ),
-        )
+    fun sameRoundReasoningReplacesItsBodyInTheFold() {
+        fun foldBody(content: String): List<String> {
+            val items = buildTimeline(
+                listOf(
+                    ChatBubble("u", "user", "question"),
+                    ChatBubble("reasoning-turn-1", "reasoning", content, reasoningHasContent = true, reasoningRound = 1),
+                ),
+            )
+            // One round, one fold, and nothing repeated in the message stream.
+            assertTrue(items.filterIsInstance<ChatTimelineItem.Message>().none { it.bubble.role == "reasoning" })
+            return items.filterIsInstance<ChatTimelineItem.Process>().single().steps.map { it.content }
+        }
 
-        assertEquals(listOf("first body"), first.filterIsInstance<ChatTimelineItem.Message>().filter { it.bubble.role == "reasoning" }.map { it.bubble.content })
-        assertEquals(listOf("replaced body"), second.filterIsInstance<ChatTimelineItem.Message>().filter { it.bubble.role == "reasoning" }.map { it.bubble.content })
-        assertEquals(1, second.count { it is ChatTimelineItem.Message && it.bubble.role == "reasoning" })
+        assertEquals(listOf("first body"), foldBody("first body"))
+        assertEquals(listOf("replaced body"), foldBody("replaced body"))
     }
 
     @Test
