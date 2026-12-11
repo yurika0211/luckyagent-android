@@ -121,6 +121,7 @@ import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Replay
@@ -2822,6 +2823,7 @@ internal fun BubbleRow(
     var infoExpanded by remember(bubble.id) { mutableStateOf(false) }
     var deleteConfirm by remember(bubble.id) { mutableStateOf(false) }
     var interruptedRetry by remember(bubble.id) { mutableStateOf(false) }
+    var selectingText by remember(bubble.id) { mutableStateOf(false) }
     val isUser = bubble.role.equals("user", ignoreCase = true)
     val isSystem = bubble.role.equals("system", ignoreCase = true)
     Row(
@@ -2898,8 +2900,10 @@ internal fun BubbleRow(
                                             Modifier
                                         },
                                     )
-                                    .pointerInput(bubble.id) {
-                                        detectTapGestures(onLongPress = { menuExpanded = true })
+                                    .pointerInput(bubble.id, selectingText) {
+                                        detectTapGestures(onLongPress = {
+                                            if (!selectingText) menuExpanded = true
+                                        })
                                     },
                             ) {
                                 Column(
@@ -2914,13 +2918,20 @@ internal fun BubbleRow(
                                 ) {
                                     // Markdown owns block boundaries; blank lines may
                                     // belong to a code fence, diagram, or HTML body.
-                                    MarkdownText(
-                                        markdown = bubble.content,
-                                        imageHeaders = imageHeaders,
-                                        imageBaseUrl = imageBaseUrl,
-                                        streaming = bubble.streaming,
-                                        active = surfaceActive,
-                                    )
+                                    val messageBody = @Composable {
+                                        MarkdownText(
+                                            markdown = bubble.content,
+                                            imageHeaders = imageHeaders,
+                                            imageBaseUrl = imageBaseUrl,
+                                            streaming = bubble.streaming,
+                                            active = surfaceActive,
+                                        )
+                                    }
+                                    if (selectingText) {
+                                        SelectionContainer { messageBody() }
+                                    } else {
+                                        messageBody()
+                                    }
                                 }
                             }
                             if (bubble.contentTruncated) {
@@ -3030,6 +3041,7 @@ internal fun BubbleRow(
                             onDismiss = { menuExpanded = false },
                             onQuote = { onQuote(bubble) },
                             onCopy = { onCopy(bubble) },
+                            onSelectText = { selectingText = true },
                             onInfo = { infoExpanded = true },
                             onDelete = { deleteConfirm = true },
                         )
@@ -3135,58 +3147,62 @@ private fun MessageActionMenu(
     onDismiss: () -> Unit,
     onQuote: () -> Unit,
     onCopy: () -> Unit,
+    onSelectText: (() -> Unit)? = null,
     onInfo: () -> Unit = {},
     onDelete: () -> Unit = {},
 ) {
+    val colors = MaterialTheme.colorScheme
+    val itemPad = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.small,
+        containerColor = colors.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 6.dp,
     ) {
-        DropdownMenuItem(
-            text = { Text("引用") },
-            onClick = {
-                onQuote()
+        MessageMenuItem("引用", Icons.AutoMirrored.Outlined.Reply, colors.onSurface, itemPad) {
+            onQuote()
+            onDismiss()
+        }
+        MessageMenuItem("复制", Icons.Outlined.ContentCopy, colors.onSurface, itemPad) {
+            onCopy()
+            onDismiss()
+        }
+        if (onSelectText != null) {
+            MessageMenuItem("选择文字", Icons.Outlined.TextFields, colors.onSurface, itemPad) {
+                onSelectText()
                 onDismiss()
-            },
-            leadingIcon = {
-                Icon(
-                    Icons.AutoMirrored.Outlined.Reply,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-        )
-        DropdownMenuItem(
-            text = { Text("复制") },
-            onClick = {
-                onCopy()
-                onDismiss()
-            },
-            leadingIcon = {
-                Icon(
-                    Icons.Outlined.ContentCopy,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-        )
-        DropdownMenuItem(
-            text = { Text("信息") },
-            onClick = {
-                onInfo()
-                onDismiss()
-            },
-            leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
-        )
-        DropdownMenuItem(
-            text = { Text("删除", color = CloverError) },
-            onClick = {
-                onDelete()
-                onDismiss()
-            },
-            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = CloverError) },
-        )
+            }
+        }
+        MessageMenuItem("信息", Icons.Outlined.Info, colors.onSurface, itemPad) {
+            onInfo()
+            onDismiss()
+        }
+        MessageMenuItem("删除", Icons.Outlined.DeleteOutline, colors.error, itemPad) {
+            onDelete()
+            onDismiss()
+        }
     }
+}
+
+@Composable
+private fun MessageMenuItem(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    padding: PaddingValues,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(label, color = tint, style = MaterialTheme.typography.bodyMedium) },
+        onClick = onClick,
+        contentPadding = padding,
+        modifier = Modifier.heightIn(min = 40.dp, max = 40.dp),
+        leadingIcon = {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        },
+    )
 }
 
 @Composable
