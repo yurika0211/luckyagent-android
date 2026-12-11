@@ -81,7 +81,7 @@ class ChatTimelineTest {
         val outer = items.filterIsInstance<ChatTimelineItem.Message>().filter { it.bubble.role == "reasoning" }
 
         assertEquals(2, fold.steps.count { it.isIntermediate })
-        assertEquals(listOf("Reasoning 2"), outer.map { it.bubble.content })
+        assertTrue(outer.isEmpty())
         assertTrue(items.none { item ->
             item is ChatTimelineItem.Message &&
                 item.bubble.role == "assistant" &&
@@ -463,7 +463,7 @@ class ChatTimelineTest {
     }
 
     @Test
-    fun currentRoundReasoningShowsOutsideAndYieldsToTheAnswer() {
+    fun currentRoundReasoningStaysInsideTheFold() {
         val round1 = "r".repeat(16_001) + "ROUND1"
         val round2 = "s".repeat(16_001) + "ROUND2"
         val open = listOf(
@@ -476,12 +476,12 @@ class ChatTimelineTest {
         val outer = shown.filterIsInstance<ChatTimelineItem.Message>().filter { it.bubble.role == "reasoning" }
         val sheet = shown.filterIsInstance<ChatTimelineItem.Process>().single().steps
 
-        assertEquals(listOf(round2), outer.map { it.bubble.content })
-        assertEquals("exposed:reasoning-turn-2", outer.single().key.removePrefix("timeline:"))
+        assertTrue(outer.isEmpty())
         assertTrue(sheet.any { it.id == "reasoning-turn-1" && it.content == round1 })
         assertTrue(sheet.any { it.id == "reasoning-turn-2" && it.content == round2 })
         assertTrue(sheet.any { it.role == "tool" })
-        assertFalse(outer.single().bubble.content.contains("内容已截断"))
+        // The fold keeps the full text; only the bounded pane renders it.
+        assertEquals("reasoning-turn-2", currentRoundReasoning(sheet, live = true)?.id)
 
         val answered = open + ChatBubble("final", "assistant", "Final answer")
         val done = buildTimeline(answered)
@@ -492,23 +492,21 @@ class ChatTimelineTest {
     }
 
     @Test
-    fun sameRoundReasoningReplacesTheOuterBody() {
-        val first = buildTimeline(
-            listOf(
-                ChatBubble("u", "user", "question"),
-                ChatBubble("reasoning-turn-1", "reasoning", "first body", reasoningHasContent = true, reasoningRound = 1),
-            ),
-        )
-        val second = buildTimeline(
-            listOf(
-                ChatBubble("u", "user", "question"),
-                ChatBubble("reasoning-turn-1", "reasoning", "replaced body", reasoningHasContent = true, reasoningRound = 1),
-            ),
-        )
+    fun sameRoundReasoningReplacesItsBodyInTheFold() {
+        fun foldBody(content: String): List<String> {
+            val items = buildTimeline(
+                listOf(
+                    ChatBubble("u", "user", "question"),
+                    ChatBubble("reasoning-turn-1", "reasoning", content, reasoningHasContent = true, reasoningRound = 1),
+                ),
+            )
+            // One round, one fold, and nothing repeated in the message stream.
+            assertTrue(items.filterIsInstance<ChatTimelineItem.Message>().none { it.bubble.role == "reasoning" })
+            return items.filterIsInstance<ChatTimelineItem.Process>().single().steps.map { it.content }
+        }
 
-        assertEquals(listOf("first body"), first.filterIsInstance<ChatTimelineItem.Message>().filter { it.bubble.role == "reasoning" }.map { it.bubble.content })
-        assertEquals(listOf("replaced body"), second.filterIsInstance<ChatTimelineItem.Message>().filter { it.bubble.role == "reasoning" }.map { it.bubble.content })
-        assertEquals(1, second.count { it is ChatTimelineItem.Message && it.bubble.role == "reasoning" })
+        assertEquals(listOf("first body"), foldBody("first body"))
+        assertEquals(listOf("replaced body"), foldBody("replaced body"))
     }
 
     @Test
