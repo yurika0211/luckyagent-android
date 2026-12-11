@@ -6,20 +6,27 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
@@ -30,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -137,7 +145,7 @@ private fun MarkdownBlock(
                         NativeHtmlContent(block.source, color, imageHeaders, imageBaseUrl, htmlNodes, detailsContext)
                     }
                 }
-                is MdBlock.Code -> CodeText(block.body)
+                is MdBlock.Code -> CodeText(block.body, lang = block.lang)
                 is MdBlock.Image -> MarkdownImage(block.source, block.alt, imageHeaders, imageBaseUrl)
                 is MdBlock.Table -> {
                     val widths = remember(block.rows, block.alignments.size) {
@@ -316,24 +324,63 @@ private fun HeavyBlockPlaceholder(label: String) {
 }
 
 @Composable
-internal fun CodeText(source: String, modifier: Modifier = Modifier) {
-    // SelectionContainer walks the whole subtree. One per code fence makes a
-    // long reply expensive to scroll; the message body stays selectable.
+internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: String = "") {
     // A horizontal scroller is only worth it when a line can actually overflow.
     // Short fences used to pay for one on every block.
     val wide = source.lineSequence().any { it.length > 72 }
     val scroll = if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier
-    Text(
-        source,
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, color = CloverText2),
-        modifier = modifier
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(source) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    Column(
+        modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .background(CloverBgSide, RoundedCornerShape(8.dp))
-            .border(1.dp, CloverLine, RoundedCornerShape(8.dp))
-            .then(scroll)
-            .padding(10.dp),
-    )
+            .padding(vertical = 6.dp)
+            .clip(shape)
+            .background(colors.surfaceVariant)
+            .border(1.dp, colors.outline, shape),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (lang.isBlank()) "代码" else lang,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(source))
+                    copied = true
+                },
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    contentDescription = if (copied) "已复制" else "复制代码",
+                    tint = if (copied) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+        SelectionContainer {
+            Text(
+                source,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    color = colors.onSurface,
+                    lineHeight = 20.sp,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(scroll)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            )
+        }
+    }
 }
 
 @Composable

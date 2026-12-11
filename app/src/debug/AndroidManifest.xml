@@ -5,5 +5,9 @@
             android:name=".PanePreviewActivity"
             android:exported="true"
             android:theme="@style/Theme.LuckyAgent" />
+        <activity
+            android:name=".FencePreviewActivity"
+            android:exported="true"
+            android:theme="@style/Theme.LuckyAgent" />
     </application>
 </manifest>
