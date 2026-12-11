@@ -132,7 +132,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -2579,6 +2579,20 @@ internal fun ChatTopBar(
     onSearchStep: (Int) -> Unit = {},
 ) {
     var moreExpanded by rememberSaveable { mutableStateOf(false) }
+    var browserOpen by rememberSaveable { mutableStateOf(false) }
+    var browserDraft by rememberSaveable { mutableStateOf("") }
+    var browserError by remember { mutableStateOf<String?>(null) }
+    val browserContext = LocalContext.current
+    fun submitBrowser() {
+        val page = com.luckyagent.android.ui.components.typedBrowserUrl(browserDraft)
+        if (page == null) {
+            browserError = "这不是一个网页地址"
+        } else if (com.luckyagent.android.ui.components.openSystemBrowser(browserContext, page)) {
+            browserOpen = false
+        } else {
+            browserError = "没有可以打开网页的浏览器"
+        }
+    }
     val openNavigation = LocalOpenNavigationDrawer.current
     val hasWallpaper = state.settings.chatBackgroundFile.isNotBlank()
     Column(
@@ -2638,84 +2652,104 @@ internal fun ChatTopBar(
                 DropdownMenu(
                     expanded = moreExpanded,
                     onDismissRequest = { moreExpanded = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = CloverSurface,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, CloverLine.copy(alpha = .65f)),
                 ) {
-                    Surface(
-                        modifier = Modifier.widthIn(min = 220.dp),
-                        shape = RoundedCornerShape(20.dp),
-                        color = CloverSurface,
-                        border = BorderStroke(1.dp, CloverLine.copy(alpha = .7f)),
-                        tonalElevation = 2.dp,
-                    ) {
-                        Column(Modifier.padding(vertical = 4.dp)) {
-                            DropdownMenuItem(
-                                text = { Text("搜索此会话") },
-                                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                                onClick = {
-                                    moreExpanded = false
-                                    onOpenSearch()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("新建会话") },
-                                leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                                onClick = {
-                                    moreExpanded = false
-                                    onNewSession()
-                                },
-                            )
-                            openNavigation?.let { onOpen ->
-                                DropdownMenuItem(
-                                    text = { Text("这台电脑") },
-                                    leadingIcon = { Icon(Icons.Outlined.Apps, contentDescription = null) },
-                                    onClick = {
-                                        moreExpanded = false
-                                        onOpen()
-                                    },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("会话列表") },
-                                leadingIcon = { Icon(Icons.Outlined.List, contentDescription = null) },
-                                onClick = {
-                                    moreExpanded = false
-                                    onMenu()
-                                },
-                            )
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                color = CloverLine.copy(alpha = .55f),
-                            )
-                            DropdownMenuItem(
-                                text = { Text("设置") },
-                                leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                                onClick = {
-                                    moreExpanded = false
-                                    onOpenSettings()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("重新连接") },
-                                leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
-                                onClick = {
-                                    moreExpanded = false
-                                    onReconnect()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("多 agent 画布") },
-                                leadingIcon = { Icon(Icons.Outlined.AccountTree, contentDescription = null) },
-                                onClick = {
-                                    moreExpanded = false
-                                    onOpenCanvas()
-                                },
-                            )
+                    ChatMenuItem("搜索此会话", Icons.Outlined.Search) {
+                        moreExpanded = false
+                        onOpenSearch()
+                    }
+                    ChatMenuItem("打开网页", Icons.Outlined.Language) {
+                        moreExpanded = false
+                        browserDraft = ""
+                        browserError = null
+                        browserOpen = true
+                    }
+                    ChatMenuItem("新建会话", Icons.Outlined.Add) {
+                        moreExpanded = false
+                        onNewSession()
+                    }
+                    MenuDivider()
+                    openNavigation?.let { onOpen ->
+                        ChatMenuItem("这台电脑", Icons.Outlined.Apps) {
+                            moreExpanded = false
+                            onOpen()
                         }
+                    }
+                    ChatMenuItem("设置", Icons.Outlined.Settings) {
+                        moreExpanded = false
+                        onOpenSettings()
+                    }
+                    ChatMenuItem("重新连接", Icons.Outlined.Refresh) {
+                        moreExpanded = false
+                        onReconnect()
+                    }
+                    ChatMenuItem("多 agent 画布", Icons.Outlined.AccountTree) {
+                        moreExpanded = false
+                        onOpenCanvas()
                     }
                 }
             }
         }
         if (!hasWallpaper) HorizontalDivider(color = CloverLine.copy(alpha = .55f))
     }
+    if (browserOpen) {
+        AlertDialog(
+            onDismissRequest = { browserOpen = false },
+            title = { Text("打开网页") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = browserDraft,
+                        onValueChange = {
+                            browserDraft = it
+                            browserError = null
+                        },
+                        singleLine = true,
+                        label = { Text("网址") },
+                        isError = browserError != null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submitBrowser() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    browserError?.let {
+                        Text(it, color = CloverError, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { submitBrowser() }) { Text("打开") }
+            },
+            dismissButton = {
+                TextButton(onClick = { browserOpen = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChatMenuItem(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = CloverText2) },
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun MenuDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+        color = CloverLine.copy(alpha = .7f),
+    )
 }
 
 @Composable
