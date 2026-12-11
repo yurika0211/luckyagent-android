@@ -233,6 +233,31 @@ class ChatSendQueueTest {
     }
 
     @Test
+    fun sentRowConfirmsAgainstHistoryEvenWhenThePhoneClockLeadsByMinutes() {
+        val pending = listOf(
+            item("sent-1", status = OutboundQueueStatus.Sending, message = "你好", createdAt = 600_000L),
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 600_000L),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:01:00.000Z"),
+        )
+
+        assertEquals(setOf("sent-1"), confirmedOutboundIds(pending, history))
+    }
+
+    @Test
+    fun failedRowThatNeverLeftThePhoneDoesNotClaimAnOlderIdenticalHistoryLine() {
+        val pending = listOf(
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 600_000L),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:01:00.000Z"),
+        )
+
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
+    }
+
+    @Test
     fun queuedRowStillRejectsEarlierIdenticalHistoryWithinClockSkewWindow() {
         val pending = listOf(
             item("queued-1", status = OutboundQueueStatus.Queued, message = "你好", createdAt = 120_000L),

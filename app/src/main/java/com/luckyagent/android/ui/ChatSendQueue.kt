@@ -18,7 +18,12 @@ enum class OutboundQueueStatus {
     Failed,
 }
 
-/** Spoken copy for an outbound item. In-progress states stay silent; failure stays visible. */
+/**
+ * Spoken copy for an outbound item.
+ *
+ * Failure stays visible only while the frame never left the phone. A row the
+ * socket already accepted is the server's turn, not an undelivered send.
+ */
 fun outboundStatusLabel(status: OutboundQueueStatus): String = when (status) {
     OutboundQueueStatus.Failed -> "未送达"
     OutboundQueueStatus.Queued,
@@ -27,6 +32,18 @@ fun outboundStatusLabel(status: OutboundQueueStatus): String = when (status) {
     OutboundQueueStatus.ServerQueued,
     OutboundQueueStatus.Running,
     -> ""
+}
+
+/** True when this row never reached the socket, so a retry is still a first send. */
+internal fun OutboundQueueStatus.neverLeftDevice(): Boolean = when (this) {
+    OutboundQueueStatus.Queued,
+    OutboundQueueStatus.Failed,
+    -> true
+    OutboundQueueStatus.Sending,
+    OutboundQueueStatus.Accepted,
+    OutboundQueueStatus.ServerQueued,
+    OutboundQueueStatus.Running,
+    -> false
 }
 
 internal fun OutboundQueueStatus.isInFlight(): Boolean = when (this) {
@@ -139,9 +156,11 @@ class OutboundChatQueue {
  * `client_message_id`. Until then, identical user text can confirm one row,
  * but only a stored line that is not already claimed by its own id and is not
  * older than the outbox row. An earlier "好" must not retire a later unsent "好".
+ *
+ * A row the socket already accepted is different: history already holding that
+ * text retires it even when the phone clock leads the server. Leaving it would
+ * paint 「未送达」 on a message the history request can already read.
  */
-private const val IN_FLIGHT_CLOCK_SKEW_MS = 60_000L
-
 internal fun confirmedOutboundIds(
     items: List<OutboundQueueItem>,
     messages: List<ProviderMessage>,
@@ -163,11 +182,17 @@ internal fun confirmedOutboundIds(
             return@forEach
         }
         val text = item.message.trim()
-        val minCreatedAt = if (item.status.isInFlight() && item.createdAt > IN_FLIGHT_CLOCK_SKEW_MS) {
-            item.createdAt - IN_FLIGHT_CLOCK_SKEW_MS
-        } else {
-            item.createdAt
+        // The frame already left the phone. History holding the same user text
+        // is the receipt; a clock skew must not keep the chip.
+        if (!item.status.neverLeftDevice()) {
+            val match = textCandidates.indexOfFirst { it.text == text }
+            if (match >= 0) {
+                textCandidates.removeAt(match)
+                confirmed += item.id
+            }
+            return@forEach
         }
+        val minCreatedAt = item.createdAt
         val match = textCandidates.indexOfFirst { candidate ->
             candidate.text == text && candidate.createdAtMillis?.let { it >= minCreatedAt } != false
         }

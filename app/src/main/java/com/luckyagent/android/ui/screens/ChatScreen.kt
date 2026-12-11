@@ -4081,7 +4081,8 @@ private fun ComposerBar(
                 }
             }
         }
-        if (state.outboundQueue.isNotEmpty()) {
+        val visibleOutbound = state.outboundQueue.filter { it.status == OutboundQueueStatus.Failed }
+        if (visibleOutbound.isNotEmpty()) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -4089,7 +4090,7 @@ private fun ComposerBar(
                     .padding(bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                state.outboundQueue.forEach { item ->
+                visibleOutbound.forEach { item ->
                     OutboundQueueChip(
                         item = item,
                         onRetry = { vm.retryOutboundMessage(item.id) },
