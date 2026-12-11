@@ -603,8 +603,6 @@ class AppViewModel(
     private val outboundChatQueue = OutboundChatQueue()
     private var outboundRestored = false
     private val outboundPersistenceJobs = mutableMapOf<String, Job>()
-    /** One local dispatcher per session prevents connection retries from racing. */
-    private val outboundDispatchJobs = mutableMapOf<String, Job>()
     private val luckyPending = LinkedHashMap<String, LuckyPendingSegment>()
     /** New placeholder sessions get exactly one best-effort title attempt. */
     private val autoTitleCandidates = mutableSetOf<String>()
@@ -697,6 +695,9 @@ class AppViewModel(
             container.wsClient.state.collect { st ->
                 if (!isStandaloneConnection()) {
                     _ui.update { it.copy(socketState = st) }
+                    if (st == SocketState.Connected || st == SocketState.Running) {
+                        dispatchPendingSessions()
+                    }
                 }
             }
         }
@@ -1350,11 +1351,7 @@ class AppViewModel(
 
     private fun dispatchNextOutbound(sessionId: String) {
         if (!outboundRestored) return
-        if (outboundDispatchJobs[sessionId]?.isActive == true) return
         val item = outboundChatQueue.firstQueued(sessionId) ?: return
-        val sending = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Sending, clearError = true)
-        if (sending != null) persistOutbound(sending)
-        publishOutboundQueue(sessionId)
         val handle = container.wsClient.sendChat(
             item.message,
             attachments = item.attachments,
@@ -1369,29 +1366,16 @@ class AppViewModel(
             return
         }
 
-        // Wait for the HTTP upgrade. Later submits share this session's dispatch
-        // job instead of racing the handshake with a fixed-delay retry.
-        val waiting = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Queued, error = "正在连接")
-        if (waiting != null) persistOutbound(waiting)
-        publishOutboundQueue(sessionId)
-        outboundDispatchJobs[sessionId] = viewModelScope.launch {
-            val retryHandle = if (container.wsClient.awaitConnected(sessionId)) {
-                container.wsClient.sendChat(
-                    item.message,
-                    attachments = item.attachments,
-                    sessionId = sessionId,
-                    requestId = item.id,
-                )
-            } else null
-            if (retryHandle == null) {
-                markOutboundFailed(item.id, sessionId, container.wsClient.lastError.value ?: "WebSocket 连接超时，请检查网络后重试")
-            } else {
-                markOutboundSent(item.id, retryHandle)
-                registerRun(retryHandle)
-                if (activeRuns[sessionId]?.size == 1) anchorForegroundTurn()
+        // The socket is not upgraded yet. Leave the row queued and say so on the
+        // status line. Waiting here used to block this session for up to 20s and
+        // then paint 「未送达」 on a message history could already read. The
+        // socket-state collector sends the row once the connection is up.
+        container.wsClient.connect(sessionId)
+        if (sessionId == currentSessionId()) {
+            _ui.update { state ->
+                if (state.activityLine?.startsWith("发送失败") == true) state
+                else state.copy(activityLine = "正在连接，连上后自动发出")
             }
-            outboundDispatchJobs.remove(sessionId)
-            dispatchNextOutbound(sessionId)
         }
     }
 
@@ -1420,10 +1404,16 @@ class AppViewModel(
                 dispatchNextOutbound(sessionId)
                 return
             }
-        if (success) {
-            // The turn reached a terminal event; retire its outbound chip immediately
-            // rather than leaving an "Accepted" pill waiting for a history sync.
+        if (success || !item.status.neverLeftDevice()) {
+            // The frame reached the socket, or the turn already ended. Drop the
+            // chip. A server-side failure stays on the activity line; painting
+            // 「未送达」 here made history look stuck behind a send that landed.
             outboundChatQueue.remove(item.id)?.let(::removePersistedOutbound)
+            if (!success && sessionId == currentSessionId()) {
+                _ui.update { state ->
+                    state.copy(activityLine = "发送失败 · ${error ?: "消息发送失败"}")
+                }
+            }
         } else {
             val failed = outboundChatQueue.update(
                 item.id,
@@ -1431,7 +1421,7 @@ class AppViewModel(
                 error = error ?: "消息发送失败",
             )
             if (failed != null) persistOutbound(failed)
-            restoreFailedOutboundDraft(item, error ?: "消息发送失败")
+            noteOutboundSendFailure(item, error ?: "消息发送失败")
         }
         publishOutboundQueue(sessionId)
         if (success && sessionId == currentSessionId()) {
@@ -1440,21 +1430,12 @@ class AppViewModel(
         dispatchNextOutbound(sessionId)
     }
 
-    private fun markOutboundFailed(itemId: String, sessionId: String, error: String) {
-        val failed = outboundChatQueue.update(itemId, status = OutboundQueueStatus.Failed, error = error)
-        if (failed != null) persistOutbound(failed)
-        failed?.let { restoreFailedOutboundDraft(it, error) }
-        publishOutboundQueue(sessionId)
-    }
-
-    private fun restoreFailedOutboundDraft(item: OutboundQueueItem, error: String) {
+    private fun noteOutboundSendFailure(item: OutboundQueueItem, error: String) {
         if (item.sessionId != currentSessionId()) return
+        // Keep the user bubble and the composer. Putting the text back used to
+        // turn one failed send into a second identical message.
         _ui.update { state ->
             state.copy(
-                composer = item.message,
-                pendingMedia = emptyList(),
-                pendingQuote = null,
-                bubbles = state.bubbles.filterNot { it.outboundId == item.id },
                 activityLine = "发送失败 · $error",
                 isResponding = false,
             )
@@ -1465,8 +1446,9 @@ class AppViewModel(
         val item = outboundChatQueue.items(currentSessionId()).firstOrNull { it.id == itemId }
             ?: return
         if (item.status != OutboundQueueStatus.Failed) return
-        // A user retry may recover a connection stopped after a 401/403.
-        container.wsClient.connect(item.sessionId, force = true)
+        // Reuse the current socket. connect(force = true) used to tear down a
+        // connection that was already delivering the reply.
+        container.wsClient.connect(item.sessionId)
         val retried = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Queued, clearError = true)
         if (retried != null) persistOutbound(retried)
         publishOutboundQueue(item.sessionId)
@@ -5984,7 +5966,6 @@ class AppViewModel(
         activeRuns[sessionId]?.values?.firstOrNull()?.let { run ->
             container.wsClient.cancel(run.handle)
         }
-        outboundDispatchJobs.remove(sessionId)?.cancel()
         // The runtime cancels the active run and every queued run for the
         // session. Drop their local indicators together so no stale queued row
         // remains after pressing Stop.
