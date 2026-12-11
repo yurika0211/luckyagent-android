@@ -49,13 +49,11 @@ class ChatSearchMenuInstrumentedTest {
             }
         }
 
-        compose.onNodeWithContentDescription("搜索此会话").assertDoesNotExist()
-        compose.onNodeWithText("搜索").assertDoesNotExist()
-        compose.onNodeWithContentDescription("新建会话").assertIsDisplayed()
+        compose.onNodeWithText("搜索此会话").assertDoesNotExist()
         compose.onNodeWithContentDescription("更多").performClick()
-        compose.onNodeWithText("搜索").assertIsDisplayed().performClick()
+        compose.onNodeWithText("搜索此会话").assertIsDisplayed().performClick()
 
-        compose.onNodeWithText("搜索").assertDoesNotExist()
+        compose.onNodeWithText("搜索此会话").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performTextInput("needle")
         compose.onNodeWithText("上一条").performClick()
         compose.onNodeWithText("下一条").performClick()
@@ -66,10 +64,9 @@ class ChatSearchMenuInstrumentedTest {
         compose.onNodeWithContentDescription("关闭搜索").performClick()
 
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
-        compose.onNodeWithContentDescription("搜索此会话").assertDoesNotExist()
-        compose.onNodeWithContentDescription("新建会话").assertIsDisplayed()
+        compose.onNodeWithText("搜索此会话").assertDoesNotExist()
         compose.onNodeWithContentDescription("更多").performClick()
-        compose.onNodeWithText("搜索").assertIsDisplayed()
+        compose.onNodeWithText("搜索此会话").assertIsDisplayed()
     }
 
     @Test fun addingSearchPreservesTheExistingMenuActions() {
@@ -92,14 +89,41 @@ class ChatSearchMenuInstrumentedTest {
             }
         }
 
-        listOf("这台电脑", "会话列表", "设置", "重新连接", "多 agent 画布").forEach { label ->
+        listOf("这台电脑", "设置", "重新连接", "多 agent 画布").forEach { label ->
             compose.onNodeWithContentDescription("更多").performClick()
-            compose.onNodeWithText("搜索").assertIsDisplayed()
+            compose.onNodeWithText("搜索此会话").assertIsDisplayed()
+            compose.onNodeWithText("打开网页").assertIsDisplayed()
+            compose.onNodeWithText("会话列表").assertDoesNotExist()
             compose.onNodeWithText(label).assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(label, selected) }
-            compose.onNodeWithText("搜索").assertDoesNotExist()
+            compose.onNodeWithText("搜索此会话").assertDoesNotExist()
         }
-        compose.onNodeWithContentDescription("新建会话").performClick()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("新建会话").performClick()
         compose.runOnIdle { assertEquals("新建会话", selected) }
+    }
+
+    @Test fun openPageRejectsAnAddressThatIsNotAWebPage() {
+        compose.setContent {
+            CloverTheme {
+                ChatTopBar(
+                    state = AppUiState(),
+                    onMenu = {},
+                    showMenu = false,
+                    onNewSession = {},
+                    onOpenSettings = {},
+                    onOpenModel = {},
+                    onOpenCanvas = {},
+                    onConnect = {},
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("打开网页").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("javascript:alert(1)")
+        compose.onNodeWithText("打开").performClick()
+        compose.onNodeWithText("这不是一个网页地址").assertIsDisplayed()
+        compose.onNodeWithText("打开网页").assertIsDisplayed()
     }
 }

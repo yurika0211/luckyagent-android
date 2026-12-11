@@ -1,9 +1,11 @@
 package com.luckyagent.android.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.browser.customtabs.CustomTabsIntent
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -51,6 +53,38 @@ fun inAppBrowserUrl(raw: String?): String? {
     val host = rest.substringBefore('/').substringBefore('?').substringBefore('#')
     if (host.isBlank() || !host.contains('.')) return null
     return value
+}
+
+/**
+ * Address typed into the overflow menu. A bare host gets https.
+ * Anything that is not an http(s) page stays closed.
+ */
+internal fun typedBrowserUrl(raw: String?): String? {
+    val value = raw?.trim().orEmpty()
+    if (value.isEmpty()) return null
+    val beforeColon = value.substringBefore(':')
+    val withScheme = if ('.' in beforeColon && "://" !in value) "https://$value" else value
+    return inAppBrowserUrl(withScheme)
+}
+
+/**
+ * Opens the page in Chrome Custom Tabs so the login already stored in the
+ * system browser is available. Falls back to a normal view intent when no
+ * browser can host a tab.
+ */
+internal fun openSystemBrowser(context: Context, url: String): Boolean {
+    val page = inAppBrowserUrl(url) ?: return false
+    val uri = Uri.parse(page)
+    val tab = CustomTabsIntent.Builder()
+        .setShowTitle(true)
+        .setShareState(CustomTabsIntent.SHARE_STATE_ON)
+        .build()
+    tab.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val opened = runCatching { tab.launchUrl(context, uri) }.isSuccess
+    if (opened) return true
+    return runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.isSuccess
 }
 
 @SuppressLint("SetJavaScriptEnabled")
