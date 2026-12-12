@@ -579,6 +579,17 @@ class LuckyAgentWsClient internal constructor(
         }
     }
 
+    /**
+     * True when the socket that owns [connectionId] is still upgraded and not
+     * closed by the user. Callers use this to tell "the runtime is quiet"
+     * apart from "the transport is gone": a ping keeps the socket healthy
+     * while a long tool call emits no business events.
+     */
+    fun isConnectionAlive(connectionId: String): Boolean {
+        val connection = connections[connectionId] ?: return false
+        return !connection.userClosed.get() && connection.readiness.value == SocketState.Connected
+    }
+
     fun release(connectionId: String) {
         val connection = connections[connectionId] ?: return
         val idle = synchronized(connection) {

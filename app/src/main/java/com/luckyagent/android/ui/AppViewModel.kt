@@ -618,6 +618,8 @@ class AppViewModel(
     private data class ActiveRun(
         val handle: WsChatHandle,
         var lastEventAt: Long = System.currentTimeMillis(),
+        /** Last waiting notice bucket already surfaced, so polling does not re-render. */
+        var awaitingNoticeBucket: Long = -1L,
     )
 
     private data class ParkedTurn(
@@ -1683,11 +1685,54 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Silence is not failure. A long tool call keeps the runtime working while
+     * emitting no frames, so a healthy socket means the turn is still running:
+     * report it as waiting and leave the outbox pending instead of failing it
+     * and releasing the next turn. Only a dead transport, or a run silent past
+     * the hard limit, settles the request.
+     */
     private fun settleStaleRun(sessionId: String, requestId: String) {
         val run = activeRuns[sessionId]?.get(requestId) ?: return
-        if (System.currentTimeMillis() - run.lastEventAt < RUN_IDLE_TIMEOUT_MS) return
+        val idleFor = System.currentTimeMillis() - run.lastEventAt
+        when (
+            staleRunAction(
+                idleForMs = idleFor,
+                connectionAlive = container.wsClient.isConnectionAlive(run.handle.connectionId),
+                idleTimeoutMs = RUN_IDLE_TIMEOUT_MS,
+                hardLimitMs = RUN_STALL_HARD_LIMIT_MS,
+            )
+        ) {
+            StaleRunAction.None -> return
+            StaleRunAction.AwaitingServer -> noteRunAwaitingServer(sessionId, run, idleFor)
+            StaleRunAction.Failed -> failStaleRun(sessionId, requestId, idleFor)
+        }
+    }
+
+    /** Surface a quiet-but-alive turn without touching its outbox entry. */
+    private fun noteRunAwaitingServer(sessionId: String, run: ActiveRun, idleFor: Long) {
+        val bucket = idleFor / RUN_AWAITING_NOTICE_INTERVAL_MS
+        if (run.awaitingNoticeBucket == bucket) return
+        run.awaitingNoticeBucket = bucket
+        if (sessionId != currentSessionId()) return
+        val waited = (idleFor / 1_000).coerceAtLeast(1)
+        _ui.update { state ->
+            state.copy(
+                isResponding = true,
+                activityLine = "服务端仍在执行 · 已等待 ${waited}s",
+                processNotice = "服务端仍在执行，长时间工具调用不会中断",
+            )
+        }
+    }
+
+    private fun failStaleRun(sessionId: String, requestId: String, idleFor: Long) {
         if (!completeRun(sessionId, requestId)) return
-        val message = "回复连接超时，可能没有完整送达。"
+        val stale = idleFor >= RUN_STALL_HARD_LIMIT_MS
+        val message = if (stale) {
+            "服务端超过 ${RUN_STALL_HARD_LIMIT_MS / 60_000} 分钟没有回应。"
+        } else {
+            "与服务器的连接已断开，这一条可能没有完整送达。"
+        }
         finishOutboundRequest(sessionId, requestId, success = false, error = message)
         if (sessionId != currentSessionId()) {
             finishBackgroundRun(sessionId)
@@ -1702,14 +1747,15 @@ class AppViewModel(
                 content = "$message 请重试这一条。",
             ),
         )
+        val headline = if (stale) "服务端无回应" else "连接已断开"
         _ui.update { state ->
             state.copy(
                 isResponding = activeRuns[sessionId]?.isNotEmpty() == true,
-                activityLine = "回复超时 · 请重试这一条",
+                activityLine = "$headline · 请重试这一条",
                 liveSummary = null,
-                processNotice = "回复超时",
+                processNotice = headline,
                 progressSteps = state.progressSteps.map { step ->
-                    if (step.status == ProgressStatus.Active) step.copy(label = "回复超时", status = ProgressStatus.Failed) else step
+                    if (step.status == ProgressStatus.Active) step.copy(label = headline, status = ProgressStatus.Failed) else step
                 },
             )
         }
@@ -7248,7 +7294,15 @@ class AppViewModel(
         const val TASK_POLL_INTERVAL_MS = 3_000L
         const val BACKGROUND_POLL_INTERVAL_MS = 3_000L
         const val RUN_RECOVERY_POLL_INTERVAL_MS = 10_000L
+
+        /** Silence past this window on a healthy socket only reports waiting. */
         const val RUN_IDLE_TIMEOUT_MS = 60_000L
+
+        /** Past this much silence even a healthy socket settles the request. */
+        const val RUN_STALL_HARD_LIMIT_MS = 15 * 60_000L
+
+        /** Waiting notices refresh at most once per bucket, not once per poll. */
+        const val RUN_AWAITING_NOTICE_INTERVAL_MS = 30_000L
         const val SETTINGS_RECONNECT_DEBOUNCE_MS = 450L
     }
 

@@ -29,3 +29,33 @@ internal fun staleRunIds(
     now: Long,
     timeoutMs: Long,
 ): Set<String> = lastEventAt.filterValues { now - it >= timeoutMs }.keys
+
+/** What a silent run means, given its idle time and the health of its socket. */
+internal enum class StaleRunAction {
+    /** Still inside the idle window; nothing to report. */
+    None,
+
+    /** The runtime is busy without emitting frames (a long tool call). Wait. */
+    AwaitingServer,
+
+    /** The transport is gone, or the run stayed silent past the hard limit. */
+    Failed,
+}
+
+/**
+ * A long tool call keeps the runtime working while producing no events at all,
+ * so silence alone cannot mean "lost". Silence on a healthy socket is reported
+ * as waiting instead of failed; the outbox stays pending and the next turn is
+ * not released. A run that exceeds the hard limit still settles, because a
+ * turn that never reports anything must not lock the composer forever.
+ */
+internal fun staleRunAction(
+    idleForMs: Long,
+    connectionAlive: Boolean,
+    idleTimeoutMs: Long,
+    hardLimitMs: Long,
+): StaleRunAction = when {
+    idleForMs < idleTimeoutMs -> StaleRunAction.None
+    connectionAlive && idleForMs < hardLimitMs -> StaleRunAction.AwaitingServer
+    else -> StaleRunAction.Failed
+}

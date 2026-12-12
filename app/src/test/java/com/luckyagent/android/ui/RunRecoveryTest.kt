@@ -48,4 +48,35 @@ class RunRecoveryTest {
             ),
         )
     }
+
+    private fun action(idleForMs: Long, connectionAlive: Boolean) = staleRunAction(
+        idleForMs = idleForMs,
+        connectionAlive = connectionAlive,
+        idleTimeoutMs = 60_000L,
+        hardLimitMs = 15 * 60_000L,
+    )
+
+    @Test
+    fun silenceInsideTheWindowReportsNothing() {
+        assertEquals(StaleRunAction.None, action(59_999L, connectionAlive = true))
+        assertEquals(StaleRunAction.None, action(59_999L, connectionAlive = false))
+    }
+
+    /** A 106s tool call on a live socket must not be reported as a lost turn. */
+    @Test
+    fun longToolCallOnHealthySocketOnlyWaits() {
+        assertEquals(StaleRunAction.AwaitingServer, action(106_051L, connectionAlive = true))
+        assertEquals(StaleRunAction.AwaitingServer, action(14 * 60_000L, connectionAlive = true))
+    }
+
+    @Test
+    fun deadTransportSettlesTheRun() {
+        assertEquals(StaleRunAction.Failed, action(60_000L, connectionAlive = false))
+        assertEquals(StaleRunAction.Failed, action(5 * 60_000L, connectionAlive = false))
+    }
+
+    @Test
+    fun healthySocketPastTheHardLimitSettlesTheRun() {
+        assertEquals(StaleRunAction.Failed, action(15 * 60_000L, connectionAlive = true))
+    }
 }
