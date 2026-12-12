@@ -246,7 +246,9 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun failedRowThatNeverLeftThePhoneDoesNotClaimAnOlderIdenticalHistoryLine() {
+    fun failedChipIsDeletedEvenWhenTheHistoryLineIsEarlierThanLocalCreatedAt() {
+        // The history request already returned this user text. A server clock
+        // minutes earlier than the phone must not leave the Failed chip.
         val pending = listOf(
             item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 600_000L),
         )
@@ -254,7 +256,60 @@ class ChatSendQueueTest {
             userMessage("你好", createdAt = "1970-01-01T00:01:00.000Z"),
         )
 
+        assertEquals(setOf("failed-1"), confirmedOutboundIds(pending, history))
+    }
+
+    @Test
+    fun failedChipIsDeletedWhenHistoryAlreadyContainsThatUserMessage() {
+        val pending = listOf(
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 120_000L, error = "offline"),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:02:00.000Z"),
+        )
+
+        val confirmed = confirmedOutboundIds(pending, history)
+
+        assertEquals(setOf("failed-1"), confirmed)
+        val remaining = pending.filterNot { it.id in confirmed }
+        assertTrue(remaining.none { it.status == OutboundQueueStatus.Failed })
+    }
+
+    @Test
+    fun failedChipIsDeletedWhenServerClockIsSlightlyEarlierThanLocalCreatedAt() {
+        // Phone clock leads the server by a few seconds. The history line is
+        // still this send; leaving the Failed row would keep 「未送达」 after restart.
+        val pending = listOf(
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 120_000L),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:01:55.000Z"),
+        )
+
+        assertEquals(setOf("failed-1"), confirmedOutboundIds(pending, history))
+    }
+
+    @Test
+    fun queuedRowIsNotRetiredByAMuchEarlierIdenticalHistoryLine() {
+        val pending = listOf(
+            item("queued-early", status = OutboundQueueStatus.Queued, message = "你好", createdAt = 600_000L),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:01:00.000Z"),
+        )
+
         assertTrue(confirmedOutboundIds(pending, history).isEmpty())
+    }
+
+    @Test
+    fun socketNotUpYetConnectsWithoutForceAndOnlyWritesTheStatusLine() {
+        val connects = mutableListOf<Boolean>()
+
+        val activity = holdOutboundUntilSocketReady { force -> connects += force }
+
+        assertEquals(listOf(false), connects)
+        assertEquals(SOCKET_NOT_READY_ACTIVITY, activity)
+        assertEquals("正在连接，连上后自动发出", activity)
     }
 
     @Test

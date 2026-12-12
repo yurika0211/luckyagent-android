@@ -34,6 +34,27 @@ fun outboundStatusLabel(status: OutboundQueueStatus): String = when (status) {
     -> ""
 }
 
+/** Status-line copy while the socket is not upgraded. Not a Failed outbox row. */
+internal const val SOCKET_NOT_READY_ACTIVITY = "正在连接，连上后自动发出"
+
+/**
+ * The socket is not upgraded yet.
+ *
+ * Leave the row queued. This function has no Failed writer and no draft
+ * restore: both would survive a restart and block the next send. It does not
+ * wait on the handshake, and it never passes force=true — that would tear
+ * down a connection already delivering frames. The socket-state collector
+ * sends the row once the socket is up.
+ *
+ * Returns the status-line copy. [connect] is invoked with force=false.
+ */
+internal fun holdOutboundUntilSocketReady(
+    connect: (force: Boolean) -> Unit,
+): String {
+    connect(false)
+    return SOCKET_NOT_READY_ACTIVITY
+}
+
 /** True when this row never reached the socket, so a retry is still a first send. */
 internal fun OutboundQueueStatus.neverLeftDevice(): Boolean = when (this) {
     OutboundQueueStatus.Queued,
@@ -158,8 +179,12 @@ class OutboundChatQueue {
  * older than the outbox row. An earlier "好" must not retire a later unsent "好".
  *
  * A row the socket already accepted is different: history already holding that
- * text retires it even when the phone clock leads the server. Leaving it would
- * paint 「未送达」 on a message the history request can already read.
+ * text retires it even when the phone clock leads the server. A persisted
+ * Failed chip is the same receipt — delete it as soon as history holds that
+ * user text, including when the server clock is slightly earlier than the
+ * local createdAt, and including after a restart. Leaving it would paint
+ * 「未送达」 on a message the history request can already read. A still-queued
+ * row keeps the strict createdAt guard.
  */
 internal fun confirmedOutboundIds(
     items: List<OutboundQueueItem>,
@@ -184,7 +209,11 @@ internal fun confirmedOutboundIds(
         val text = item.message.trim()
         // The frame already left the phone. History holding the same user text
         // is the receipt; a clock skew must not keep the chip.
-        if (!item.status.neverLeftDevice()) {
+        // A persisted Failed chip is the same receipt: the history request can
+        // already read the line, including when the server clock is slightly
+        // earlier than the local createdAt. A still-queued row keeps the strict
+        // createdAt guard so an earlier identical "好" cannot retire a later unsent one.
+        if (item.status != OutboundQueueStatus.Queued) {
             val match = textCandidates.indexOfFirst { it.text == text }
             if (match >= 0) {
                 textCandidates.removeAt(match)
