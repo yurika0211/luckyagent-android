@@ -1575,7 +1575,11 @@ class AppViewModel(
             ?: foregroundRequestIds[event.sessionId]
         if (requestId == null) return
         if (connectionStatusLightsTurn(event.envelope.type, extractField(event.envelope.data, "state"), event.envelope.parentId)) return
-        activeRuns[event.sessionId]?.get(requestId)?.lastEventAt = System.currentTimeMillis()
+        activeRuns[event.sessionId]?.get(requestId)?.let { run ->
+            run.lastEventAt = System.currentTimeMillis()
+            // A fresh silence starts a fresh waiting-notice cadence.
+            run.awaitingNoticeBucket = -1L
+        }
     }
 
     private fun completeRun(event: WsEvent, requestId: String? = terminalRequestId(event)): Boolean =
@@ -1638,18 +1642,23 @@ class AppViewModel(
      * Silence is not failure. A long tool call keeps the runtime working while
      * emitting no frames, so a healthy socket means the turn is still running:
      * report it as waiting and leave the outbox pending instead of failing it
-     * and releasing the next turn. Only a dead transport, or a run silent past
-     * the hard limit, settles the request.
+     * and releasing the next turn. Only a dead transport, a run silent past the
+     * hard limit, or a run that stays silent after a reconnect settles the
+     * request. See [staleRunAction].
      */
     private fun settleStaleRun(sessionId: String, requestId: String) {
         val run = activeRuns[sessionId]?.get(requestId) ?: return
-        val idleFor = System.currentTimeMillis() - run.lastEventAt
+        val now = System.currentTimeMillis()
+        val idleFor = now - run.lastEventAt
         when (
             staleRunAction(
-                idleForMs = idleFor,
-                connectionAlive = container.wsClient.isConnectionAlive(run.handle.connectionId),
+                now = now,
+                lastEventAt = run.lastEventAt,
+                liveness = container.wsClient.connectionLiveness(run.handle.connectionId),
                 idleTimeoutMs = RUN_IDLE_TIMEOUT_MS,
                 hardLimitMs = RUN_STALL_HARD_LIMIT_MS,
+                reconnectGraceMs = RUN_RECONNECT_GRACE_MS,
+                postReconnectQuietMs = RUN_POST_RECONNECT_QUIET_MS,
             )
         ) {
             StaleRunAction.None -> return
@@ -7115,6 +7124,12 @@ class AppViewModel(
 
         /** Past this much silence even a healthy socket settles the request. */
         const val RUN_STALL_HARD_LIMIT_MS = 15 * 60_000L
+
+        /** A socket that is down and retrying gets this long before its runs fail. */
+        const val RUN_RECONNECT_GRACE_MS = 30_000L
+
+        /** After a reconnect a run has this long to show any frame, replay included. */
+        const val RUN_POST_RECONNECT_QUIET_MS = 60_000L
 
         /** Waiting notices refresh at most once per bucket, not once per poll. */
         const val RUN_AWAITING_NOTICE_INTERVAL_MS = 30_000L

@@ -40,6 +40,23 @@ enum class SocketState {
     Idle, Connecting, Connected, Running, Reconnecting, Error, Closed
 }
 
+/**
+ * Alive: upgraded. Recovering: the socket is down but still retrying.
+ * Gone: closed, evicted, or rejected, so it will not come back by itself.
+ */
+enum class ConnectionHealth { Alive, Recovering, Gone }
+
+/**
+ * Transport state of one connection, for telling a quiet runtime from a lost
+ * socket. [openedAtMs] is the last successful upgrade and [downSinceMs] the
+ * moment the socket last became unavailable (0 while it is up), both wall clock.
+ */
+data class ConnectionLiveness(
+    val health: ConnectionHealth,
+    val openedAtMs: Long = 0L,
+    val downSinceMs: Long = 0L,
+)
+
 internal interface WsSettings {
     fun snapshot(): ClientSettings
     fun eventCursor(cursorKey: String): String
@@ -94,6 +111,17 @@ class LuckyAgentWsClient internal constructor(
         @Volatile var leases: Int = 0
         @Volatile var lastUsedAt: Long = System.nanoTime()
         @Volatile var hasLiveCursor: Boolean = false
+        @Volatile var openedAtMs: Long = 0L
+        @Volatile var downSinceMs: Long = 0L
+
+        fun markUp() {
+            openedAtMs = System.currentTimeMillis()
+            downSinceMs = 0L
+        }
+
+        fun markDown() {
+            if (downSinceMs == 0L) downSinceMs = System.currentTimeMillis()
+        }
 
         fun touch() {
             lastUsedAt = System.nanoTime()
@@ -297,6 +325,7 @@ class LuckyAgentWsClient internal constructor(
             connection.reconnectJob?.cancel()
             connection.reconnectJob = null
             connection.readiness.value = SocketState.Connecting
+            connection.markDown()
             connection.socketRef.getAndSet(null)?.cancel()
 
             val sessionQ = java.net.URLEncoder.encode(connection.config.sessionId, Charsets.UTF_8.name())
@@ -352,6 +381,7 @@ class LuckyAgentWsClient internal constructor(
                         connection.reconnectAttempt.set(0)
                         sendReconnect(connection, webSocket)
                         connection.readiness.value = SocketState.Connected
+                        connection.markUp()
                         markCurrentConnected(connection)
                     }
                 }
@@ -372,6 +402,7 @@ class LuckyAgentWsClient internal constructor(
                         connection.socketRef.set(null)
                         val unauthorized = response?.code == 401 || response?.code == 403
                         connection.readiness.value = if (unauthorized) SocketState.Error else SocketState.Reconnecting
+                        connection.markDown()
                         if (isCurrent(connection)) {
                             _lastError.value = if (unauthorized) "WebSocket 认证失败（${response?.code}），请检查 API Key" else t.message ?: "WebSocket 连接失败"
                             _state.value = SocketState.Error
@@ -385,6 +416,7 @@ class LuckyAgentWsClient internal constructor(
                     synchronized(connection) {
                         if (!isActive()) return
                         connection.readiness.value = SocketState.Reconnecting
+                        connection.markDown()
                         webSocket.close(code, reason)
                     }
                 }
@@ -394,6 +426,7 @@ class LuckyAgentWsClient internal constructor(
                         if (!isActive()) return
                         connection.socketRef.set(null)
                         connection.readiness.value = SocketState.Reconnecting
+                        connection.markDown()
                         scheduleReconnect(connection, "closed $code")
                     }
                 }
@@ -662,14 +695,20 @@ class LuckyAgentWsClient internal constructor(
     }
 
     /**
-     * True when the socket that owns [connectionId] is still upgraded and not
-     * closed by the user. Callers use this to tell "the runtime is quiet"
-     * apart from "the transport is gone": a ping keeps the socket healthy
-     * while a long tool call emits no business events.
+     * Transport state of the socket that owns [connectionId]. Callers use this
+     * to tell "the runtime is quiet" apart from "the transport is gone": a ping
+     * keeps the socket healthy while a long tool call emits no business events,
+     * and a reconnect in progress is not yet a lost turn.
      */
-    fun isConnectionAlive(connectionId: String): Boolean {
-        val connection = connections[connectionId] ?: return false
-        return !connection.userClosed.get() && connection.readiness.value == SocketState.Connected
+    fun connectionLiveness(connectionId: String): ConnectionLiveness {
+        val connection = connections[connectionId] ?: return ConnectionLiveness(ConnectionHealth.Gone)
+        if (connection.userClosed.get()) return ConnectionLiveness(ConnectionHealth.Gone)
+        val health = when (connection.readiness.value) {
+            SocketState.Connected, SocketState.Running -> ConnectionHealth.Alive
+            SocketState.Connecting, SocketState.Reconnecting -> ConnectionHealth.Recovering
+            SocketState.Idle, SocketState.Error, SocketState.Closed -> ConnectionHealth.Gone
+        }
+        return ConnectionLiveness(health, connection.openedAtMs, connection.downSinceMs)
     }
 
     fun release(connectionId: String) {

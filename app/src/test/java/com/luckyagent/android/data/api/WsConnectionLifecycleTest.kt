@@ -134,6 +134,45 @@ class WsConnectionLifecycleTest {
         assertFalse(client.isSupersededConnection(collected.single()))
     }
 
+    private suspend fun awaitLiveness(id: String, matches: (ConnectionLiveness) -> Boolean): ConnectionLiveness {
+        val deadline = System.currentTimeMillis() + 5_000
+        var latest = client.connectionLiveness(id)
+        while (!matches(latest) && System.currentTimeMillis() < deadline) {
+            delay(20)
+            latest = client.connectionLiveness(id)
+        }
+        return latest
+    }
+
+    @Test
+    fun livenessSeparatesARecoveringSocketFromAGoneOneAndRestampsTheReopen() = runBlocking {
+        val peer1 = TestPeer()
+        val peer2 = TestPeer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(peer1))
+        val id = client.connect("s-main")
+        assertTrue(client.awaitConnected("s-main", 5_000))
+        val first = client.connectionLiveness(id)
+        assertEquals(ConnectionHealth.Alive, first.health)
+        assertTrue(first.openedAtMs > 0L)
+        assertEquals(0L, first.downSinceMs)
+
+        // No second upgrade is queued, so the client stays down until one is.
+        val sock1 = peer1.sockets.poll(5, TimeUnit.SECONDS) ?: error("missing sock1")
+        sock1.close(1001, "restart")
+        val down = awaitLiveness(id) { it.health == ConnectionHealth.Recovering }
+        assertEquals(ConnectionHealth.Recovering, down.health)
+        assertTrue(down.downSinceMs > 0L)
+
+        server.enqueue(MockResponse().withWebSocketUpgrade(peer2))
+        val up = awaitLiveness(id) { it.health == ConnectionHealth.Alive }
+        assertEquals(ConnectionHealth.Alive, up.health)
+        assertTrue("reopen must be stamped after the first open", up.openedAtMs > first.openedAtMs)
+        assertEquals(0L, up.downSinceMs)
+
+        client.disconnect()
+        assertEquals(ConnectionHealth.Gone, client.connectionLiveness(id).health)
+    }
+
     @Test
     fun concurrentForcedConnectsNeverLeaveDuplicateActiveSocketsForSameSession() = runBlocking {
         val peers = (0 until 6).map { TestPeer() }
