@@ -194,6 +194,42 @@ class WsConnectionLifecycleTest {
     }
 
     @Test
+    fun switchingBackClosesTheIdleSocketForTheSameSession() = runBlocking {
+        val peerA = TestPeer()
+        val peerB = TestPeer()
+        val peerA2 = TestPeer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(peerA))
+        assertTrue(client.awaitConnected("s-a", 5_000))
+        val sockA = peerA.sockets.poll(5, TimeUnit.SECONDS) ?: error("missing sockA")
+        assertNotNull(peerA.frames.poll(5, TimeUnit.SECONDS))
+
+        server.enqueue(MockResponse().withWebSocketUpgrade(peerB))
+        assertTrue(client.awaitConnected("s-b", 5_000))
+        assertNotNull(peerB.frames.poll(5, TimeUnit.SECONDS))
+
+        // s-a is now an idle warm socket. Coming back must replace it, not add a twin.
+        server.enqueue(MockResponse().withWebSocketUpgrade(peerA2))
+        val returned = client.connect("s-a", force = true)
+        val sockA2 = peerA2.sockets.poll(5, TimeUnit.SECONDS) ?: error("missing sockA2")
+        assertNotNull(peerA2.frames.poll(5, TimeUnit.SECONDS))
+        assertTrue(client.awaitConnected("s-a", 5_000))
+
+        val firstId = client.connect("s-a")
+        assertEquals("coming back reuses the socket just opened", returned, firstId)
+
+        val collected = CopyOnWriteArrayList<WsEvent>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { client.events.take(1).toList(collected) }
+        sockA.send("""{"type":"stream_chunk","event_id":"from-old","data":{"content":"OLD"}}""")
+        sockA2.send("""{"type":"stream_chunk","event_id":"from-new","data":{"content":"NEW"}}""")
+        withTimeoutOrNull(3_000) { job.join() }
+
+        assertEquals(1, collected.size)
+        assertEquals("from-new", collected.single().envelope.eventId)
+        assertEquals(returned, collected.single().connectionId)
+        assertFalse(client.isSupersededConnection(collected.single()))
+    }
+
+    @Test
     fun deferredCursorCommitAdvancesOnAdmissionAndNeverRegressesOnReplayOrBlankStatus() = runBlocking {
         client.deferCursorCommits(true)
         val peer = TestPeer()

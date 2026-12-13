@@ -108,6 +108,52 @@ class InboundEventCoordinatorTest {
     }
 
     @Test
+    fun replayOverlappingALiveFrameIsConsumedOnce() {
+        val gate = InboundEventGate()
+        var bubbles = emptyList<ChatBubble>()
+        var bufIdx: Int? = null
+        val live = chunkEvent("conn-live", "s1", "ck-s1", "ws-7", "DNS", replay = false)
+        val replay = chunkEvent("conn-live", "s1", "ck-s1", "ws-7", "DNS", replay = true)
+        val lateSocket = chunkEvent("conn-old", "s1", "ck-s1", "ws-7", "DNS", replay = true)
+        listOf(live, replay, lateSocket).forEach { ev ->
+            if (gate.admit(ev) { it.connectionId == "conn-old" }) {
+                val text = (ev.envelope.data as kotlinx.serialization.json.JsonObject)["content"]!!
+                    .let { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                val (next, nextIdx) = appendAssistantChunkToBubbles(bubbles, "a-1", bufIdx, text, null, 20_000)
+                bubbles = next
+                bufIdx = nextIdx
+            }
+        }
+        assertEquals("DNS", bubbles.single().content)
+        assertFalse(bubbles.single().isIntermediate)
+    }
+
+    @Test
+    fun toolCallAndToolResultWithTheSameEventIdAreConsumedOnce() {
+        val gate = InboundEventGate()
+        var calls = 0
+        var results = 0
+        val call = WsEvent(
+            connectionId = "c1",
+            sessionId = "s1",
+            cursorKey = "ck-1",
+            envelope = WsEnvelope(type = "tool_call", id = "tool-1", eventId = "tool-1"),
+        )
+        val result = WsEvent(
+            connectionId = "c1",
+            sessionId = "s1",
+            cursorKey = "ck-1",
+            envelope = WsEnvelope(type = "tool_result", id = "tool-1-result", eventId = "tool-1-result"),
+        )
+        repeat(3) {
+            if (gate.admit(call) { false }) calls += 1
+            if (gate.admit(result.copy(connectionId = "c-${it + 1}")) { false }) results += 1
+        }
+        assertEquals(1, calls)
+        assertEquals(1, results)
+    }
+
+    @Test
     fun legitimateRepeatedTextAcrossDistinctEventIdsIsPreservedEvenUnderTripleDelivery() {
         val gate = InboundEventGate()
         var bubbles = emptyList<ChatBubble>()

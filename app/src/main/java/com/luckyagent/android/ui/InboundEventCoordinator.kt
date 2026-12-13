@@ -11,7 +11,27 @@ import com.luckyagent.android.data.openui.OpenUiDelta
  * multi-socket transitions, reconnect replays, and background session streams
  * never duplicate incremental content while still allowing legitimate repeated
  * text across distinct event IDs and keeping background sessions isolated.
+ *
+ * Only incremental frames (stream, reasoning, tool) are remembered. Terminal
+ * and status frames stay admitted, including a blank id.
  */
+internal val INCREMENTAL_EVENT_TYPES: Set<String> = setOf(
+    "stream_chunk",
+    "assistant_delta",
+    "delta",
+    "chunk",
+    "reasoning",
+    "tool_call",
+    "tool",
+    "tool_result",
+)
+
+internal fun incrementalEventId(event: WsEvent): String? {
+    if (event.envelope.type !in INCREMENTAL_EVENT_TYPES) return null
+    return event.envelope.eventId?.takeIf { it.isNotBlank() }
+        ?: event.envelope.id?.takeIf { it.isNotBlank() }
+}
+
 internal class InboundEventGate(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
 ) {
@@ -23,9 +43,7 @@ internal class InboundEventGate(
 
     fun admit(event: WsEvent, isSuperseded: (WsEvent) -> Boolean): Boolean {
         if (isSuperseded(event)) return false
-        val eventId = event.envelope.eventId?.takeIf { it.isNotBlank() }
-            ?: event.envelope.id?.takeIf { it.isNotBlank() }
-            ?: return true
+        val eventId = incrementalEventId(event) ?: return true
         val scope = event.cursorKey.ifBlank { event.sessionId.ifBlank { "default" } }
         val key = "$scope\u0000$eventId"
         synchronized(lock) {
