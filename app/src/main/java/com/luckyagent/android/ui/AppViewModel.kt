@@ -1359,6 +1359,7 @@ class AppViewModel(
             requestId = item.id,
         )
         if (handle != null) {
+            inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
             markOutboundSent(item.id, handle)
             registerRun(handle)
             if (activeRuns[sessionId]?.size == 1) anchorForegroundTurn()
@@ -5744,7 +5745,10 @@ class AppViewModel(
             trackLease = false,
             requestId = segment.id,
         )
-        if (handle != null) return
+        if (handle != null) {
+            inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+            return
+        }
         viewModelScope.launch {
             if (!container.wsClient.awaitConnected(segment.sessionId)) {
                 markLuckySegmentFailed(segment.id, container.wsClient.lastError.value ?: "连接超时，没有送进收集，点重试")
@@ -5758,6 +5762,7 @@ class AppViewModel(
                 requestId = segment.id,
             )
             if (retry == null) markLuckySegmentFailed(segment.id, "没有送进收集，点重试")
+            else inboundEventGate.reopenRun(retry.sessionId, retry.requestId)
         }
     }
 

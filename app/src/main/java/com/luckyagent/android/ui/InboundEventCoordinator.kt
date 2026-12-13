@@ -3,6 +3,32 @@ package com.luckyagent.android.ui
 import com.luckyagent.android.data.api.TokenUsage
 import com.luckyagent.android.data.api.WsEvent
 import com.luckyagent.android.data.openui.OpenUiDelta
+import kotlinx.serialization.json.JsonObject
+
+internal val TERMINAL_EVENT_TYPES: Set<String> = setOf(
+    "stream_end",
+    "assistant_message",
+    "final",
+    "done",
+    "chat_done",
+    "message",
+    "cancel",
+    "cancelled",
+    "error",
+)
+
+/** Mirrors the ViewModel's notion of a frame that ends a run. */
+internal fun isTerminalFrame(event: WsEvent): Boolean {
+    val type = event.envelope.type
+    if (type in TERMINAL_EVENT_TYPES) return true
+    if (type != "status" && type != "info") return false
+    val state = (event.envelope.data as? JsonObject)?.get("state").textOrNull()
+    return state?.equals("idle", ignoreCase = true) == true
+}
+
+private fun terminalRunId(event: WsEvent): String? =
+    event.envelope.parentId?.takeIf { it.isNotBlank() }
+        ?: event.envelope.runId?.takeIf { it.isNotBlank() }
 
 /**
  * Single idempotent admission boundary for all inbound WebSocket events.
@@ -12,26 +38,11 @@ import com.luckyagent.android.data.openui.OpenUiDelta
  * never duplicate incremental content while still allowing legitimate repeated
  * text across distinct event IDs and keeping background sessions isolated.
  *
- * Only incremental frames (stream, reasoning, tool) are remembered. Terminal
- * and status frames stay admitted, including a blank id.
+ * Every frame with an id is remembered once, terminal frames included. A
+ * terminal frame is also admitted at most once per run: the server can journal
+ * a second stream_end for the same run under a new event id, and the run is
+ * already settled by the first one.
  */
-internal val INCREMENTAL_EVENT_TYPES: Set<String> = setOf(
-    "stream_chunk",
-    "assistant_delta",
-    "delta",
-    "chunk",
-    "reasoning",
-    "tool_call",
-    "tool",
-    "tool_result",
-)
-
-internal fun incrementalEventId(event: WsEvent): String? {
-    if (event.envelope.type !in INCREMENTAL_EVENT_TYPES) return null
-    return event.envelope.eventId?.takeIf { it.isNotBlank() }
-        ?: event.envelope.id?.takeIf { it.isNotBlank() }
-}
-
 internal class InboundEventGate(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
 ) {
@@ -43,15 +54,31 @@ internal class InboundEventGate(
 
     fun admit(event: WsEvent, isSuperseded: (WsEvent) -> Boolean): Boolean {
         if (isSuperseded(event)) return false
-        val eventId = incrementalEventId(event) ?: return true
+        val eventId = event.envelope.eventId?.takeIf { it.isNotBlank() }
+            ?: event.envelope.id?.takeIf { it.isNotBlank() }
+        val runKey = if (isTerminalFrame(event)) terminalRunId(event)?.let { runTerminalKey(event.sessionId, it) } else null
+        if (eventId == null && runKey == null) return true
         val scope = event.cursorKey.ifBlank { event.sessionId.ifBlank { "default" } }
-        val key = "$scope\u0000$eventId"
         synchronized(lock) {
-            if (seen.containsKey(key)) return false
-            seen[key] = Unit
+            val key = eventId?.let { "$scope\u0000$it" }
+            if (key != null && seen.containsKey(key)) return false
+            if (runKey != null && seen.containsKey(runKey)) return false
+            if (key != null) seen[key] = Unit
+            if (runKey != null) seen[runKey] = Unit
             return true
         }
     }
+
+    /**
+     * A request id can be sent again after a failed attempt, so its next
+     * terminal frame is a new one. Call this when the request goes out.
+     */
+    fun reopenRun(sessionId: String, requestId: String) {
+        synchronized(lock) { seen.remove(runTerminalKey(sessionId, requestId)) }
+    }
+
+    private fun runTerminalKey(sessionId: String, runId: String): String =
+        "run\u0000$sessionId\u0000$runId"
 
     fun clear() {
         synchronized(lock) { seen.clear() }
