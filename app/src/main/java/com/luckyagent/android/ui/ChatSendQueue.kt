@@ -179,12 +179,13 @@ class OutboundChatQueue {
  * older than the outbox row. An earlier "好" must not retire a later unsent "好".
  *
  * A row the socket already accepted is different: history already holding that
- * text retires it even when the phone clock leads the server. A persisted
- * Failed chip is the same receipt — delete it as soon as history holds that
- * user text, including when the server clock is slightly earlier than the
- * local createdAt, and including after a restart. Leaving it would paint
- * 「未送达」 on a message the history request can already read. A still-queued
- * row keeps the strict createdAt guard.
+ * text retires it even when the phone clock leads the server. Leaving it would
+ * paint 「未送达」 on a message the history request can already read.
+ *
+ * A Failed row never reached the socket, so text alone is weaker evidence. It
+ * needs a stored line that is not older than the send and that carries a
+ * timestamp. One stored line retires at most one row. A server that echoes
+ * `client_message_id` is the clock-skew-proof path.
  */
 internal fun confirmedOutboundIds(
     items: List<OutboundQueueItem>,
@@ -209,11 +210,7 @@ internal fun confirmedOutboundIds(
         val text = item.message.trim()
         // The frame already left the phone. History holding the same user text
         // is the receipt; a clock skew must not keep the chip.
-        // A persisted Failed chip is the same receipt: the history request can
-        // already read the line, including when the server clock is slightly
-        // earlier than the local createdAt. A still-queued row keeps the strict
-        // createdAt guard so an earlier identical "好" cannot retire a later unsent one.
-        if (item.status != OutboundQueueStatus.Queued) {
+        if (!item.status.neverLeftDevice()) {
             val match = textCandidates.indexOfFirst { it.text == text }
             if (match >= 0) {
                 textCandidates.removeAt(match)
@@ -222,8 +219,13 @@ internal fun confirmedOutboundIds(
             return@forEach
         }
         val minCreatedAt = item.createdAt
+        // An unsent "好" must not be retired by an older "好". A Failed chip is
+        // the only evidence the user has, so a line with no timestamp cannot
+        // prove it is newer either.
+        val stampRequired = item.status == OutboundQueueStatus.Failed
         val match = textCandidates.indexOfFirst { candidate ->
-            candidate.text == text && candidate.createdAtMillis?.let { it >= minCreatedAt } != false
+            candidate.text == text &&
+                (candidate.createdAtMillis?.let { it >= minCreatedAt } ?: !stampRequired)
         }
         if (match >= 0) {
             textCandidates.removeAt(match)
