@@ -1367,15 +1367,17 @@ class AppViewModel(
             return
         }
 
-        // The socket is not upgraded yet. Leave the row queued and say so on the
-        // status line. Waiting here used to block this session for up to 20s and
-        // then paint 「未送达」 on a message history could already read. The
-        // socket-state collector sends the row once the connection is up.
-        container.wsClient.connect(sessionId)
+        // The socket is not upgraded yet. Leave the row queued. Do not persist
+        // Failed, do not put the draft back, and do not awaitConnected on this
+        // session's only dispatch job (that used to block the next send for 20s).
+        // The socket-state collector sends the row once the connection is up.
+        val activity = holdOutboundUntilSocketReady { force ->
+            container.wsClient.connect(sessionId, force = force)
+        }
         if (sessionId == currentSessionId()) {
             _ui.update { state ->
                 if (state.activityLine?.startsWith("发送失败") == true) state
-                else state.copy(activityLine = "正在连接，连上后自动发出")
+                else state.copy(activityLine = activity)
             }
         }
     }
@@ -1449,7 +1451,9 @@ class AppViewModel(
         if (item.status != OutboundQueueStatus.Failed) return
         // Reuse the current socket. connect(force = true) used to tear down a
         // connection that was already delivering the reply.
-        container.wsClient.connect(item.sessionId)
+        holdOutboundUntilSocketReady { force ->
+            container.wsClient.connect(item.sessionId, force = force)
+        }
         val retried = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Queued, clearError = true)
         if (retried != null) persistOutbound(retried)
         publishOutboundQueue(item.sessionId)

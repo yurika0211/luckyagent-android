@@ -258,6 +258,92 @@ class ChatSendQueueTest {
     }
 
     @Test
+    fun failedChipForANewGoodIsKeptWhenHistoryOnlyHasAnEarlierGood() {
+        // History holds a 「好」 from an hour ago. The new 「好」 failed to send.
+        val sentAt = 3_600_000L
+        val pending = listOf(
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "好", createdAt = sentAt, error = "offline"),
+        )
+        val history = listOf(
+            userMessage("好", createdAt = "1970-01-01T00:00:00.000Z"),
+            ProviderMessage(role = "assistant", content = "好的", createdAt = "1970-01-01T00:00:01.000Z"),
+        )
+
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
+    }
+
+    @Test
+    fun failedChipIsDeletedWhenHistoryHoldsTheSameTextAtOrAfterTheSend() {
+        val pending = listOf(
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 120_000L, error = "offline"),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:02:00.000Z"),
+        )
+
+        val confirmed = confirmedOutboundIds(pending, history)
+
+        assertEquals(setOf("failed-1"), confirmed)
+        assertTrue(pending.filterNot { it.id in confirmed }.none { it.status == OutboundQueueStatus.Failed })
+    }
+
+    @Test
+    fun failedChipNeedsAHistoryTimestampToClaimByText() {
+        val pending = listOf(
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "好", createdAt = 5_000L),
+        )
+
+        assertTrue(confirmedOutboundIds(pending, listOf(userMessage("好"))).isEmpty())
+    }
+
+    @Test
+    fun oneHistoryLineClearsAtMostOneFailedRow() {
+        val pending = listOf(
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "好", createdAt = 1_000L),
+            item("failed-2", status = OutboundQueueStatus.Failed, message = "好", createdAt = 2_000L),
+        )
+        val history = listOf(userMessage("好", createdAt = "1970-01-01T00:00:03.000Z"))
+
+        assertEquals(setOf("failed-1"), confirmedOutboundIds(pending, history))
+    }
+
+    @Test
+    fun failedChipIsDeletedByClientMessageIdEvenWhenTheServerClockIsEarlier() {
+        // The id echo does not depend on either clock, so skew cannot keep the chip.
+        val pending = listOf(
+            item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 600_000L),
+        )
+        val history = listOf(
+            userMessage("你好", clientMessageId = "failed-1", createdAt = "1970-01-01T00:01:00.000Z"),
+        )
+
+        assertEquals(setOf("failed-1"), confirmedOutboundIds(pending, history))
+    }
+
+    @Test
+    fun queuedRowIsNotRetiredByAMuchEarlierIdenticalHistoryLine() {
+        val pending = listOf(
+            item("queued-early", status = OutboundQueueStatus.Queued, message = "你好", createdAt = 600_000L),
+        )
+        val history = listOf(
+            userMessage("你好", createdAt = "1970-01-01T00:01:00.000Z"),
+        )
+
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
+    }
+
+    @Test
+    fun socketNotUpYetConnectsWithoutForceAndOnlyWritesTheStatusLine() {
+        val connects = mutableListOf<Boolean>()
+
+        val activity = holdOutboundUntilSocketReady { force -> connects += force }
+
+        assertEquals(listOf(false), connects)
+        assertEquals(SOCKET_NOT_READY_ACTIVITY, activity)
+        assertEquals("正在连接，连上后自动发出", activity)
+    }
+
+    @Test
     fun queuedRowStillRejectsEarlierIdenticalHistoryWithinClockSkewWindow() {
         val pending = listOf(
             item("queued-1", status = OutboundQueueStatus.Queued, message = "你好", createdAt = 120_000L),
