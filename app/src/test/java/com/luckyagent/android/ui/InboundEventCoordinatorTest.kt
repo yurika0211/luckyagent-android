@@ -108,6 +108,52 @@ class InboundEventCoordinatorTest {
     }
 
     @Test
+    fun replayOverlappingALiveFrameIsConsumedOnce() {
+        val gate = InboundEventGate()
+        var bubbles = emptyList<ChatBubble>()
+        var bufIdx: Int? = null
+        val live = chunkEvent("conn-live", "s1", "ck-s1", "ws-7", "DNS", replay = false)
+        val replay = chunkEvent("conn-live", "s1", "ck-s1", "ws-7", "DNS", replay = true)
+        val lateSocket = chunkEvent("conn-old", "s1", "ck-s1", "ws-7", "DNS", replay = true)
+        listOf(live, replay, lateSocket).forEach { ev ->
+            if (gate.admit(ev) { it.connectionId == "conn-old" }) {
+                val text = (ev.envelope.data as kotlinx.serialization.json.JsonObject)["content"]!!
+                    .let { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                val (next, nextIdx) = appendAssistantChunkToBubbles(bubbles, "a-1", bufIdx, text, null, 20_000)
+                bubbles = next
+                bufIdx = nextIdx
+            }
+        }
+        assertEquals("DNS", bubbles.single().content)
+        assertFalse(bubbles.single().isIntermediate)
+    }
+
+    @Test
+    fun toolCallAndToolResultWithTheSameEventIdAreConsumedOnce() {
+        val gate = InboundEventGate()
+        var calls = 0
+        var results = 0
+        val call = WsEvent(
+            connectionId = "c1",
+            sessionId = "s1",
+            cursorKey = "ck-1",
+            envelope = WsEnvelope(type = "tool_call", id = "tool-1", eventId = "tool-1"),
+        )
+        val result = WsEvent(
+            connectionId = "c1",
+            sessionId = "s1",
+            cursorKey = "ck-1",
+            envelope = WsEnvelope(type = "tool_result", id = "tool-1-result", eventId = "tool-1-result"),
+        )
+        repeat(3) {
+            if (gate.admit(call) { false }) calls += 1
+            if (gate.admit(result.copy(connectionId = "c-${it + 1}")) { false }) results += 1
+        }
+        assertEquals(1, calls)
+        assertEquals(1, results)
+    }
+
+    @Test
     fun legitimateRepeatedTextAcrossDistinctEventIdsIsPreservedEvenUnderTripleDelivery() {
         val gate = InboundEventGate()
         var bubbles = emptyList<ChatBubble>()
@@ -261,5 +307,80 @@ class InboundEventCoordinatorTest {
         assertEquals("Round1 done", bubbles.first { it.id == "reasoning-t1-1" }.content)
         assertEquals("\n\n- step 2", bubbles.first { it.id == "reasoning-t1-2" }.content)
         assertEquals("我先看一下。", bubbles.first { it.id == "a-round-1" }.content)
+    }
+
+    private fun terminalEvent(
+        type: String,
+        eventId: String?,
+        runId: String? = "run-1",
+        state: String? = null,
+        connId: String = "c1",
+    ): WsEvent = WsEvent(
+        connectionId = connId,
+        sessionId = "s1",
+        cursorKey = "ck-1",
+        envelope = WsEnvelope(
+            type = type,
+            sessionId = "s1",
+            id = eventId,
+            eventId = eventId,
+            parentId = runId,
+            runId = runId,
+            data = state?.let {
+                kotlinx.serialization.json.buildJsonObject {
+                    put("state", kotlinx.serialization.json.JsonPrimitive(it))
+                }
+            },
+        ),
+    )
+
+    @Test
+    fun terminalFrameWithTheSameEventIdIsAdmittedOnce() {
+        val gate = InboundEventGate()
+        val ends = (1..3).count { gate.admit(terminalEvent("stream_end", "ws-end", connId = "c-$it")) { false } }
+        assertEquals(1, ends)
+    }
+
+    @Test
+    fun secondStreamEndForTheSameRunUnderANewEventIdIsDropped() {
+        val gate = InboundEventGate()
+        assertTrue(gate.admit(terminalEvent("stream_end", "ws-end-1")) { false })
+        assertFalse(gate.admit(terminalEvent("stream_end", "ws-end-2")) { false })
+        // The idle status the server sends after the answer, and a late error, are the same run.
+        assertFalse(gate.admit(terminalEvent("status", "ws-idle", state = "idle")) { false })
+        assertFalse(gate.admit(terminalEvent("error", "ws-err")) { false })
+    }
+
+    @Test
+    fun terminalFramesOfDifferentRunsAreEachAdmitted() {
+        val gate = InboundEventGate()
+        assertTrue(gate.admit(terminalEvent("stream_end", "ws-end-a", runId = "run-a")) { false })
+        assertTrue(gate.admit(terminalEvent("stream_end", "ws-end-b", runId = "run-b")) { false })
+    }
+
+    @Test
+    fun nonTerminalStatusFramesAreNotCappedPerRun() {
+        val gate = InboundEventGate()
+        assertTrue(gate.admit(terminalEvent("status", "ws-s1", state = "thinking")) { false })
+        assertTrue(gate.admit(terminalEvent("status", "ws-s2", state = "executing")) { false })
+        assertTrue(gate.admit(terminalEvent("stream_end", "ws-end")) { false })
+    }
+
+    @Test
+    fun terminalFrameWithoutARunIdFallsBackToEventIdOnly() {
+        val gate = InboundEventGate()
+        assertTrue(gate.admit(terminalEvent("stream_end", "cron-1", runId = null)) { false })
+        assertFalse(gate.admit(terminalEvent("stream_end", "cron-1", runId = null)) { false })
+        assertTrue(gate.admit(terminalEvent("stream_end", "cron-2", runId = null)) { false })
+    }
+
+    @Test
+    fun reopenedRunAdmitsTheTerminalFrameOfASecondAttempt() {
+        val gate = InboundEventGate()
+        assertTrue(gate.admit(terminalEvent("error", "ws-err")) { false })
+        // Retrying a failed message re-sends the same request id.
+        gate.reopenRun("s1", "run-1")
+        assertTrue(gate.admit(terminalEvent("stream_end", "ws-end")) { false })
+        assertFalse(gate.admit(terminalEvent("stream_end", "ws-end-dup")) { false })
     }
 }

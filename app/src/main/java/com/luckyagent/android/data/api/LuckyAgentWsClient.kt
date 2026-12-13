@@ -160,7 +160,8 @@ class LuckyAgentWsClient internal constructor(
                 val primary = activeByCursorKey[cursorKey]?.let(connections::get)
                     ?.takeIf { it.config == config && !it.userClosed.get() }
                     ?: matching.first()
-                // Clean up any stray duplicates that share the exact same config.
+                // Promoting one socket still drops every other socket for this
+                // exact (endpoint, session). A leftover would fan the same frames out.
                 matching.filter { it !== primary }.forEach { closeConnectionLocked(it) }
                 activeByCursorKey[cursorKey] = primary.id
                 currentConnectionId.set(primary.id)
@@ -680,14 +681,21 @@ class LuckyAgentWsClient internal constructor(
 
     /**
      * Keep a few idle sockets warm so switching back to a recent session does
-     * not pay for a new handshake. Sockets for an old endpoint or key are
-     * closed once idle; leased and current sockets are never touched.
+     * not pay for a new handshake. A second socket for the current session is
+     * always closed. Sockets for an old endpoint or key are closed once idle.
      */
     private fun trimIdleConnectionsLocked() {
         val currentId = currentConnectionId.get()
         val current = currentId?.let(connections::get)
-        val idle = connections.values.mapNotNull { connection ->
-            if (connection.id == currentId) return@mapNotNull null
+        val candidates = connections.values.filter { it.id != currentId }
+        // A second socket for the session now on screen keeps receiving the
+        // same broadcast even while a turn still holds its lease.
+        val (sameSession, rest) = candidates.partition { connection ->
+            current != null && sameEndpoint(connection.config, current.config) &&
+                connection.config.sessionId == current.config.sessionId
+        }
+        sameSession.forEach(::closeConnectionLocked)
+        val idle = rest.mapNotNull { connection ->
             synchronized(connection) {
                 if (connection.leases == 0) connection to connection.lastUsedAt else null
             }
@@ -696,11 +704,12 @@ class LuckyAgentWsClient internal constructor(
             current == null || sameEndpoint(connection.config, current.config)
         }
         staleEndpoint.forEach { (connection, _) -> closeConnectionLocked(connection) }
+        val otherSessions = sameEndpoint
         val evict = idleConnectionsToEvict(
-            sameEndpoint.map { (connection, lastUsedAt) -> connection.id to lastUsedAt },
+            otherSessions.map { (connection, lastUsedAt) -> connection.id to lastUsedAt },
             MAX_IDLE_CONNECTIONS,
         ).toSet()
-        sameEndpoint.filter { (connection, _) -> connection.id in evict }
+        otherSessions.filter { (connection, _) -> connection.id in evict }
             .forEach { (connection, _) -> closeConnectionLocked(connection) }
     }
 
