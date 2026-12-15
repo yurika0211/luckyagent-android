@@ -58,7 +58,57 @@ internal fun projectHistoryBubbles(
             }
         }
     }
+    promoteToolMediaToAnswer(bubbles)
     return bubbles
+}
+
+/**
+ * A tool that produced the thing the user asked for (`file_send`, the image and
+ * audio generators) leaves its attachment on the tool row. A live turn also puts
+ * it on the answer bubble, but older runtimes never persisted it on the assistant
+ * row, so a reloaded session showed a delivered file only inside the collapsed
+ * tool card. Mirror the live turn: copy those attachments onto the answer that
+ * closes the turn and keep the tool card's own copy. Merging is idempotent, so a
+ * server that already promotes them costs nothing here.
+ */
+private fun promoteToolMediaToAnswer(bubbles: MutableList<ChatBubble>) {
+    var pending: List<ChatMedia> = emptyList()
+    bubbles.forEachIndexed { index, bubble ->
+        when (bubble.role.lowercase()) {
+            "user" -> pending = emptyList()
+            "tool" -> if (bubble.attachments.isNotEmpty()) {
+                pending = mergeMedia(pending, bubble.attachments)
+            }
+            // `isIntermediate` marks a row that still calls tools: the deliverable
+            // belongs to the answer that ends the turn, not to that commentary.
+            "assistant" -> {
+                if (pending.isEmpty() || bubble.isIntermediate) return@forEachIndexed
+                val merged = mergeMedia(bubble.attachments, pending)
+                if (merged.size != bubble.attachments.size) {
+                    bubbles[index] = bubble.copy(attachments = merged)
+                }
+                pending = emptyList()
+            }
+        }
+    }
+}
+
+private fun mergeMedia(base: List<ChatMedia>, extra: List<ChatMedia>): List<ChatMedia> {
+    val merged = base.toMutableList()
+    val seen = base.mapTo(mutableSetOf(), ::historyMediaKey)
+    extra.forEach { media ->
+        if (seen.add(historyMediaKey(media))) merged += media
+    }
+    return merged
+}
+
+private fun historyMediaKey(media: ChatMedia): String {
+    val descriptor = media.descriptor
+    return listOf(descriptor.fileUrl, descriptor.filePath, descriptor.fileId, descriptor.fileName)
+        .mapNotNull { it?.trim()?.takeIf(String::isNotBlank) }
+        .map(::canonicalMediaKey)
+        .firstOrNull()
+        .orEmpty()
 }
 
 /**
