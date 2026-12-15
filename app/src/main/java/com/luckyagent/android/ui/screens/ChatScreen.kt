@@ -134,8 +134,10 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -4128,11 +4130,35 @@ private fun ComposerBar(
                         text = "$slideLabel ${formatElapsed(recordingElapsedSec)}",
                         color = CloverText2,
                         style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     VoiceWaveform(Modifier.weight(1f))
                     if (voiceLocked) {
-                        TextButton(onClick = onPauseVoice) { Text(if (voicePaused) "继续" else "暂停") }
-                        TextButton(onClick = onStopVoice) { Text("结束") }
+                        TextButton(
+                            onClick = onPauseVoice,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(if (voicePaused) "继续" else "暂停", maxLines = 1, softWrap = false)
+                        }
+                        Button(
+                            onClick = onStopVoice,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CloverError,
+                                contentColor = Color.White,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 34.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Stop,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("结束", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -4304,15 +4330,31 @@ private fun ComposerBar(
                     onClick = { showContextSheet = true },
                 )
             }
-            HoldTalkButton(
-                recording = isRecordingVoice,
-                locked = voiceLocked,
-                cancelArmed = holdPhase == HoldTalkPhase.CancelArmed,
-                micGranted = micGranted,
-                onGesture = onHoldTalk,
-                onRelease = onHoldRelease,
-                onNeedPermission = onVoiceCapture,
-            )
+            if (voiceCaptureAction(isRecordingVoice && voiceLocked) == VoiceCaptureAction.Stop) {
+                IconButton(
+                    onClick = onStopVoice,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(CloverError.copy(alpha = 0.14f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Stop,
+                        contentDescription = voiceCaptureButtonContentDescription(isRecordingVoice = true),
+                        tint = CloverError,
+                    )
+                }
+            } else {
+                HoldTalkButton(
+                    recording = isRecordingVoice,
+                    locked = voiceLocked,
+                    cancelArmed = holdPhase == HoldTalkPhase.CancelArmed,
+                    micGranted = micGranted,
+                    onGesture = onHoldTalk,
+                    onRelease = onHoldRelease,
+                    onNeedPermission = onVoiceCapture,
+                )
+            }
             // Same source of truth as the label above; recomputing the condition
             // here is how the text and the spinner drift apart.
             if (activityLabel == ComposerActivityLabel.Executing) {
@@ -6849,3 +6891,14 @@ private fun ProactiveBannerCard(
         }
     }
 }
+
+internal enum class VoiceCaptureAction {
+    Start,
+    Stop,
+}
+
+internal fun voiceCaptureAction(isRecordingVoice: Boolean): VoiceCaptureAction =
+    if (isRecordingVoice) VoiceCaptureAction.Stop else VoiceCaptureAction.Start
+
+internal fun voiceCaptureButtonContentDescription(isRecordingVoice: Boolean): String =
+    if (isRecordingVoice) "停止录音" else "录音"
