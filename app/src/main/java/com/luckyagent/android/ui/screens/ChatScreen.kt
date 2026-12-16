@@ -4110,6 +4110,33 @@ private fun ComposerBar(
                 if (voiceLocked && voicePaused && !state.settings.voicePauseHintSeen) {
                     Text("暂停后可继续", color = CloverText3, style = MaterialTheme.typography.labelSmall)
                 }
+                if (voiceLocked) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Start,
+                    ) {
+                        TextButton(
+                            onClick = onCancelVoice,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = null,
+                                tint = CloverError,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "取消",
+                                color = CloverError,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
