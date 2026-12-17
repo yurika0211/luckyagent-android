@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.util.SearchableMessage
@@ -158,5 +159,36 @@ internal fun SearchHitNavigationEffect(
         if (index < 0) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it == expectedItemCount }
         listState.animateScrollToItem(index)
+    }
+}
+
+/**
+ * In-session search state owned by the ViewModel. Rotation, folding and the
+ * phone/rail/docked layout switch rebuild the chat composable at a different
+ * position, so composition-scoped state would close the search.
+ */
+class SessionSearchUiState {
+    private var identity: List<Any?>? = null
+    var open by mutableStateOf(false)
+    var query by mutableStateOf("")
+    var tab by mutableStateOf(SessionSearchTab.Messages)
+    var selectedRowKey by mutableStateOf<String?>(null)
+    var returnIndex by mutableStateOf(0)
+    var returnOffset by mutableStateOf(0)
+    var returnRowKey by mutableStateOf<String?>(null)
+    var returnFollowLatest by mutableStateOf(true)
+
+    /** Start clean whenever the endpoint, key or session changes. */
+    fun bind(newIdentity: List<Any?>) {
+        if (identity == newIdentity) return
+        identity = newIdentity
+        open = false
+        query = ""
+        tab = SessionSearchTab.Messages
+        selectedRowKey = null
+        returnIndex = 0
+        returnOffset = 0
+        returnRowKey = null
+        returnFollowLatest = true
     }
 }

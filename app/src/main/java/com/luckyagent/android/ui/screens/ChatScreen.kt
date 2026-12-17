@@ -1480,7 +1480,7 @@ private fun ChatConversation(
     val recap = state.sessionRecap?.takeIf {
         it.sessionId == state.settings.sessionId && it.endpoint == state.settings.apiBase
     }?.text?.takeIf { it.isNotBlank() }
-    var recapCollapsed by remember(state.settings.apiBase, state.settings.sessionId) { mutableStateOf(true) }
+    var recapCollapsed by rememberSaveable(state.settings.apiBase, state.settings.sessionId) { mutableStateOf(true) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, state.settings.apiBase, state.settings.sessionId) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1529,10 +1529,12 @@ private fun ChatConversation(
         listOf(state.settings.apiBase, state.settings.apiKey, state.settings.useBearer,
             state.settings.sessionId, state.settings.connectionMode)
     }
-    var sessionSearchOpen by remember(searchIdentity) { mutableStateOf(false) }
-    var sessionSearchQuery by remember(searchIdentity) { mutableStateOf("") }
-    var sessionSearchTab by remember(searchIdentity) { mutableStateOf(com.luckyagent.android.ui.util.SessionSearchTab.Messages) }
-    var selectedSearchRowKey by remember(searchIdentity) { mutableStateOf<String?>(null) }
+    val sessionSearch = vm.sessionSearch
+    remember(searchIdentity) { sessionSearch.bind(searchIdentity) }
+    var sessionSearchOpen by sessionSearch::open
+    var sessionSearchQuery by sessionSearch::query
+    var sessionSearchTab by sessionSearch::tab
+    var selectedSearchRowKey by sessionSearch::selectedRowKey
     var searchHistoryRetry by remember(searchIdentity, sessionSearchQuery.trim()) { mutableStateOf(0) }
     val timelineCache = remember { ChatTimelineCache() }
     val timeline = remember(state.bubbles) { timelineCache.update(state.bubbles) }
@@ -1560,10 +1562,10 @@ private fun ChatConversation(
         if (state.settings.connectionMode == "standalone") Result.success(false)
         else vm.loadMoreHistoryForSearch(state.settings.sessionId, state.settings.apiBase, state.settings.apiKey)
     }
-    var searchReturnIndex by remember(state.settings.sessionId) { mutableStateOf(0) }
-    var searchReturnOffset by remember(state.settings.sessionId) { mutableStateOf(0) }
-    var searchReturnRowKey by remember(searchIdentity) { mutableStateOf<String?>(null) }
-    var searchReturnFollowLatest by remember(state.settings.sessionId) { mutableStateOf(true) }
+    var searchReturnIndex by sessionSearch::returnIndex
+    var searchReturnOffset by sessionSearch::returnOffset
+    var searchReturnRowKey by sessionSearch::returnRowKey
+    var searchReturnFollowLatest by sessionSearch::returnFollowLatest
     fun searchReturnPosition(rows: List<com.luckyagent.android.ui.util.TimelineRow>): Pair<Int, Int> =
         com.luckyagent.android.ui.util.restoreScrollIndex(
             rows.map { it.key },

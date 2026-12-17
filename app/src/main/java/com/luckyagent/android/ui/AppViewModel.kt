@@ -536,6 +536,8 @@ data class AppUiState(
 class AppViewModel(
     private val container: AppContainer,
 ) : ViewModel() {
+    /** Survives configuration and layout changes; see [SessionSearchUiState]. */
+    val sessionSearch = com.luckyagent.android.ui.screens.SessionSearchUiState()
     private val _ui = MutableStateFlow(
         AppUiState(
             settings = container.settingsRepository.snapshot(),
