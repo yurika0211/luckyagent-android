@@ -809,6 +809,7 @@ fun ChatScreen(
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceLocked by remember { mutableStateOf(false) }
     var voicePaused by remember { mutableStateOf(false) }
+    var voicePausedAtMs by remember { mutableStateOf<Long?>(null) }
     var holdPhase by remember { mutableStateOf(HoldTalkPhase.Idle) }
     var lockProgress by remember { mutableFloatStateOf(0f) }
     var recordingStartedAtMs by remember { mutableStateOf<Long?>(null) }
@@ -898,6 +899,7 @@ fun ChatScreen(
         isRecordingVoice = false
         voiceLocked = false
         voicePaused = false
+        voicePausedAtMs = null
         holdPhase = HoldTalkPhase.Idle
         lockProgress = 0f
         recordingStartedAtMs = null
@@ -926,6 +928,22 @@ fun ChatScreen(
     fun notePauseHint() {
         if (!nextPauseHintSeen(state.settings.voicePauseHintSeen)) return
         vm.updateSettings { it.copy(voicePauseHintSeen = true) }
+    }
+
+    fun toggleVoicePause() {
+        val now = System.currentTimeMillis()
+        if (voicePaused) {
+            voiceRecorder.resume()
+            // Move the start forward by the paused span so the timer resumes where it stopped.
+            voicePausedAtMs?.let { pausedAt -> recordingStartedAtMs = recordingStartedAtMs?.plus(now - pausedAt) }
+            voicePausedAtMs = null
+            voicePaused = false
+        } else {
+            voiceRecorder.pause()
+            voicePausedAtMs = now
+            voicePaused = true
+            notePauseHint()
+        }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1000,9 +1018,9 @@ fun ChatScreen(
     var deleteTarget by remember { mutableStateOf<RuntimeSession?>(null) }
     var actionSession by remember { mutableStateOf<RuntimeSession?>(null) }
 
-    LaunchedEffect(isRecordingVoice, recordingStartedAtMs) {
+    LaunchedEffect(isRecordingVoice, recordingStartedAtMs, voicePaused) {
         val started = recordingStartedAtMs ?: return@LaunchedEffect
-        if (!isRecordingVoice) return@LaunchedEffect
+        if (!isRecordingVoice || voicePaused) return@LaunchedEffect
         while (true) {
             recordingElapsedSec = ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(0)
             kotlinx.coroutines.delay(250)
@@ -1138,16 +1156,7 @@ fun ChatScreen(
                         }
                         stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
                     },
-                    onPauseVoice = {
-                        if (voicePaused) {
-                            voiceRecorder.resume()
-                            voicePaused = false
-                        } else {
-                            voiceRecorder.pause()
-                            voicePaused = true
-                            notePauseHint()
-                        }
-                    },
+                    onPauseVoice = ::toggleVoicePause,
                     onStopVoice = { stopVoiceCapture(cancel = false) },
                     onCancelVoice = { stopVoiceCapture(cancel = true) },
                     modifier = Modifier.weight(1f),
@@ -1255,16 +1264,7 @@ fun ChatScreen(
                                 }
                                 stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
                             },
-                            onPauseVoice = {
-                                if (voicePaused) {
-                                    voiceRecorder.resume()
-                                    voicePaused = false
-                                } else {
-                                    voiceRecorder.pause()
-                                    voicePaused = true
-                                    notePauseHint()
-                                }
-                            },
+                            onPauseVoice = ::toggleVoicePause,
                             onStopVoice = { stopVoiceCapture(cancel = false) },
                             onCancelVoice = { stopVoiceCapture(cancel = true) },
                         )
@@ -4138,7 +4138,7 @@ private fun ComposerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CloverPulseIndicator(tint = CloverError)
+                    CloverPulseIndicator(tint = CloverError, animate = !voicePaused)
                     Icon(
                         if (voiceLocked) Icons.Outlined.Lock else Icons.Outlined.Mic,
                         contentDescription = null,
@@ -4156,7 +4156,7 @@ private fun ComposerBar(
                         maxLines = 1,
                         softWrap = false,
                     )
-                    VoiceWaveform(Modifier.weight(1f))
+                    VoiceWaveform(paused = voicePaused, modifier = Modifier.weight(1f))
                     if (voiceLocked) {
                         TextButton(
                             onClick = onPauseVoice,
@@ -5620,9 +5620,10 @@ private fun AttachmentAction(
 private fun CloverPulseIndicator(
     modifier: Modifier = Modifier,
     tint: Color = CloverLeaf,
+    animate: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "clover-pulse")
-    val pulse = transition.animateFloat(
+    // A paused recording holds a dim, still mark instead of pulsing.
+    val pulse = if (!animate) .65f else rememberInfiniteTransition(label = "clover-pulse").animateFloat(
         initialValue = .65f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
@@ -5668,15 +5669,15 @@ private fun StreamingDots() {
 }
 
 @Composable
-private fun VoiceWaveform(modifier: Modifier = Modifier) {
+private fun VoiceWaveform(paused: Boolean, modifier: Modifier = Modifier) {
     Row(
         modifier,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(10) { index ->
-            val transition = rememberInfiniteTransition(label = "voice-wave-$index")
-            val level = transition.animateFloat(
+            // Paused bars lie flat at the resting level.
+            val level = if (paused) .25f else rememberInfiniteTransition(label = "voice-wave-$index").animateFloat(
                 initialValue = .25f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
