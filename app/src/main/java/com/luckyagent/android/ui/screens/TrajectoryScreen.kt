@@ -45,6 +45,7 @@ import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.TrajectoryFilter
 import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.EmptyState
+import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.DetailDisclosure
@@ -178,6 +179,9 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
                     actionLabel = "打开聊天",
                     onAction = { vm.navigate(AppDestination.Chat) },
                 )
+            }
+            !state.trajectoryLoading && state.trajectoryError != null && records.isEmpty() -> {
+                LoadFailedState("轨迹", vm::refreshTrajectory, Modifier.padding(16.dp))
             }
             !state.trajectoryLoading && state.trajectoryError == null && records.isEmpty() && trace?.tools.isNullOrEmpty() -> {
                 EmptyState(

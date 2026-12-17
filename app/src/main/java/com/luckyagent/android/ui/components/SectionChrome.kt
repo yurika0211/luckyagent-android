@@ -248,6 +248,22 @@ fun EmptyState(
     }
 }
 
+/**
+ * Replaces the empty state when the first read failed, so the page does not
+ * claim there is nothing yet. The error text itself is shown by ErrorLine above.
+ */
+@Composable
+fun LoadFailedState(what: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    EmptyState(
+        title = "暂时无法读取$what",
+        body = "检查电脑上的服务是否在运行，然后重试。具体错误见上方。",
+        modifier = modifier,
+        actionLabel = "重试",
+        onAction = onRetry,
+        centered = true,
+    )
+}
+
 /** Collapsed by default; the full value remains selectable and copyable. */
 @Composable
 fun DetailDisclosure(label: String, value: String?, json: Boolean = false, previewLines: Int = 0) {
