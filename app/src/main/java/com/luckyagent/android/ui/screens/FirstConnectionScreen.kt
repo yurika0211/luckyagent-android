@@ -63,7 +63,9 @@ fun FirstConnectionScreen(
     val saved = state.settings.apiBase.isNotBlank() && state.settings.apiKey.isNotBlank()
     val reconnecting = !formShown && saved &&
         (state.computerLink == ComputerLink.Unknown || probing)
-    var retries by remember { mutableIntStateOf(0) }
+    var retries by rememberSaveable { mutableIntStateOf(0) }
+    // Once the wait offers a way out, a retry must not hide it for another 8 seconds.
+    var waitOfferShown by rememberSaveable { mutableStateOf(false) }
     if (reconnecting) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             // The phase does not change on retry, so the key restarts the wait timer.
@@ -71,13 +73,17 @@ fun FirstConnectionScreen(
                 StartupWait(
                     phase = StartupPhase.Connecting,
                     next = StartupPhase.SessionsNext,
-                    onTimedOut = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { retries++; onRetry() }) { Text("重试") }
-                            TextButton(onClick = { formShown = true }) { Text("改地址或扫码") }
-                        }
-                    },
+                    onWaitLimitReached = { waitOfferShown = true },
                 )
+            }
+            if (waitOfferShown) {
+                Row(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(onClick = { retries++; onRetry() }) { Text("重试") }
+                    TextButton(onClick = { formShown = true }) { Text("改地址或扫码") }
+                }
             }
         }
         return

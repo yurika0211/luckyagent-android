@@ -213,12 +213,16 @@ fun StartupWait(
     modifier: Modifier = Modifier,
     waitLimitMs: Long = StartupWaitLimitMs,
     onTimedOut: (@Composable () -> Unit)? = null,
+    onWaitLimitReached: (() -> Unit)? = null,
 ) {
     var timedOut by remember(phase) { mutableStateOf(false) }
     LaunchedEffect(phase) {
         timedOut = false
         delay(waitLimitMs)
         timedOut = true
+    }
+    LaunchedEffect(timedOut) {
+        if (timedOut) onWaitLimitReached?.invoke()
     }
     val spoken = startupSpokenPhase(phase, timedOut)
     Column(
