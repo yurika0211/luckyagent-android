@@ -2116,7 +2116,9 @@ private fun ChatConversation(
                                     listState.animateScrollToItem(
                                         if (unreadTarget) target else followLatestScrollIndex(expectedItemCount),
                                     )
-                                    followLatest = !sessionSearchOpen && !listState.canScrollForward
+                                    // Jumping to the tail is an explicit request to follow, even if a streaming
+                                    // reply grew while the scroll animated. Jumping to the unread line is not.
+                                    followLatest = !sessionSearchOpen && (!unreadTarget || !listState.canScrollForward)
                                 }
                             },
                         contentAlignment = Alignment.Center,
