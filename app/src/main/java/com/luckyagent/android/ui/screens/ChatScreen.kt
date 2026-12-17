@@ -4531,11 +4531,28 @@ private fun HoldTalkButton(
                     var dx = 0f
                     var dy = 0f
                     var pastSlop = false
+                    // Holding still past the long-press timeout is as deliberate as moving past slop.
+                    var heldLong = false
+                    val holdDeadline = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+                    var lastUptime = down.uptimeMillis
                     var phase = HoldTalkPhase.Idle
                     while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val event = if (pastSlop || heldLong) {
+                            awaitPointerEvent(PointerEventPass.Main)
+                        } else {
+                            withTimeoutOrNull((holdDeadline - lastUptime).coerceAtLeast(1L)) {
+                                awaitPointerEvent(PointerEventPass.Main)
+                            }
+                        }
+                        if (event == null) {
+                            heldLong = true
+                            if (phase == HoldTalkPhase.Idle) phase = HoldTalkPhase.Holding
+                            onGesture(phase, holdTalkLockProgress(dy, lockPx), true)
+                            continue
+                        }
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) break
+                        lastUptime = change.uptimeMillis
                         val delta = change.positionChange()
                         dx += delta.x
                         dy += delta.y
@@ -4544,10 +4561,10 @@ private fun HoldTalkButton(
                             HoldTalkGesture(dx, dy, slop, cancelPx, lockPx),
                             locked = locked,
                         )
-                        onGesture(phase, holdTalkLockProgress(dy, lockPx), pastSlop)
+                        onGesture(phase, holdTalkLockProgress(dy, lockPx), pastSlop || heldLong)
                         change.consume()
                     }
-                    onRelease(phase, pastSlop)
+                    onRelease(phase, pastSlop || heldLong)
                 }
             },
         contentAlignment = Alignment.Center,
