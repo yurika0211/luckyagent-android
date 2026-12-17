@@ -77,7 +77,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.LocalOpenNavigationDrawer
+import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.screens.ChatScreen
 import com.luckyagent.android.ui.screens.ComputerLink
 import com.luckyagent.android.ui.screens.FirstConnectionScreen
@@ -158,6 +160,48 @@ private fun badgeColor(dest: AppDestination, state: AppUiState): Color? = when (
         else -> null
     }
     else -> null
+}
+
+/** Every page except chat and device settings reads from the connected computer. */
+private fun AppDestination.readsFromComputer(): Boolean =
+    this != AppDestination.Chat && this != AppDestination.Settings
+
+private fun computerPageTitle(dest: AppDestination): String = when (dest) {
+    AppDestination.Tasks -> "任务"
+    AppDestination.Background -> "后台任务"
+    AppDestination.Cron -> "定时任务"
+    AppDestination.Trajectory -> "轨迹"
+    AppDestination.Gateways -> "渠道"
+    AppDestination.Skills -> "技能"
+    AppDestination.Plugins -> "插件"
+    AppDestination.Memory -> "记忆"
+    AppDestination.RuntimeConfig -> "服务器配置"
+    AppDestination.Chat -> "聊天"
+    AppDestination.Settings -> "基础设置"
+}
+
+/**
+ * Standalone chat does not read from the computer (see AppViewModel.navigate), so a
+ * computer page would otherwise claim it has nothing. Say why and offer the switch.
+ */
+@Composable
+private fun StandaloneComputerPage(dest: AppDestination, vm: AppViewModel) {
+    val title = computerPageTitle(dest)
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(eyebrow = "这台电脑", title = title, subtitle = "现在是独立聊天，不连电脑")
+        EmptyState(
+            title = "独立聊天模式下看不到$title",
+            body = "${title}从已连接的电脑读取。切回电脑模式后会自动读取；两种模式的设置互不覆盖。",
+            modifier = Modifier.padding(16.dp),
+            actionLabel = "切回电脑模式",
+            onAction = {
+                vm.useRuntimeConnection()
+                // The mode switch is synchronous, so navigating again starts this page's read.
+                vm.navigate(dest)
+            },
+            centered = true,
+        )
+    }
 }
 
 @Composable
@@ -361,6 +405,8 @@ private fun AppScaffold(
                                 onRetry = { vm.verifyComputerConnection() },
                                 onUseStandalone = vm::useStandaloneConnection,
                             )
+                        } else if (state.settings.connectionMode == "standalone" && state.destination.readsFromComputer()) {
+                            StandaloneComputerPage(state.destination, vm)
                         } else when (state.destination) {
                             AppDestination.Chat -> ChatScreen(
                                 state = state,
