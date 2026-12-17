@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Android 12+ draws its own splash instead of windowBackground. Without these
+      items it masks the pixel-art launcher icon to a circle and upscales it.
+      Use the same vector clover as the pre-12 starting window.
+    -->
+    <style name="Theme.LuckyAgent.Starting" parent="Theme.LuckyAgent">
+        <item name="android:windowBackground">@drawable/splash_window</item>
+        <item name="android:windowSplashScreenBackground">@color/clover_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_icon</item>
+    </style>
+</resources>
