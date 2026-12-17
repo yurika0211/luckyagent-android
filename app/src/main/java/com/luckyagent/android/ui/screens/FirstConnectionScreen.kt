@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,10 +19,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -29,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.components.StartupPhase
 import com.luckyagent.android.ui.components.StartupReconcileBar
+import com.luckyagent.android.ui.components.StartupWait
 import com.luckyagent.android.ui.theme.CloverError
 import com.luckyagent.android.ui.theme.CloverText2
 import com.luckyagent.android.ui.theme.CloverText3
@@ -49,6 +56,33 @@ fun FirstConnectionScreen(
     var key by rememberSaveable { mutableStateOf("") }
     val probing = state.computerLink == ComputerLink.Checking
     val failed = state.computerLink == ComputerLink.Failed
+    // A cold start with a saved address and key is reconnecting, not first setup.
+    // Show the wait instead of flashing the form until the check finishes. Once the
+    // form has been on screen (failure, timeout, or a fresh setup), keep it.
+    var formShown by rememberSaveable { mutableStateOf(false) }
+    val saved = state.settings.apiBase.isNotBlank() && state.settings.apiKey.isNotBlank()
+    val reconnecting = !formShown && saved &&
+        (state.computerLink == ComputerLink.Unknown || probing)
+    var retries by remember { mutableIntStateOf(0) }
+    if (reconnecting) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            // The phase does not change on retry, so the key restarts the wait timer.
+            key(retries) {
+                StartupWait(
+                    phase = StartupPhase.Connecting,
+                    next = StartupPhase.SessionsNext,
+                    onTimedOut = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { retries++; onRetry() }) { Text("重试") }
+                            TextButton(onClick = { formShown = true }) { Text("改地址或扫码") }
+                        }
+                    },
+                )
+            }
+        }
+        return
+    }
+    LaunchedEffect(Unit) { formShown = true }
     Column(
         Modifier
             .fillMaxSize()
