@@ -1602,6 +1602,16 @@ private fun ChatConversation(
     val latestDisplayRows by key(listState) { rememberUpdatedState(displayRows) }
     UserChatScrollEffect(listState) { followLatest = it && !sessionSearchOpen }
     val scrollScope = rememberCoroutineScope()
+    val closeSessionSearch: () -> Unit = {
+        sessionSearchOpen = false
+        followLatest = searchReturnFollowLatest
+        if (!followLatest) scrollScope.launch {
+            val (index, offset) = searchReturnPosition(latestDisplayRows)
+            listState.scrollToItem(index, offset)
+        }
+    }
+    // System back closes in-session search first instead of leaving the app.
+    BackHandler(enabled = sessionSearchOpen, onBack = closeSessionSearch)
     Box(Modifier.fillMaxSize()) {
     Column(
         modifier.fillMaxSize(),
@@ -1632,14 +1642,7 @@ private fun ChatConversation(
                     sessionSearchOpen = true
                 }
             },
-            onCloseSearch = {
-                sessionSearchOpen = false
-                followLatest = searchReturnFollowLatest
-                if (!followLatest) scrollScope.launch {
-                    val (index, offset) = searchReturnPosition(latestDisplayRows)
-                    listState.scrollToItem(index, offset)
-                }
-            },
+            onCloseSearch = closeSessionSearch,
             searchTab = sessionSearchTab,
             onSearchTab = {
                 sessionSearchTab = it
