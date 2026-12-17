@@ -51,6 +51,16 @@ class VoiceRecorder {
         }
     }
 
+    /**
+     * Loudness since the last call, 0 (silent) to 1 (full scale), for the live waveform.
+     * Mapped over the top 45 dB so normal speech fills the middle of the range.
+     */
+    fun level(): Float {
+        val active = recorder ?: return 0f
+        val peak = runCatching { active.maxAmplitude }.getOrDefault(0)
+        return voiceLevelFromAmplitude(peak)
+    }
+
     fun pause() {
         val active = recorder ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -82,4 +92,11 @@ class VoiceRecorder {
         }
         if (deleteOutput) file?.delete()
     }
+}
+
+/** [amplitude] is MediaRecorder.getMaxAmplitude, 0 to 32767. Below -45 dBFS reads as silence. */
+internal fun voiceLevelFromAmplitude(amplitude: Int): Float {
+    if (amplitude <= 0) return 0f
+    val db = 20f * kotlin.math.log10(amplitude / 32767f)
+    return ((db + 45f) / 45f).coerceIn(0f, 1f)
 }

@@ -177,6 +177,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1159,6 +1160,7 @@ fun ChatScreen(
                         stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
                     },
                     onPauseVoice = ::toggleVoicePause,
+                    voiceLevel = voiceRecorder::level,
                     onStopVoice = { stopVoiceCapture(cancel = false) },
                     onCancelVoice = { stopVoiceCapture(cancel = true) },
                     modifier = Modifier.weight(1f),
@@ -1267,6 +1269,7 @@ fun ChatScreen(
                                 stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
                             },
                             onPauseVoice = ::toggleVoicePause,
+                            voiceLevel = voiceRecorder::level,
                             onStopVoice = { stopVoiceCapture(cancel = false) },
                             onCancelVoice = { stopVoiceCapture(cancel = true) },
                         )
@@ -1464,6 +1467,7 @@ private fun ChatConversation(
     onHoldRelease: (HoldTalkPhase, Boolean) -> Unit,
     micGranted: Boolean,
     onPauseVoice: () -> Unit,
+    voiceLevel: () -> Float,
     onStopVoice: () -> Unit,
     onCancelVoice: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2208,6 +2212,7 @@ private fun ChatConversation(
             onHoldRelease = onHoldRelease,
             micGranted = micGranted,
             onPauseVoice = onPauseVoice,
+            voiceLevel = voiceLevel,
             onStopVoice = onStopVoice,
             onCancelVoice = onCancelVoice,
         )
@@ -3977,6 +3982,7 @@ private fun ComposerBar(
     onHoldRelease: (HoldTalkPhase, Boolean) -> Unit,
     micGranted: Boolean,
     onPauseVoice: () -> Unit,
+    voiceLevel: () -> Float,
     onStopVoice: () -> Unit,
     onCancelVoice: () -> Unit,
 ) {
@@ -4160,7 +4166,7 @@ private fun ComposerBar(
                         maxLines = 1,
                         softWrap = false,
                     )
-                    VoiceWaveform(paused = voicePaused, modifier = Modifier.weight(1f))
+                    VoiceWaveform(paused = voicePaused, level = voiceLevel, modifier = Modifier.weight(1f))
                     if (voiceLocked) {
                         TextButton(
                             onClick = onPauseVoice,
@@ -5672,34 +5678,35 @@ private fun StreamingDots() {
     }
 }
 
+/**
+ * Live input level: the newest sample enters on the right and older ones scroll left,
+ * so silence stays flat and speech shows as it happens.
+ */
 @Composable
-private fun VoiceWaveform(paused: Boolean, modifier: Modifier = Modifier) {
+private fun VoiceWaveform(paused: Boolean, level: () -> Float, modifier: Modifier = Modifier) {
+    val bars = 10
+    val levels = remember { mutableStateListOf<Float>().apply { repeat(bars) { add(0f) } } }
+    LaunchedEffect(paused) {
+        if (paused) return@LaunchedEffect
+        level() // getMaxAmplitude reports the peak since the last call; drop the pause gap.
+        while (true) {
+            kotlinx.coroutines.delay(90)
+            levels.removeAt(0)
+            levels.add(level())
+        }
+    }
     Row(
         modifier,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        repeat(10) { index ->
-            // Paused bars lie flat at the resting level.
-            val level = if (paused) .25f else rememberInfiniteTransition(label = "voice-wave-$index").animateFloat(
-                initialValue = .25f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = keyframes {
-                        durationMillis = 900
-                        .25f at 0
-                        (if (index % 3 == 0) 1f else .55f) at 260
-                        .25f at 520
-                        .25f at 900
-                    },
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "voice-bar-$index",
-            ).value
+        levels.forEach { sample ->
+            // Paused bars hold the last live shape; sampling has already stopped.
+            val shown = sample
             Box(
                 Modifier
                     .width(2.dp)
-                    .height((5f + level * 13f).dp)
+                    .height((5f + shown * 13f).dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(CloverLeaf),
             )
