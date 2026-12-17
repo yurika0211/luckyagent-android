@@ -21,9 +21,11 @@ class MainActivity : ComponentActivity() {
         // Drop the starting window as soon as Compose can draw. Do not hold it for the session API.
         setTheme(R.style.Theme_LuckyAgent)
         super.onCreate(savedInstanceState)
+        // Screens draw on the light Clover background even when the system is in
+        // dark mode, so system bar icons must stay dark to remain visible.
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         val app = application as LuckyAgentApp
         appViewModel = ViewModelProvider(this, AppViewModelFactory(app.container))[AppViewModel::class.java]
