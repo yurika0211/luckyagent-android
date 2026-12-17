@@ -139,16 +139,22 @@ fun CloverMark(
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
     }.getOrDefault(1f)
     val still = !animate || startupMotionReduced(scale)
-    val transition = rememberInfiniteTransition(label = "clover")
-    val step by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "clover-step",
-    )
+    // A still mark must not keep an infinite clock running.
+    val step = if (still) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "clover")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "clover-step",
+        )
+        animated
+    }
     Canvas(
         modifier
             .size(size)
