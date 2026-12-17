@@ -129,7 +129,7 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
             onBack = if (detail != null) vm::clearSelectedTask else ({ vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) }),
             actions = {
                 IconButton(onClick = { if (detail == null) vm.refreshTasks() else vm.selectTask(detail.root.summary.id) }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )

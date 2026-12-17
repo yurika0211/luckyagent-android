@@ -85,7 +85,7 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
             subtitle = state.skillsDir?.let { "目录 · $it" } ?: "已连接电脑上装好的技能",
             actions = {
                 IconButton(onClick = vm::refreshSkills) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )

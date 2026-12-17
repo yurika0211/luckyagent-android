@@ -75,7 +75,7 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
                     Icon(Icons.Outlined.Add, contentDescription = "新建定时")
                 }
                 IconButton(onClick = vm::refreshCron, enabled = !state.cronLoading) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )

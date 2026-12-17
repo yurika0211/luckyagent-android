@@ -95,7 +95,7 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
             onBack = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
             actions = {
                 IconButton(onClick = vm::refreshTrajectory) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )

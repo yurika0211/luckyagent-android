@@ -6499,7 +6499,7 @@ private fun SessionDrawer(
                 }
             }
             IconButton(onClick = onCreate) {
-                Icon(Icons.Outlined.Add, contentDescription = "New session")
+                Icon(Icons.Outlined.Add, contentDescription = "新建会话")
             }
             if (showClose) {
                 IconButton(onClick = onClose) {
@@ -6631,11 +6631,11 @@ private fun SessionDrawer(
                                 onQueryChange("")
                                 onRefresh()
                             }) {
-                                Text("Clear search")
+                                Text("清空搜索")
                             }
                         } else {
                             TextButton(onClick = onCreate) {
-                                Text("New session")
+                                Text("新建会话")
                             }
                         }
                     }
