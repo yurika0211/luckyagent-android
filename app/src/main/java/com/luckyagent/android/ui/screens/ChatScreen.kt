@@ -298,12 +298,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.withFrameNanos
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Mic
 import androidx.core.content.ContextCompat
 import com.luckyagent.android.data.media.CaptureMediaStore
@@ -5856,21 +5858,45 @@ private fun ImageAttachmentCard(
     download: AttachmentDownloadUi? = null,
 ) {
     val descriptor = media.descriptor
+    // Loading and failure must not look like a black photo; failure offers a retry.
+    var retryCount by remember(model) { mutableStateOf(0) }
+    var loadState by remember(model, retryCount) { mutableStateOf<AsyncImagePainter.State?>(null) }
     Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .then(if (compact) Modifier.aspectRatio(1f) else Modifier.heightIn(min = 180.dp, max = 300.dp))
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color.Black)
+                .background(CloverSurface2)
                 .clickable(onClick = onOpen),
+            contentAlignment = Alignment.Center,
         ) {
-            AsyncImage(
-                model = model,
-                contentDescription = descriptor.fileName ?: "图片附件",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            key(retryCount) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = descriptor.fileName ?: "图片附件",
+                    contentScale = ContentScale.Crop,
+                    onState = { loadState = it },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            when (loadState) {
+                is AsyncImagePainter.State.Success -> Unit
+                is AsyncImagePainter.State.Error -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Outlined.BrokenImage,
+                        contentDescription = null,
+                        tint = CloverText3,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text("图片加载失败", color = CloverText2, style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = { retryCount++ }) { Text("重试") }
+                }
+                else -> CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp).semantics { contentDescription = "正在加载图片" },
+                    strokeWidth = 2.dp,
+                )
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 3.dp),
