@@ -1754,16 +1754,6 @@ private fun ChatConversation(
         val approvalError = state.approvalsError?.takeIf { state.pendingApprovals.isEmpty() }
         val expectedItemCount = displayRows.size + 1 + if (approvalError != null) 1 else 0
         var restoredSession by remember(listState) { mutableStateOf("") }
-        var showOlderPageSpinner by remember(state.settings.sessionId) { mutableStateOf(false) }
-        LaunchedEffect(state.historyLoadingMore) {
-            if (!state.historyLoadingMore) {
-                showOlderPageSpinner = false
-                return@LaunchedEffect
-            }
-            showOlderPageSpinner = true
-            kotlinx.coroutines.delay(1000)
-            showOlderPageSpinner = false
-        }
         LaunchedEffect(listState) {
             var wasNearTop = false
             snapshotFlow {
@@ -2089,7 +2079,8 @@ private fun ChatConversation(
                         TextButton(onClick = { vm.loadHistory(forceSync = true) }) { Text("重试") }
                     },
                 )
-            } else if (state.historyLoading || state.historyRefreshing || (state.historyLoadingMore && showOlderPageSpinner)) {
+            } else if (state.historyLoading || state.historyRefreshing || state.historyLoadingMore) {
+                // Older pages keep the bar until they arrive; the ViewModel clears the flag on success, failure and stop.
                 StartupReconcileBar(
                     phase = when {
                         state.historyLoadingMore -> "正在读取更早的对话"
