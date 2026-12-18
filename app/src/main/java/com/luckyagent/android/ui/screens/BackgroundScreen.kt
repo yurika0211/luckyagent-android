@@ -57,6 +57,7 @@ import com.luckyagent.android.ui.components.CardTitleRow
 import com.luckyagent.android.ui.components.BackgroundBlackboardCanvas
 import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.EmptyState
+import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
@@ -211,6 +212,10 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
     when {
         state.backgroundLoading && state.backgroundDashboard == null -> {
             Text("正在读取后台任务", color = CloverText2, modifier = Modifier.padding(16.dp))
+        }
+        !state.backgroundLoading && state.backgroundError != null &&
+            state.backgroundDashboard == null && state.backgroundTasks.isEmpty() -> {
+            LoadFailedState("后台任务", vm::refreshBackground, Modifier.padding(16.dp))
         }
         !state.backgroundLoading && tasks.isEmpty() && state.backgroundDashboard == null -> {
             EmptyState(

@@ -42,6 +42,7 @@ import com.luckyagent.android.ui.components.CloverCard
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.outlined.EventBusy
 import com.luckyagent.android.ui.components.EmptyState
+import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.StatusChip
@@ -74,7 +75,7 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
                     Icon(Icons.Outlined.Add, contentDescription = "新建定时")
                 }
                 IconButton(onClick = vm::refreshCron, enabled = !state.cronLoading) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
@@ -107,6 +108,9 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
         when {
             state.cronLoading && state.cronJobs.isEmpty() -> {
                 Text("正在读取定时任务", color = CloverText2, modifier = Modifier.padding(16.dp))
+            }
+            !state.cronLoading && state.cronError != null && state.cronJobs.isEmpty() -> {
+                LoadFailedState("定时任务", vm::refreshCron, Modifier.padding(16.dp))
             }
             !state.cronLoading && state.cronJobs.isEmpty() -> {
                 EmptyState(

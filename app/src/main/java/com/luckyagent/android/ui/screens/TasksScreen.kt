@@ -66,6 +66,7 @@ import com.luckyagent.android.ui.components.CardTitleRow
 import com.luckyagent.android.ui.components.CloverCard
 import androidx.compose.material.icons.outlined.AssignmentLate
 import com.luckyagent.android.ui.components.EmptyState
+import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.StatusChip
@@ -128,7 +129,7 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
             onBack = if (detail != null) vm::clearSelectedTask else ({ vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) }),
             actions = {
                 IconButton(onClick = { if (detail == null) vm.refreshTasks() else vm.selectTask(detail.root.summary.id) }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
@@ -191,6 +192,9 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
     when {
         state.tasksLoading && state.tasks.isEmpty() -> {
             Text("正在读取任务", color = CloverText2, modifier = Modifier.padding(16.dp))
+        }
+        !state.tasksLoading && state.tasksError != null && state.tasks.isEmpty() -> {
+            LoadFailedState("任务", vm::refreshTasks, Modifier.padding(16.dp))
         }
         !state.tasksLoading && tasks.isEmpty() -> {
             EmptyState(

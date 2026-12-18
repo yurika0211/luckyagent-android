@@ -177,6 +177,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -298,12 +299,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.withFrameNanos
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Mic
 import androidx.core.content.ContextCompat
 import com.luckyagent.android.data.media.CaptureMediaStore
@@ -809,6 +812,7 @@ fun ChatScreen(
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceLocked by remember { mutableStateOf(false) }
     var voicePaused by remember { mutableStateOf(false) }
+    var voicePausedAtMs by remember { mutableStateOf<Long?>(null) }
     var holdPhase by remember { mutableStateOf(HoldTalkPhase.Idle) }
     var lockProgress by remember { mutableFloatStateOf(0f) }
     var recordingStartedAtMs by remember { mutableStateOf<Long?>(null) }
@@ -898,6 +902,7 @@ fun ChatScreen(
         isRecordingVoice = false
         voiceLocked = false
         voicePaused = false
+        voicePausedAtMs = null
         holdPhase = HoldTalkPhase.Idle
         lockProgress = 0f
         recordingStartedAtMs = null
@@ -926,6 +931,22 @@ fun ChatScreen(
     fun notePauseHint() {
         if (!nextPauseHintSeen(state.settings.voicePauseHintSeen)) return
         vm.updateSettings { it.copy(voicePauseHintSeen = true) }
+    }
+
+    fun toggleVoicePause() {
+        val now = System.currentTimeMillis()
+        if (voicePaused) {
+            voiceRecorder.resume()
+            // Move the start forward by the paused span so the timer resumes where it stopped.
+            voicePausedAtMs?.let { pausedAt -> recordingStartedAtMs = recordingStartedAtMs?.plus(now - pausedAt) }
+            voicePausedAtMs = null
+            voicePaused = false
+        } else {
+            voiceRecorder.pause()
+            voicePausedAtMs = now
+            voicePaused = true
+            notePauseHint()
+        }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1000,9 +1021,9 @@ fun ChatScreen(
     var deleteTarget by remember { mutableStateOf<RuntimeSession?>(null) }
     var actionSession by remember { mutableStateOf<RuntimeSession?>(null) }
 
-    LaunchedEffect(isRecordingVoice, recordingStartedAtMs) {
+    LaunchedEffect(isRecordingVoice, recordingStartedAtMs, voicePaused) {
         val started = recordingStartedAtMs ?: return@LaunchedEffect
-        if (!isRecordingVoice) return@LaunchedEffect
+        if (!isRecordingVoice || voicePaused) return@LaunchedEffect
         while (true) {
             recordingElapsedSec = ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(0)
             kotlinx.coroutines.delay(250)
@@ -1138,16 +1159,8 @@ fun ChatScreen(
                         }
                         stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
                     },
-                    onPauseVoice = {
-                        if (voicePaused) {
-                            voiceRecorder.resume()
-                            voicePaused = false
-                        } else {
-                            voiceRecorder.pause()
-                            voicePaused = true
-                            notePauseHint()
-                        }
-                    },
+                    onPauseVoice = ::toggleVoicePause,
+                    voiceLevel = voiceRecorder::level,
                     onStopVoice = { stopVoiceCapture(cancel = false) },
                     onCancelVoice = { stopVoiceCapture(cancel = true) },
                     modifier = Modifier.weight(1f),
@@ -1255,16 +1268,8 @@ fun ChatScreen(
                                 }
                                 stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
                             },
-                            onPauseVoice = {
-                                if (voicePaused) {
-                                    voiceRecorder.resume()
-                                    voicePaused = false
-                                } else {
-                                    voiceRecorder.pause()
-                                    voicePaused = true
-                                    notePauseHint()
-                                }
-                            },
+                            onPauseVoice = ::toggleVoicePause,
+                            voiceLevel = voiceRecorder::level,
                             onStopVoice = { stopVoiceCapture(cancel = false) },
                             onCancelVoice = { stopVoiceCapture(cancel = true) },
                         )
@@ -1462,6 +1467,7 @@ private fun ChatConversation(
     onHoldRelease: (HoldTalkPhase, Boolean) -> Unit,
     micGranted: Boolean,
     onPauseVoice: () -> Unit,
+    voiceLevel: () -> Float,
     onStopVoice: () -> Unit,
     onCancelVoice: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1480,7 +1486,7 @@ private fun ChatConversation(
     val recap = state.sessionRecap?.takeIf {
         it.sessionId == state.settings.sessionId && it.endpoint == state.settings.apiBase
     }?.text?.takeIf { it.isNotBlank() }
-    var recapCollapsed by remember(state.settings.apiBase, state.settings.sessionId) { mutableStateOf(true) }
+    var recapCollapsed by rememberSaveable(state.settings.apiBase, state.settings.sessionId) { mutableStateOf(true) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, state.settings.apiBase, state.settings.sessionId) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1529,10 +1535,12 @@ private fun ChatConversation(
         listOf(state.settings.apiBase, state.settings.apiKey, state.settings.useBearer,
             state.settings.sessionId, state.settings.connectionMode)
     }
-    var sessionSearchOpen by remember(searchIdentity) { mutableStateOf(false) }
-    var sessionSearchQuery by remember(searchIdentity) { mutableStateOf("") }
-    var sessionSearchTab by remember(searchIdentity) { mutableStateOf(com.luckyagent.android.ui.util.SessionSearchTab.Messages) }
-    var selectedSearchRowKey by remember(searchIdentity) { mutableStateOf<String?>(null) }
+    val sessionSearch = vm.sessionSearch
+    remember(searchIdentity) { sessionSearch.bind(searchIdentity) }
+    var sessionSearchOpen by sessionSearch::open
+    var sessionSearchQuery by sessionSearch::query
+    var sessionSearchTab by sessionSearch::tab
+    var selectedSearchRowKey by sessionSearch::selectedRowKey
     var searchHistoryRetry by remember(searchIdentity, sessionSearchQuery.trim()) { mutableStateOf(0) }
     val timelineCache = remember { ChatTimelineCache() }
     val timeline = remember(state.bubbles) { timelineCache.update(state.bubbles) }
@@ -1560,10 +1568,10 @@ private fun ChatConversation(
         if (state.settings.connectionMode == "standalone") Result.success(false)
         else vm.loadMoreHistoryForSearch(state.settings.sessionId, state.settings.apiBase, state.settings.apiKey)
     }
-    var searchReturnIndex by remember(state.settings.sessionId) { mutableStateOf(0) }
-    var searchReturnOffset by remember(state.settings.sessionId) { mutableStateOf(0) }
-    var searchReturnRowKey by remember(searchIdentity) { mutableStateOf<String?>(null) }
-    var searchReturnFollowLatest by remember(state.settings.sessionId) { mutableStateOf(true) }
+    var searchReturnIndex by sessionSearch::returnIndex
+    var searchReturnOffset by sessionSearch::returnOffset
+    var searchReturnRowKey by sessionSearch::returnRowKey
+    var searchReturnFollowLatest by sessionSearch::returnFollowLatest
     fun searchReturnPosition(rows: List<com.luckyagent.android.ui.util.TimelineRow>): Pair<Int, Int> =
         com.luckyagent.android.ui.util.restoreScrollIndex(
             rows.map { it.key },
@@ -1602,6 +1610,16 @@ private fun ChatConversation(
     val latestDisplayRows by key(listState) { rememberUpdatedState(displayRows) }
     UserChatScrollEffect(listState) { followLatest = it && !sessionSearchOpen }
     val scrollScope = rememberCoroutineScope()
+    val closeSessionSearch: () -> Unit = {
+        sessionSearchOpen = false
+        followLatest = searchReturnFollowLatest
+        if (!followLatest) scrollScope.launch {
+            val (index, offset) = searchReturnPosition(latestDisplayRows)
+            listState.scrollToItem(index, offset)
+        }
+    }
+    // System back closes in-session search first instead of leaving the app.
+    BackHandler(enabled = sessionSearchOpen, onBack = closeSessionSearch)
     Box(Modifier.fillMaxSize()) {
     Column(
         modifier.fillMaxSize(),
@@ -1632,14 +1650,7 @@ private fun ChatConversation(
                     sessionSearchOpen = true
                 }
             },
-            onCloseSearch = {
-                sessionSearchOpen = false
-                followLatest = searchReturnFollowLatest
-                if (!followLatest) scrollScope.launch {
-                    val (index, offset) = searchReturnPosition(latestDisplayRows)
-                    listState.scrollToItem(index, offset)
-                }
-            },
+            onCloseSearch = closeSessionSearch,
             searchTab = sessionSearchTab,
             onSearchTab = {
                 sessionSearchTab = it
@@ -1749,16 +1760,6 @@ private fun ChatConversation(
         val approvalError = state.approvalsError?.takeIf { state.pendingApprovals.isEmpty() }
         val expectedItemCount = displayRows.size + 1 + if (approvalError != null) 1 else 0
         var restoredSession by remember(listState) { mutableStateOf("") }
-        var showOlderPageSpinner by remember(state.settings.sessionId) { mutableStateOf(false) }
-        LaunchedEffect(state.historyLoadingMore) {
-            if (!state.historyLoadingMore) {
-                showOlderPageSpinner = false
-                return@LaunchedEffect
-            }
-            showOlderPageSpinner = true
-            kotlinx.coroutines.delay(1000)
-            showOlderPageSpinner = false
-        }
         LaunchedEffect(listState) {
             var wasNearTop = false
             snapshotFlow {
@@ -2084,7 +2085,8 @@ private fun ChatConversation(
                         TextButton(onClick = { vm.loadHistory(forceSync = true) }) { Text("重试") }
                     },
                 )
-            } else if (state.historyLoading || state.historyRefreshing || (state.historyLoadingMore && showOlderPageSpinner)) {
+            } else if (state.historyLoading || state.historyRefreshing || state.historyLoadingMore) {
+                // Older pages keep the bar until they arrive; the ViewModel clears the flag on success, failure and stop.
                 StartupReconcileBar(
                     phase = when {
                         state.historyLoadingMore -> "正在读取更早的对话"
@@ -2118,7 +2120,9 @@ private fun ChatConversation(
                                     listState.animateScrollToItem(
                                         if (unreadTarget) target else followLatestScrollIndex(expectedItemCount),
                                     )
-                                    followLatest = !sessionSearchOpen && !listState.canScrollForward
+                                    // Jumping to the tail is an explicit request to follow, even if a streaming
+                                    // reply grew while the scroll animated. Jumping to the unread line is not.
+                                    followLatest = !sessionSearchOpen && (!unreadTarget || !listState.canScrollForward)
                                 }
                             },
                         contentAlignment = Alignment.Center,
@@ -2208,6 +2212,7 @@ private fun ChatConversation(
             onHoldRelease = onHoldRelease,
             micGranted = micGranted,
             onPauseVoice = onPauseVoice,
+            voiceLevel = voiceLevel,
             onStopVoice = onStopVoice,
             onCancelVoice = onCancelVoice,
         )
@@ -3977,6 +3982,7 @@ private fun ComposerBar(
     onHoldRelease: (HoldTalkPhase, Boolean) -> Unit,
     micGranted: Boolean,
     onPauseVoice: () -> Unit,
+    voiceLevel: () -> Float,
     onStopVoice: () -> Unit,
     onCancelVoice: () -> Unit,
 ) {
@@ -4142,7 +4148,7 @@ private fun ComposerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CloverPulseIndicator(tint = CloverError)
+                    CloverPulseIndicator(tint = CloverError, animate = !voicePaused)
                     Icon(
                         if (voiceLocked) Icons.Outlined.Lock else Icons.Outlined.Mic,
                         contentDescription = null,
@@ -4160,7 +4166,7 @@ private fun ComposerBar(
                         maxLines = 1,
                         softWrap = false,
                     )
-                    VoiceWaveform(Modifier.weight(1f))
+                    VoiceWaveform(paused = voicePaused, level = voiceLevel, modifier = Modifier.weight(1f))
                     if (voiceLocked) {
                         TextButton(
                             onClick = onPauseVoice,
@@ -4526,11 +4532,28 @@ private fun HoldTalkButton(
                     var dx = 0f
                     var dy = 0f
                     var pastSlop = false
+                    // Holding still past the long-press timeout is as deliberate as moving past slop.
+                    var heldLong = false
+                    val holdDeadline = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+                    var lastUptime = down.uptimeMillis
                     var phase = HoldTalkPhase.Idle
                     while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val event = if (pastSlop || heldLong) {
+                            awaitPointerEvent(PointerEventPass.Main)
+                        } else {
+                            withTimeoutOrNull((holdDeadline - lastUptime).coerceAtLeast(1L)) {
+                                awaitPointerEvent(PointerEventPass.Main)
+                            }
+                        }
+                        if (event == null) {
+                            heldLong = true
+                            if (phase == HoldTalkPhase.Idle) phase = HoldTalkPhase.Holding
+                            onGesture(phase, holdTalkLockProgress(dy, lockPx), true)
+                            continue
+                        }
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) break
+                        lastUptime = change.uptimeMillis
                         val delta = change.positionChange()
                         dx += delta.x
                         dy += delta.y
@@ -4539,10 +4562,10 @@ private fun HoldTalkButton(
                             HoldTalkGesture(dx, dy, slop, cancelPx, lockPx),
                             locked = locked,
                         )
-                        onGesture(phase, holdTalkLockProgress(dy, lockPx), pastSlop)
+                        onGesture(phase, holdTalkLockProgress(dy, lockPx), pastSlop || heldLong)
                         change.consume()
                     }
-                    onRelease(phase, pastSlop)
+                    onRelease(phase, pastSlop || heldLong)
                 }
             },
         contentAlignment = Alignment.Center,
@@ -5607,9 +5630,10 @@ private fun AttachmentAction(
 private fun CloverPulseIndicator(
     modifier: Modifier = Modifier,
     tint: Color = CloverLeaf,
+    animate: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "clover-pulse")
-    val pulse = transition.animateFloat(
+    // A paused recording holds a dim, still mark instead of pulsing.
+    val pulse = if (!animate) .65f else rememberInfiniteTransition(label = "clover-pulse").animateFloat(
         initialValue = .65f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
@@ -5654,34 +5678,35 @@ private fun StreamingDots() {
     }
 }
 
+/**
+ * Live input level: the newest sample enters on the right and older ones scroll left,
+ * so silence stays flat and speech shows as it happens.
+ */
 @Composable
-private fun VoiceWaveform(modifier: Modifier = Modifier) {
+private fun VoiceWaveform(paused: Boolean, level: () -> Float, modifier: Modifier = Modifier) {
+    val bars = 10
+    val levels = remember { mutableStateListOf<Float>().apply { repeat(bars) { add(0f) } } }
+    LaunchedEffect(paused) {
+        if (paused) return@LaunchedEffect
+        level() // getMaxAmplitude reports the peak since the last call; drop the pause gap.
+        while (true) {
+            kotlinx.coroutines.delay(90)
+            levels.removeAt(0)
+            levels.add(level())
+        }
+    }
     Row(
         modifier,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        repeat(10) { index ->
-            val transition = rememberInfiniteTransition(label = "voice-wave-$index")
-            val level = transition.animateFloat(
-                initialValue = .25f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = keyframes {
-                        durationMillis = 900
-                        .25f at 0
-                        (if (index % 3 == 0) 1f else .55f) at 260
-                        .25f at 520
-                        .25f at 900
-                    },
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "voice-bar-$index",
-            ).value
+        levels.forEach { sample ->
+            // Paused bars hold the last live shape; sampling has already stopped.
+            val shown = sample
             Box(
                 Modifier
                     .width(2.dp)
-                    .height((5f + level * 13f).dp)
+                    .height((5f + shown * 13f).dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(CloverLeaf),
             )
@@ -5842,21 +5867,45 @@ private fun ImageAttachmentCard(
     download: AttachmentDownloadUi? = null,
 ) {
     val descriptor = media.descriptor
+    // Loading and failure must not look like a black photo; failure offers a retry.
+    var retryCount by remember(model) { mutableStateOf(0) }
+    var loadState by remember(model, retryCount) { mutableStateOf<AsyncImagePainter.State?>(null) }
     Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .then(if (compact) Modifier.aspectRatio(1f) else Modifier.heightIn(min = 180.dp, max = 300.dp))
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color.Black)
+                .background(CloverSurface2)
                 .clickable(onClick = onOpen),
+            contentAlignment = Alignment.Center,
         ) {
-            AsyncImage(
-                model = model,
-                contentDescription = descriptor.fileName ?: "图片附件",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            key(retryCount) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = descriptor.fileName ?: "图片附件",
+                    contentScale = ContentScale.Crop,
+                    onState = { loadState = it },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            when (loadState) {
+                is AsyncImagePainter.State.Success -> Unit
+                is AsyncImagePainter.State.Error -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Outlined.BrokenImage,
+                        contentDescription = null,
+                        tint = CloverText3,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text("图片加载失败", color = CloverText2, style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = { retryCount++ }) { Text("重试") }
+                }
+                else -> CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp).semantics { contentDescription = "正在加载图片" },
+                    strokeWidth = 2.dp,
+                )
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 3.dp),
@@ -6450,7 +6499,7 @@ private fun SessionDrawer(
                 }
             }
             IconButton(onClick = onCreate) {
-                Icon(Icons.Outlined.Add, contentDescription = "New session")
+                Icon(Icons.Outlined.Add, contentDescription = "新建会话")
             }
             if (showClose) {
                 IconButton(onClick = onClose) {
@@ -6582,11 +6631,11 @@ private fun SessionDrawer(
                                 onQueryChange("")
                                 onRefresh()
                             }) {
-                                Text("Clear search")
+                                Text("清空搜索")
                             }
                         } else {
                             TextButton(onClick = onCreate) {
-                                Text("New session")
+                                Text("新建会话")
                             }
                         }
                     }

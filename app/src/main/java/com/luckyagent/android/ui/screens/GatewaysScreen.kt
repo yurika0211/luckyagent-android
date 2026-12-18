@@ -89,7 +89,7 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
             subtitle = "在已连接的电脑上启动或停止渠道",
             actions = {
                 IconButton(onClick = vm::refreshGateways, enabled = !state.gatewaysLoading && state.gatewayAction == null) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
@@ -122,6 +122,7 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
                         gateway = gateway,
                         actionInFlight = state.gatewayAction == gateway.name.trim().lowercase(),
                         anyActionInFlight = state.gatewayAction != null || state.gatewaysLoading,
+                        statusKnown = state.gatewaysLoaded,
                         onStart = {
                             if (option.needsToken) {
                                 telegramDialogOpen = true
@@ -202,6 +203,7 @@ private fun GatewayCard(
     gateway: GatewayStatus,
     actionInFlight: Boolean,
     anyActionInFlight: Boolean,
+    statusKnown: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -212,7 +214,11 @@ private fun GatewayCard(
                 option.description,
                 if (gateway.connected == true) "已接通" else null,
             ).joinToString(" · "),
-            trailing = { StatusChip(if (gateway.running) "running" else "stopped") },
+            trailing = {
+                // Until the host answers, a missing status is unknown, not stopped.
+                if (statusKnown) StatusChip(if (gateway.running) "running" else "stopped")
+                else StatusChip("unknown")
+            },
         )
         Text(option.configHint, color = CloverText3, style = MaterialTheme.typography.bodySmall)
         gateway.stats?.let { stats ->
@@ -233,11 +239,11 @@ private fun GatewayCard(
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             }
             if (gateway.running) {
-                OutlinedButton(onClick = onStop, enabled = !anyActionInFlight) {
+                OutlinedButton(onClick = onStop, enabled = statusKnown && !anyActionInFlight) {
                     Text("停止")
                 }
             } else {
-                Button(onClick = onStart, enabled = !anyActionInFlight) {
+                Button(onClick = onStart, enabled = statusKnown && !anyActionInFlight) {
                     Text("启动")
                 }
             }

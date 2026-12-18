@@ -409,6 +409,8 @@ data class AppUiState(
     val gateways: List<GatewayStatus> = emptyList(),
     val gatewaysLoading: Boolean = false,
     val gatewaysError: String? = null,
+    /** True after the gateway list has been read once; before that every status is unknown. */
+    val gatewaysLoaded: Boolean = false,
     /** Gateway name currently being started or stopped from the phone. */
     val gatewayAction: String? = null,
     val gatewayActionError: String? = null,
@@ -536,6 +538,8 @@ data class AppUiState(
 class AppViewModel(
     private val container: AppContainer,
 ) : ViewModel() {
+    /** Survives configuration and layout changes; see [SessionSearchUiState]. */
+    val sessionSearch = com.luckyagent.android.ui.screens.SessionSearchUiState()
     private val _ui = MutableStateFlow(
         AppUiState(
             settings = container.settingsRepository.snapshot(),
@@ -7004,6 +7008,7 @@ class AppViewModel(
                     it.copy(
                         gatewaysLoading = false,
                         gateways = list,
+                        gatewaysLoaded = true,
                         gatewaysJson = null,
                         gatewaysError = null,
                         activityLine = "已读到渠道",

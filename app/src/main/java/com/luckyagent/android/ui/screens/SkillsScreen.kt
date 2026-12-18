@@ -44,6 +44,7 @@ import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.EmptyState
+import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.DetailDisclosure
@@ -84,7 +85,7 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
             subtitle = state.skillsDir?.let { "目录 · $it" } ?: "已连接电脑上装好的技能",
             actions = {
                 IconButton(onClick = vm::refreshSkills) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
@@ -130,6 +131,9 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
                     actionLabel = "重试这一条",
                     onAction = vm::refreshSkills,
                 )
+            }
+            !state.skillsLoading && state.skillsError != null && state.skills.isEmpty() -> {
+                LoadFailedState("技能", vm::refreshSkills, Modifier.padding(16.dp))
             }
             !state.skillsLoading && filtered.isEmpty() -> {
                 EmptyState(
