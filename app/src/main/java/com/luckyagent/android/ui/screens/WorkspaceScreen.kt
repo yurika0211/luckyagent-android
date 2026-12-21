@@ -26,12 +26,25 @@ import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.LocalPageSwitch
 import com.luckyagent.android.ui.components.ScreenHeader
 
+// Notification and history deep links must keep their native detail view.
+// Do not replace a config editor while it owns an unsaved draft.
+internal fun AppUiState.requiresNativeWorkspace(): Boolean = when (destination) {
+    AppDestination.Tasks -> selectedTaskId != null
+    AppDestination.Background -> selectedBackgroundTask != null
+    AppDestination.Cron -> cronHistoryTaskId != null || cronExecutionId != null
+    AppDestination.RuntimeConfig -> runtimeConfigSaving || runtimeConfigDraft != runtimeConfig?.config
+    else -> false
+}
+
 internal fun AppUiState.workspaceSnapshot(): Map<String, Any>? = when (destination) {
     AppDestination.Tasks -> if (selectedTaskId == null) workSnapshot(this) else null
     AppDestination.Background -> if (selectedBackgroundTask == null) workSnapshot(this) else null
     AppDestination.Memory, AppDestination.Trajectory -> insightSnapshot(this)
     AppDestination.Settings -> preferencesSnapshot(this)
-    else -> null
+    AppDestination.Cron, AppDestination.Gateways, AppDestination.Skills,
+    AppDestination.Plugins, AppDestination.RuntimeConfig ->
+        if (requiresNativeWorkspace()) null else managementSnapshot(this)
+    AppDestination.Chat -> null
 }
 
 @Composable
@@ -45,6 +58,11 @@ internal fun WorkspaceScreen(
     val back = { vm.navigate(AppDestination.Chat) }
     @Composable fun Native() {
         when (destination) {
+            AppDestination.Cron -> CronScreen(state, vm)
+            AppDestination.Gateways -> GatewaysScreen(state, vm)
+            AppDestination.Plugins -> PluginsScreen(state, vm)
+            AppDestination.Skills -> SkillsScreen(state, vm)
+            AppDestination.RuntimeConfig -> RuntimeConfigScreen(state, vm, back)
             AppDestination.Tasks -> TasksScreen(state, vm)
             AppDestination.Background -> BackgroundScreen(state, vm)
             AppDestination.Memory -> MemoryScreen(state, vm)
@@ -53,10 +71,7 @@ internal fun WorkspaceScreen(
             else -> Unit
         }
     }
-    if (!BuildConfig.FLUTTER_TASK_DETAIL ||
-        (destination == AppDestination.Tasks && state.selectedTaskId != null) ||
-        (destination == AppDestination.Background && state.selectedBackgroundTask != null)
-    ) {
+    if (!BuildConfig.FLUTTER_TASK_DETAIL) {
         Native()
         return
     }
@@ -69,11 +84,13 @@ internal fun WorkspaceScreen(
         prefs.edit().putBoolean(flag, value).apply()
         enabled = value
     }
-    if (!enabled) {
+    val nativeOnly = state.requiresNativeWorkspace()
+    if (!enabled || nativeOnly) {
         val switch: @Composable () -> Unit = {
             TextButton(onClick = { setTrial(true) }) { Text("试用 Flutter") }
         }
-        CompositionLocalProvider(LocalPageSwitch provides switch) { Native() }
+        // Keep the same composition when an edit changes nativeOnly.
+        CompositionLocalProvider(LocalPageSwitch provides if (nativeOnly) null else switch) { Native() }
         return
     }
 
@@ -87,12 +104,26 @@ internal fun WorkspaceScreen(
             AppDestination.Background -> "多 agent 画布" to vm::refreshBackground
             AppDestination.Memory -> "记忆" to vm::refreshMemory
             AppDestination.Trajectory -> "本轮轨迹" to vm::refreshTrajectory
+            AppDestination.Cron -> "定时" to vm::refreshCron
+            AppDestination.Gateways -> "渠道" to vm::refreshGateways
+            AppDestination.Skills -> "技能" to vm::refreshSkills
+            AppDestination.Plugins -> "插件" to vm::refreshPlugins
+            AppDestination.RuntimeConfig -> "服务器配置" to { vm.loadRuntimeConfig(force = true) }
             else -> "基础设置" to null
         }
         Column(Modifier.fillMaxSize()) {
             ScreenHeader("", title, onBack = back, actions = {
                 TextButton(onClick = { setTrial(false) }) { Text("切回原版") }
-                if (refresh != null) IconButton(onClick = refresh) { Icon(Icons.Outlined.Refresh, "刷新") }
+                if (refresh != null) IconButton(
+                    enabled = snapshot["page"] != "management" || snapshot["loading"] != true,
+                    onClick = {
+                        if (snapshot["page"] != "management" || (vm.taskConnectionMatches(state) &&
+                                vm.ui.value.destination == destination && !vm.ui.value.requiresNativeWorkspace())) {
+                            if (destination == AppDestination.Plugins) vm.clearPluginOperationError()
+                            refresh()
+                        }
+                    },
+                ) { Icon(Icons.Outlined.Refresh, "刷新") }
             })
             FlutterTaskHost(
                 snapshot = snapshot,
@@ -113,7 +144,24 @@ internal fun WorkspaceScreen(
                         AppDestination.Tasks, AppDestination.Background -> handleWorkAction(current, vm, name, value)
                         AppDestination.Memory, AppDestination.Trajectory -> handleInsightAction(current, vm, name, value)
                         AppDestination.Settings -> settingsAction?.invoke(name, value)
-                        else -> Unit
+                        AppDestination.Chat -> Unit
+                        else -> {
+                            if (!vm.taskConnectionMatches(state)) return@action
+                            if (name == "native") {
+                                setTrial(false)
+                                return@action
+                            }
+                            if (!managementAllows(snapshot, name, value)) return@action
+                            when (name) {
+                                "manage" -> setTrial(false)
+                                "history" -> vm.openCronTaskHistory(value)
+                                "pause" -> vm.pauseCronJob(value)
+                                "resume" -> vm.resumeCronJob(value)
+                                "start" -> vm.startGateway(value)
+                                "stop" -> vm.stopGateway(value)
+                                "enable", "disable" -> vm.setPluginEnabled(value, name == "enable")
+                            }
+                        }
                     }
                 },
             )

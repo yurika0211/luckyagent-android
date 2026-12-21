@@ -85,13 +85,8 @@ import com.luckyagent.android.ui.screens.ComputerLink
 import com.luckyagent.android.ui.screens.FirstConnectionScreen
 import com.luckyagent.android.ui.screens.computerNavDestinations
 import com.luckyagent.android.ui.screens.needsConnectionSetup
-import com.luckyagent.android.ui.screens.CronScreen
-import com.luckyagent.android.ui.screens.GatewaysScreen
-import com.luckyagent.android.ui.screens.RuntimeConfigScreen
 import com.luckyagent.android.ui.screens.WorkspaceScreen
 import com.luckyagent.android.ui.screens.decodeQrUri
-import com.luckyagent.android.ui.screens.SkillsScreen
-import com.luckyagent.android.ui.screens.PluginsScreen
 import com.luckyagent.android.ui.theme.CloverAccent
 import com.luckyagent.android.ui.theme.CloverLeaf
 import com.luckyagent.android.ui.theme.CloverText2
@@ -411,15 +406,8 @@ private fun AppScaffold(
                                 onOpenSettings = { vm.navigate(AppDestination.Settings) },
                                 navigationContent = navigationContent,
                             )
-                            AppDestination.Cron -> CronScreen(state = state, vm = vm)
-                            AppDestination.Gateways -> GatewaysScreen(state = state, vm = vm)
-                            AppDestination.Skills -> SkillsScreen(state = state, vm = vm)
-                            AppDestination.Plugins -> PluginsScreen(state = state, vm = vm)
-                            AppDestination.RuntimeConfig -> RuntimeConfigScreen(
-                                state = state,
-                                vm = vm,
-                                onBack = { vm.navigate(AppDestination.Chat) },
-                            )
+                            AppDestination.Cron, AppDestination.Gateways, AppDestination.Skills,
+                            AppDestination.Plugins, AppDestination.RuntimeConfig,
                             AppDestination.Tasks, AppDestination.Background, AppDestination.Memory,
                             AppDestination.Trajectory, AppDestination.Settings -> WorkspaceScreen(
                                 state = state,

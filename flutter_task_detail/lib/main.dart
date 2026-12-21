@@ -10,6 +10,7 @@ import 'chat_sessions.dart';
 import 'work_page.dart';
 import 'insight_page.dart';
 import 'preferences_page.dart';
+import 'management_page.dart';
 
 const channel = MethodChannel('luckyagent/task_detail/v1');
 
@@ -120,6 +121,7 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
       'sessions' => ChatSessions(data: data, action: action),
       'tasks' || 'background' => WorkPage(data: data, action: action),
       'trajectory' || 'memory' => InsightPage(data: data, action: action),
+      'management' => ManagementPage(data: data, action: action),
       'settings' => PreferencesPage(data: data, action: action),
       null => TaskDetailBody(
           data: TaskSnapshot(data),

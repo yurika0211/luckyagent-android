@@ -17,6 +17,15 @@ internal fun AppUiState.withoutBackgroundTask() = copy(
 
 internal fun AppUiState.resetTaskConnection() = withoutTask().withoutBackgroundTask().copy(
     taskConnection = taskConnection + 1,
+    // Management rows are actionable by ID. The same ID may exist on another computer.
+    cronJobs = emptyList(), cronLoading = false, cronCount = 0, cronRunning = false, cronError = null,
+    cronHistoryTaskId = null, cronHistory = emptyList(), cronHistoryLoading = false, cronHistoryError = null,
+    cronExecutionId = null, cronExecution = null, cronExecutionLoading = false, cronExecutionError = null,
+    cronPopup = null,
+    gateways = emptyList(), gatewaysLoaded = false, gatewaysLoading = false, gatewaysJson = null,
+    gatewayAction = null, gatewayActionError = null, gatewaysError = null,
+    skills = emptyList(), skillsLoading = false, skillsError = null, skillsDir = null, skillsJson = null,
+    pluginManager = PluginManagerUiState(),
     tasks = emptyList(),
     tasksLoading = false,
     tasksError = null,

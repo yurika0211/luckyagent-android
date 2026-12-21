@@ -563,6 +563,7 @@ class AppViewModel(
     private var taskPollingJob: Job? = null
     private var backgroundPollingJob: Job? = null
     private var cronPollingJob: Job? = null
+    private var cronRequest = 0L
     private var proactivePollingJob: Job? = null
     private var hostResourceJob: Job? = null
     private var runRecoveryJob: Job? = null
@@ -780,7 +781,15 @@ class AppViewModel(
         pluginsLoadJob?.cancel()
         pluginsMutationJob?.cancel()
         _ui.update { it.copy(pluginManager = PluginManagerUiState()) }
-        if (_ui.value.destination == AppDestination.Plugins) refreshPlugins()
+        cronFingerprints.clear()
+        when (_ui.value.destination) {
+            AppDestination.Plugins -> refreshPlugins()
+            AppDestination.Skills -> refreshSkills()
+            AppDestination.Gateways -> refreshGateways()
+            AppDestination.Cron -> refreshCron()
+            AppDestination.RuntimeConfig -> loadRuntimeConfig()
+            else -> Unit
+        }
         val target = settings.sessionId.ifBlank { "android-main" }
         historyJob?.cancel()
         contextInspectJob?.cancel()
@@ -6350,7 +6359,7 @@ class AppViewModel(
         _ui.update { it.copy(taskPolling = false) }
     }
 
-    private fun taskConnectionMatches(start: AppUiState) =
+    internal fun taskConnectionMatches(start: AppUiState) =
         start.taskConnection == _ui.value.taskConnection &&
             start.settings.sameTaskConnection(container.settingsRepository.snapshot())
 
@@ -6530,7 +6539,9 @@ class AppViewModel(
         }
         navigate(AppDestination.Cron)
         viewModelScope.launch {
+            val origin = _ui.value
             val result = container.api.cronExecutions(task)
+            if (!taskConnectionMatches(origin)) return@launch
             val executions = result.getOrNull()?.executions.orEmpty().sortedByDescending { it.scheduledAt }
             val selected = executions.firstOrNull { it.id == execution }
             _ui.update {
@@ -6591,7 +6602,9 @@ class AppViewModel(
     }
 
     private suspend fun loadCronHistory(taskId: String) {
+        val origin = _ui.value
         val result = container.api.cronExecutions(taskId)
+        if (!taskConnectionMatches(origin)) return
         _ui.update { applyCronHistory(it, taskId, result) }
     }
 
@@ -6642,15 +6655,23 @@ class AppViewModel(
     private fun mutateCronJob(id: String, action: String) {
         viewModelScope.launch {
             _ui.update { it.copy(cronLoading = true, cronError = null) }
+            ++cronRequest
+            val origin = _ui.value
             val result = container.api.updateCronJob(id, action)
+            if (!taskConnectionMatches(origin)) return@launch
             if (result.isSuccess) refreshCronNow()
             else _ui.update { it.copy(cronLoading = false, cronError = result.exceptionOrNull()?.message ?: "更新定时任务失败") }
         }
     }
 
-    private suspend fun refreshCronNow() {
-        _ui.update { it.copy(cronLoading = true, cronError = null) }
+    private suspend fun refreshCronNow(silent: Boolean = false) {
+        // A periodic refresh must not interrupt an open confirmation or race a mutation.
+        if (silent && _ui.value.cronLoading) return
+        val request = ++cronRequest
+        if (!silent) _ui.update { it.copy(cronLoading = true, cronError = null) }
+        val origin = _ui.value
         val result = container.api.listCronJobs()
+        if (request != cronRequest || !taskConnectionMatches(origin) || (silent && _ui.value.cronLoading)) return
         val payload = result.getOrNull()
         val jobs = payload?.jobs ?: _ui.value.cronJobs
         noteCronProgress(jobs)
@@ -6681,8 +6702,8 @@ class AppViewModel(
         if (cronPollingJob?.isActive == true) return
         cronPollingJob = viewModelScope.launch {
             while (isActive && appInForeground && _ui.value.destination == AppDestination.Cron) {
-                refreshCronNow()
                 delay(BACKGROUND_POLL_INTERVAL_MS)
+                if (appInForeground && _ui.value.destination == AppDestination.Cron) refreshCronNow(silent = true)
             }
         }
     }
@@ -7103,7 +7124,9 @@ class AppViewModel(
     fun refreshSkills() {
         viewModelScope.launch {
             _ui.update { it.copy(skillsLoading = true, skillsError = null) }
+            val origin = _ui.value
             val result = container.api.listSkills()
+            if (!taskConnectionMatches(origin)) return@launch
             _ui.update {
                 if (result.isSuccess) {
                     val payload = result.getOrNull() ?: SkillsResponse()
@@ -7128,8 +7151,10 @@ class AppViewModel(
 
     fun refreshGateways() {
         viewModelScope.launch {
-            _ui.update { it.copy(gatewaysLoading = true, gatewaysError = null) }
+            _ui.update { it.copy(gatewaysLoading = true, gatewaysError = null, gatewayActionError = null) }
+            val origin = _ui.value
             val result = container.api.listGateways()
+            if (!taskConnectionMatches(origin)) return@launch
             _ui.update {
                 if (result.isSuccess) {
                     val list = result.getOrDefault(emptyList())
@@ -7157,7 +7182,9 @@ class AppViewModel(
         if (name.isBlank() || _ui.value.gatewayAction != null) return
         _ui.update { it.copy(gatewayAction = name, gatewayActionError = null, gatewaysError = null) }
         viewModelScope.launch {
+            val origin = _ui.value
             val result = container.api.startGateway(name, token)
+            if (!taskConnectionMatches(origin)) return@launch
             if (result.isSuccess) {
                 _ui.update {
                     it.copy(
@@ -7185,7 +7212,9 @@ class AppViewModel(
         if (name.isBlank() || _ui.value.gatewayAction != null) return
         _ui.update { it.copy(gatewayAction = name, gatewayActionError = null, gatewaysError = null) }
         viewModelScope.launch {
+            val origin = _ui.value
             val result = container.api.stopGateway(name)
+            if (!taskConnectionMatches(origin)) return@launch
             if (result.isSuccess) {
                 _ui.update {
                     it.copy(
