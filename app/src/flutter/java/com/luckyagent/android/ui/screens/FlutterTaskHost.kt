@@ -53,6 +53,8 @@ internal fun FlutterTaskHost(
     )
 }
 
+private val activeVisits = FlutterVisits()
+
 // One engine per visit. It never owns the Activity, back stack or connection.
 private class TaskFrame(
     context: Context,
@@ -64,6 +66,7 @@ private class TaskFrame(
 ) : FrameLayout(context), FlutterUiDisplayListener {
     private val prefs = context.getSharedPreferences("m1_flutter", Context.MODE_PRIVATE)
     private val loading = ProgressBar(context).apply { contentDescription = "正在打开页面" }
+    private var lease: FlutterVisits.Lease? = null
     private var engine: FlutterEngine? = null
     private var view: FlutterView? = null
     private var channel: MethodChannel? = null
@@ -119,7 +122,9 @@ private class TaskFrame(
 
     private fun start() {
         // Write before loading native code so a failed engine cannot trap the next launch.
+        if (lease != null) return
         if (!prefs.edit().putBoolean("in_progress", true).commit()) return fail()
+        lease = activeVisits.acquire()
         val runtime = FlutterEngine(context.applicationContext, null, false)
         engine = runtime
         val flutter = FlutterView(context, FlutterTextureView(context))
@@ -196,6 +201,6 @@ private class TaskFrame(
         view?.detachFromFlutterEngine()
         engine?.lifecycleChannel?.appIsDetached()
         engine?.destroy()
-        prefs.edit().remove("in_progress").apply()
+        if (activeVisits.release(lease)) prefs.edit().remove("in_progress").apply()
     }
 }
