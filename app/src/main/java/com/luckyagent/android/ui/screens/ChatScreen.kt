@@ -877,13 +877,15 @@ fun ChatScreen(
         }
     }
 
-    fun startVoiceCapture() {
+    fun startVoiceCapture(locked: Boolean) {
         if (isRecordingVoice) return
         val target = CaptureMediaStore.newVoiceTarget(context)
         runCatching {
             voiceRecorder.start(context, target.file)
             pendingVoiceTarget = target
             isRecordingVoice = true
+            // A tap or permission dialog has no pending hold-release gesture.
+            if (locked) voiceLocked = true
             recordingStartedAtMs = System.currentTimeMillis()
             recordingElapsedSec = 0
             captureHint = null
@@ -892,6 +894,7 @@ fun ChatScreen(
             pendingVoiceTarget = null
             isRecordingVoice = false
             recordingStartedAtMs = null
+            voiceLocked = false
             captureHint = it.message ?: "无法开始录音"
         }
     }
@@ -953,8 +956,16 @@ fun ChatScreen(
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchCameraCapture() else captureHint = "需要相机权限才能拍照"
     }
+    var pendingMicRequest by remember { mutableStateOf<AppUiState?>(null) }
     val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startVoiceCapture() else captureHint = "需要麦克风权限才能录音"
+        val origin = pendingMicRequest
+        pendingMicRequest = null
+        if (origin != null && vm.chatCurrent(origin)) {
+            if (granted) startVoiceCapture(locked = true) else {
+                voiceLocked = false
+                captureHint = "需要麦克风权限才能录音"
+            }
+        }
     }
 
     fun requestCameraCapture() {
@@ -962,9 +973,13 @@ fun ChatScreen(
         else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    fun requestVoiceCapture() {
-        if (hasPermission(Manifest.permission.RECORD_AUDIO)) startVoiceCapture()
-        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    fun requestVoiceCapture(locked: Boolean = true) {
+        if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            startVoiceCapture(locked)
+        } else if (pendingMicRequest == null) {
+            pendingMicRequest = state
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     var sessionPaneExpanded by rememberSaveable { mutableStateOf(true) }
@@ -1153,7 +1168,7 @@ fun ChatScreen(
                             voiceLocked = true
                             noteLockHint()
                         }
-                        if (pastSlop && !isRecordingVoice) requestVoiceCapture()
+                        if (pastSlop && !isRecordingVoice) requestVoiceCapture(locked = false)
                     },
                     micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
                     onHoldRelease = { phase, pastSlop ->
@@ -1264,7 +1279,7 @@ fun ChatScreen(
                                     voiceLocked = true
                                     noteLockHint()
                                 }
-                                if (pastSlop && !isRecordingVoice) requestVoiceCapture()
+                                if (pastSlop && !isRecordingVoice) requestVoiceCapture(locked = false)
                             },
                             micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
                             onHoldRelease = { phase, pastSlop ->
@@ -1685,7 +1700,11 @@ private fun ChatConversation(
             !showModelSheet && !showThinkingSheet && !showAttachmentOptions && !isRecordingVoice &&
             captureHint == null
         ) {
-            FlutterChat(state, vm, trial, visible, onToggleAttachment, Modifier.fillMaxWidth().weight(1f))
+            FlutterChat(
+                state, vm, trial, visible, onToggleAttachment, onVoiceCapture,
+                onSpeak = { messageSpeaker.speak(it) },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
             return@Column
         }
         val workCard = remember(
@@ -3090,40 +3109,9 @@ internal fun BubbleRow(
             }
         }
     }
-    if (infoExpanded) {
-        AlertDialog(
-            onDismissRequest = { infoExpanded = false },
-            title = { Text("消息信息") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("角色：${bubble.role}", style = MaterialTheme.typography.bodyMedium)
-                    bubble.createdAt?.let { Text("时间：${formatMessageTime(it)}", style = MaterialTheme.typography.bodyMedium) }
-                    bubble.usage?.let { usage ->
-                        Text("输入：${formatTokenCount(usage.inputTokens)}", style = MaterialTheme.typography.bodyMedium)
-                        Text("输出：${formatTokenCount(usage.outputTokens)}", style = MaterialTheme.typography.bodyMedium)
-                        Text("总计：${formatTokenCount(usage.totalTokens)}", style = MaterialTheme.typography.bodyMedium)
-                        usage.model?.takeIf { it.isNotBlank() }?.let { Text("模型：$it", style = MaterialTheme.typography.bodyMedium) }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { infoExpanded = false }) { Text("关闭") } },
-        )
-    }
-    if (deleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { deleteConfirm = false },
-            title = { Text("删除消息？") },
-            text = { Text("这条消息会从这台手机的聊天里隐藏，刷新后也不会再出现。电脑上的记录还在。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteConfirm = false
-                        onDelete(bubble.id)
-                    },
-                ) { Text("删除", color = CloverError) }
-            },
-            dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } },
-        )
+    MessageDialogs(bubble, infoExpanded, deleteConfirm, onDelete) {
+        infoExpanded = false
+        deleteConfirm = false
     }
     if (interruptedRetry) {
         AlertDialog(
@@ -3329,10 +3317,7 @@ private fun ImageAttachmentGrid(
 private fun MessageMetadata(bubble: ChatBubble) {
     var expanded by remember(bubble.id) { mutableStateOf(false) }
     val usage = bubble.usage
-    val summary = listOfNotNull(
-        bubble.createdAt?.let(::formatMessageTime),
-        usage?.let(::formatUsageSummary),
-    ).joinToString(" · ")
+    val summary = messageRunSummary(bubble)
     if (summary.isBlank()) return
 
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -3375,6 +3360,56 @@ private fun MessageMetadata(bubble: ChatBubble) {
         }
     }
 }
+
+@Composable
+internal fun MessageDialogs(
+    bubble: ChatBubble,
+    infoExpanded: Boolean,
+    deleteConfirm: Boolean,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (infoExpanded) {
+        AlertDialog(
+            onDismissRequest = { onDismiss() },
+            title = { Text("消息信息") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("角色：${bubble.role}", style = MaterialTheme.typography.bodyMedium)
+                    bubble.createdAt?.let { Text("时间：${formatMessageTime(it)}", style = MaterialTheme.typography.bodyMedium) }
+                    bubble.usage?.let { usage ->
+                        Text("输入：${formatTokenCount(usage.inputTokens)}", style = MaterialTheme.typography.bodyMedium)
+                        Text("输出：${formatTokenCount(usage.outputTokens)}", style = MaterialTheme.typography.bodyMedium)
+                        Text("总计：${formatTokenCount(usage.totalTokens)}", style = MaterialTheme.typography.bodyMedium)
+                        usage.model?.takeIf { it.isNotBlank() }?.let { Text("模型：$it", style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { onDismiss() }) { Text("关闭") } },
+        )
+    }
+    if (deleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { onDismiss() },
+            title = { Text("删除消息？") },
+            text = { Text("这条消息会从这台手机的聊天里隐藏，刷新后也不会再出现。电脑上的记录还在。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onDelete(bubble.id)
+                    },
+                ) { Text("删除", color = CloverError) }
+            },
+            dismissButton = { TextButton(onClick = { onDismiss() }) { Text("取消") } },
+        )
+    }
+}
+
+internal fun messageRunSummary(bubble: ChatBubble) = listOfNotNull(
+    bubble.createdAt?.let(::formatMessageTime),
+    bubble.usage?.let(::formatUsageSummary),
+).joinToString(" · ")
 
 private fun formatMessageTime(raw: String): String {
     return runCatching {
@@ -4774,7 +4809,7 @@ private fun ContextUsageRing(
 }
 
 @Composable
-private fun ContextInspectSheet(
+internal fun ContextInspectSheet(
     state: AppUiState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,

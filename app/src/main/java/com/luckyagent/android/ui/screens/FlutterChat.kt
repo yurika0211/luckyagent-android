@@ -20,6 +20,7 @@ import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.OutboundQueueStatus
 import com.luckyagent.android.ui.sameTaskConnection
+import com.luckyagent.android.ui.util.TokenFormat
 import kotlinx.coroutines.delay
 
 internal class ChatTrial(private val context: Context) {
@@ -73,12 +74,30 @@ internal fun FlutterChat(
     trial: ChatTrial,
     visible: Boolean,
     onAttachments: () -> Unit,
+    onVoice: () -> Unit,
+    onSpeak: (String) -> Unit,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
     key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
         state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
         val input = remember { ChatInput() }
+        var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+        var showContext by remember { mutableStateOf(false) }
+        dialog?.let { (name, id) ->
+            val bubble = state.bubbles.singleOrNull { it.id == id }
+            if (bubble == null) {
+                LaunchedEffect(id) { dialog = null }
+            } else {
+                MessageDialogs(bubble, name == "historyInfo", name == "historyDelete", { target ->
+                    if (trial.enabled && vm.chatCurrent(state)) vm.deleteBubble(target)
+                }) { dialog = null }
+            }
+        }
+        if (showContext) {
+            ContextInspectSheet(state, onDismiss = { showContext = false }, onRetry = vm::refreshContextInspect)
+        }
+        val usage = state.contextInspect?.usage
         val history = remember(
             state.bubbles, state.tasks, state.backgroundTasks, state.focusedWorkCardId, state.focusedWorkCardBackground,
             state.dismissedWorkCardIds, state.settings.showSessionCard, state.hiddenSessionCards,
@@ -87,6 +106,12 @@ internal fun FlutterChat(
         ) { chatHistorySnapshot(state) }
         val snapshot = mapOf(
             "page" to "chat",
+            "composerOpacity" to state.settings.composerOpacity,
+            "contextVisible" to showsContextRing(state.settings.connectionMode, state.socketState),
+            "contextLabel" to (usage?.let { TokenFormat.compact(it.totalTokens) } ?: "—"),
+            "contextRatio" to (usage?.ratio ?: 0.0),
+            "contextError" to (state.contextInspectError != null),
+            "contextLoading" to (state.contextInspectLoading && usage == null),
             "history" to history,
             "text" to state.composer,
             "ack" to input.accepted,
@@ -134,6 +159,28 @@ internal fun FlutterChat(
                     }
                     "clearQuote" -> if (value == current.pendingQuote?.messageId) vm.clearQuote()
                     "attachments" -> onAttachments()
+                    "voice" -> onVoice()
+                    "context" -> {
+                        vm.refreshContextInspect()
+                        showContext = true
+                    }
+                    "historyInfo", "historyDelete", "historySpeak", "historyRetry" -> {
+                        val bubble = current.bubbles.singleOrNull { it.id == value && !it.streaming } ?: return@action
+                        when (name) {
+                            "historySpeak" -> onSpeak(bubble.content)
+                            "historyRetry" -> if (bubble.role.equals("assistant", true)) {
+                                if (current.composer.isNotEmpty() || current.pendingQuote != null ||
+                                    current.pendingMedia.isNotEmpty() || current.isResponding ||
+                                    current.bubbles.any { it.streaming }
+                                ) {
+                                    Toast.makeText(context, "请先处理草稿或等待回复结束", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    vm.retryAssistantResponse(value)
+                                }
+                            }
+                            else -> dialog = name to value
+                        }
+                    }
                     "native" -> trial.switch(false)
                     "historyCopy" -> current.bubbles.singleOrNull { it.id == value }?.let {
                         context.getSystemService(ClipboardManager::class.java)

@@ -137,9 +137,19 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       navigatorObservers: [overlays],
-      theme: ThemeData(colorSchemeSeed: const Color(0xff3f8a37)),
+      theme: ThemeData(
+        colorSchemeSeed: const Color(0xff3f8a37),
+      ).copyWith(
+        colorScheme: data?['page'] == 'chat' || data?['page'] == 'sessions'
+            ? ColorScheme.fromSeed(seedColor: const Color(0xff3f8a37)).copyWith(
+                primary: const Color(0xff3f8a37),
+                outline: const Color(0xffe0e5d2))
+            : null,
+      ),
       home: Scaffold(
-        backgroundColor: const Color(0xfff9faf4),
+        backgroundColor: data?['page'] == 'sessions'
+            ? const Color(0xffeff2e7)
+            : const Color(0xfff9faf4),
         body: data == null ? null : body(data),
       ),
     );
