@@ -111,6 +111,59 @@ class ChatSendQueueTest {
     }
 
     @Test
+    fun synchronousDispatchWhileSendingDoesNotDuplicateTheHead() {
+        val queue = OutboundChatQueue()
+        queue.add(item("a"))
+        queue.add(item("b"))
+        queue.add(item("c", sessionId = "s2"))
+        val sent = mutableListOf<String>()
+        queue.drain("s1") { next ->
+            sent.add(next.id)
+            queue.drain("s1") { error("re-entered for ${it.id}") }
+            queue.drain("s2") {
+                sent.add(it.id)
+                queue.update(it.id, status = OutboundQueueStatus.Sending) != null
+            }
+            queue.update(next.id, status = OutboundQueueStatus.Sending) != null
+        }
+        assertEquals(listOf("a", "c", "b"), sent)
+    }
+
+    @Test
+    fun unsuccessfulDrainLeavesHeadQueuedForRetry() {
+        val queue = OutboundChatQueue()
+        queue.add(item("one"))
+        queue.drain("s1") { false }
+        assertEquals("one", queue.firstQueued("s1")?.id)
+        queue.drain("s1") {
+            queue.update(it.id, status = OutboundQueueStatus.Sending) != null
+        }
+        assertNull(queue.firstQueued("s1"))
+    }
+
+    @Test
+    fun stopReturnsOnlyCancelledRowsForPersistentDeletion() {
+        val cached = listOf(
+            item("running", status = OutboundQueueStatus.Running),
+            item("waiting", status = OutboundQueueStatus.ServerQueued),
+            item("other", sessionId = "s2"),
+            item("local"),
+        ).associateBy { it.id }.toMutableMap()
+        val queue = OutboundChatQueue().apply { replace(cached.values.toList()) }
+
+        val cancelled = queue.removeSession("s1")
+        assertEquals(listOf("running", "waiting", "local"), cancelled.map { it.id })
+        assertTrue(queue.removeSession("s1").isEmpty())
+        assertNull(queue.update("running", status = OutboundQueueStatus.Running))
+
+        cached["new"] = item("new")
+        cancelled.forEach { cached.remove(it.id) }
+        val restored = OutboundChatQueue().apply { replace(cached.values.toList()) }
+        assertEquals(listOf("new"), restored.items("s1").map { it.id })
+        assertEquals(listOf("other"), restored.items("s2").map { it.id })
+    }
+
+    @Test
     fun removeSessionClearsOnlyThatSessionsItems() {
         val queue = OutboundChatQueue()
         queue.add(item("one", sessionId = "s1"))
