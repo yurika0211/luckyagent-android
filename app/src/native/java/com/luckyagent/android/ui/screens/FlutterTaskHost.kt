@@ -11,4 +11,5 @@ internal fun FlutterTaskHost(
     onOpenResult: () -> Unit,
     onFallback: () -> Unit,
     modifier: Modifier,
+    onAction: (String, String) -> Unit = { _, _ -> },
 ) = Unit

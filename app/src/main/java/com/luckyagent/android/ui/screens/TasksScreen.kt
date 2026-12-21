@@ -89,30 +89,34 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-@Composable
-fun TasksScreen(state: AppUiState, vm: AppViewModel) {
+internal fun visibleTasks(state: AppUiState): List<TaskSummary> {
     val query = state.taskQuery.trim().lowercase()
     val sessionId = state.settings.sessionId
-    val tasks = remember(state.tasks, state.taskFilter, state.taskQuery, state.hiddenSessionCards, sessionId) {
-        state.tasks.filter { task ->
-            if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Task, task.id)) return@filter false
-            val status = task.status.lowercase()
-            val matchesFilter = when (state.taskFilter) {
-                TaskFilter.All -> true
-                TaskFilter.Active -> status == "pending" || status == "running" || status == "blocked"
-                TaskFilter.Completed -> status == "completed"
-                TaskFilter.Failed -> status == "failed" || status == "timeout"
-                TaskFilter.Cancelled -> status == "cancelled"
-            }
-            val matchesQuery = query.isBlank() || listOf(
-                task.id,
-                task.description,
-                task.source,
-                task.mode,
-                task.status,
-            ).any { it.lowercase().contains(query) }
-            matchesFilter && matchesQuery
+    return state.tasks.filter { task ->
+        if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Task, task.id)) return@filter false
+        val status = task.status.lowercase()
+        val matchesFilter = when (state.taskFilter) {
+            TaskFilter.All -> true
+            TaskFilter.Active -> status == "pending" || status == "running" || status == "blocked"
+            TaskFilter.Completed -> status == "completed"
+            TaskFilter.Failed -> status == "failed" || status == "timeout"
+            TaskFilter.Cancelled -> status == "cancelled"
         }
+        val matchesQuery = query.isBlank() || listOf(
+            task.id,
+            task.description,
+            task.source,
+            task.mode,
+            task.status,
+        ).any { it.lowercase().contains(query) }
+        matchesFilter && matchesQuery
+    }
+}
+
+@Composable
+fun TasksScreen(state: AppUiState, vm: AppViewModel) {
+    val tasks = remember(state.tasks, state.taskFilter, state.taskQuery, state.hiddenSessionCards, state.settings.sessionId) {
+        visibleTasks(state)
     }
 
     val detail = state.selectedTask

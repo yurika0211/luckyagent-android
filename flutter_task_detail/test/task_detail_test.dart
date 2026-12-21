@@ -65,6 +65,46 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('页面动作只回报最新已渲染快照', (tester) async {
+    await tester.pumpWidget(const TaskDetailHost());
+    await push({'version': 7, 'page': 'trajectory', 'session': ''});
+    await tester.pumpAndSettle();
+    await push(snapshot(6));
+    await tester.tap(find.text('返回聊天'));
+    expect(calls.last.$1, 'action');
+    expect(calls.last.$2, {'version': 7, 'name': 'chat', 'value': ''});
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('轮询后确认隐藏使用原始记录和最新版本，系统返回只关闭弹窗', (tester) async {
+    await tester.pumpWidget(const TaskDetailHost());
+    const page = {
+      'page': 'trajectory',
+      'session': 'alpha',
+      'records': [
+        {'key': 'record1', 'name': 'read', 'ok': true, 'args': 'memo'},
+      ],
+    };
+    await push({...page, 'version': 1});
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('隐藏'));
+    await tester.pumpAndSettle();
+    expect(calls.last, ('overlay', true));
+    await messenger.handlePlatformMessage(channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('back')), null);
+    await tester.pumpAndSettle();
+    expect(find.text('确认隐藏'), findsNothing);
+    expect(calls.last, ('overlay', false));
+    await tester.tap(find.text('隐藏'));
+    await tester.pumpAndSettle();
+    await push({...page, 'version': 2, 'error': '刷新失败'});
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认隐藏'));
+    await tester.pumpAndSettle();
+    expect(calls.last.$2, {'version': 2, 'name': 'hide', 'value': 'record1'});
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('无关联会话时不允许打开，解析失败后仅回退一次', (tester) async {
     await tester.pumpWidget(const TaskDetailHost());
     await push(snapshot(1)..['canOpen'] = false);

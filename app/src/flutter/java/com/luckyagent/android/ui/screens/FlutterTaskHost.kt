@@ -4,7 +4,10 @@ import android.content.Context
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.ProgressBar
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -24,29 +27,39 @@ internal fun FlutterTaskHost(
     onOpenResult: () -> Unit,
     onFallback: () -> Unit,
     modifier: Modifier,
+    onAction: (String, String) -> Unit = { _, _ -> },
 ) {
+    val overlay = remember { mutableStateOf<(() -> Unit)?>(null) }
+    BackHandler(enabled = overlay.value != null) { overlay.value?.invoke() }
+    val action = rememberUpdatedState(onAction)
     val open = rememberUpdatedState(onOpenResult)
     val fallback = rememberUpdatedState(onFallback)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            TaskFrame(context, lifecycle, { open.value() }, { fallback.value() })
+            TaskFrame(
+                context, lifecycle, { open.value() }, { fallback.value() },
+                { name, value -> action.value(name, value) },
+                { overlay.value = it },
+            )
         },
         update = { it.update(snapshot) },
         onRelease = { it.release() },
     )
 }
 
-// One read-only engine per visit. It never owns the Activity, back stack or connection.
+// One engine per visit. It never owns the Activity, back stack or connection.
 private class TaskFrame(
     context: Context,
     private val lifecycle: Lifecycle,
     private val open: () -> Unit,
     private val fallback: () -> Unit,
+    private val action: (String, String) -> Unit,
+    private val setOverlay: ((() -> Unit)?) -> Unit,
 ) : FrameLayout(context), FlutterUiDisplayListener {
     private val prefs = context.getSharedPreferences("m1_flutter", Context.MODE_PRIVATE)
-    private val loading = ProgressBar(context).apply { contentDescription = "正在打开任务详情" }
+    private val loading = ProgressBar(context).apply { contentDescription = "正在打开页面" }
     private var engine: FlutterEngine? = null
     private var view: FlutterView? = null
     private var channel: MethodChannel? = null
@@ -112,6 +125,18 @@ private class TaskFrame(
                     rendered = version
                     confirm()
                 }
+                "overlay" -> setOverlay(
+                    if (call.arguments == true) ({ bridge.invokeMethod("back", null) }) else null,
+                )
+                "action" -> {
+                    val args = call.arguments as? Map<*, *> ?: return@setMethodCallHandler
+                    if (snapshot?.containsKey("page") == true && args["version"] == version && rendered == version) {
+                        action(
+                            args["name"] as? String ?: return@setMethodCallHandler,
+                            args["value"] as? String ?: return@setMethodCallHandler,
+                        )
+                    }
+                }
                 "openResult" -> if (call.arguments == version && rendered == version &&
                     snapshot?.get("canOpen") == true) open()
                 else -> fail()
@@ -148,6 +173,7 @@ private class TaskFrame(
         closed = true
         removeCallbacks(timeout)
         lifecycle.removeObserver(observer)
+        setOverlay(null)
         channel?.setMethodCallHandler(null)
         view?.removeOnFirstFrameRenderedListener(this)
         view?.detachFromFlutterEngine()

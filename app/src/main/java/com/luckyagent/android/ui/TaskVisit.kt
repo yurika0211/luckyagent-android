@@ -8,11 +8,39 @@ internal fun ClientSettings.sameTaskConnection(other: ClientSettings): Boolean =
     apiBase == other.apiBase && apiKey == other.apiKey && useBearer == other.useBearer &&
         connectionMode == other.connectionMode && activeRuntimeEndpointId == other.activeRuntimeEndpointId
 
-internal fun AppUiState.resetTaskConnection() = withoutTask().copy(
+internal fun AppUiState.withoutBackgroundTask() = copy(
+    selectedBackgroundTaskId = null,
+    selectedBackgroundTask = null,
+    backgroundDetailLoading = false,
+    backgroundDetailError = null,
+)
+
+internal fun AppUiState.resetTaskConnection() = withoutTask().withoutBackgroundTask().copy(
     taskConnection = taskConnection + 1,
     tasks = emptyList(),
     tasksLoading = false,
     tasksError = null,
+    backgroundDashboard = null,
+    backgroundTasks = emptyList(),
+    backgroundLoading = false,
+    backgroundError = null,
+    memoryStats = null,
+    memoryEntries = emptyList(),
+    memoryGraphNodes = emptyList(),
+    memoryGraphEdges = emptyList(),
+    memoryGraphSummary = null,
+    memoryLiveTraces = emptyList(),
+    memoryTrace = null,
+    memoryTraceLoading = false,
+    memoryTraceError = null,
+    memoryLoading = false,
+    memoryError = null,
+    memoryQuery = "project",
+    memoryTraceQuery = "",
+    trajectory = null,
+    trajectoryJson = null,
+    trajectoryLoading = false,
+    trajectoryError = null,
     focusedWorkCardId = null,
     focusedWorkCardBackground = false,
 )

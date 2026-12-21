@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.luckyagent.android.ui.theme.CloverText2
 import com.luckyagent.android.ui.theme.CloverText3
 
+internal val LocalPageSwitch = compositionLocalOf<(@Composable () -> Unit)?> { null }
 val LocalOpenNavigationDrawer = compositionLocalOf<(() -> Unit)?> { null }
 
 data class SurfaceOpacity(
@@ -118,8 +119,10 @@ fun ScreenHeader(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    content = actions,
-                )
+                ) {
+                    LocalPageSwitch.current?.invoke()
+                    actions()
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
         }

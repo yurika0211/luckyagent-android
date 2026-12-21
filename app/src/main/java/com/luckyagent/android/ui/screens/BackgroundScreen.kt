@@ -74,31 +74,35 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-@Composable
-fun BackgroundScreen(state: AppUiState, vm: AppViewModel) {
+internal fun visibleBackgroundTasks(state: AppUiState): List<AutonomyTaskSummary> {
     val query = state.backgroundQuery.trim().lowercase()
     val sessionId = state.settings.sessionId
-    val tasks = remember(state.backgroundTasks, state.backgroundFilter, state.backgroundQuery, state.hiddenSessionCards, sessionId) {
-        state.backgroundTasks.filter { task ->
-            if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Background, task.id)) return@filter false
-            val matchesFilter = when (state.backgroundFilter) {
-                BackgroundFilter.All -> true
-                BackgroundFilter.Ready -> task.state.equals("ready", ignoreCase = true)
-                BackgroundFilter.Running -> task.state.equals("in_progress", ignoreCase = true)
-                BackgroundFilter.Blocked -> task.state.equals("blocked", ignoreCase = true)
-                BackgroundFilter.Done -> task.state.equals("done", ignoreCase = true)
-            }
-            val matchesQuery = query.isBlank() || listOf(
-                task.id,
-                task.title,
-                task.description,
-                task.priority,
-                task.state,
-                task.assignedTo.orEmpty(),
-                task.tags.joinToString(" "),
-            ).any { value -> value.lowercase().contains(query) }
-            matchesFilter && matchesQuery
+    return state.backgroundTasks.filter { task ->
+        if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Background, task.id)) return@filter false
+        val matchesFilter = when (state.backgroundFilter) {
+            BackgroundFilter.All -> true
+            BackgroundFilter.Ready -> task.state.equals("ready", ignoreCase = true)
+            BackgroundFilter.Running -> task.state.equals("in_progress", ignoreCase = true)
+            BackgroundFilter.Blocked -> task.state.equals("blocked", ignoreCase = true)
+            BackgroundFilter.Done -> task.state.equals("done", ignoreCase = true)
         }
+        val matchesQuery = query.isBlank() || listOf(
+            task.id,
+            task.title,
+            task.description,
+            task.priority,
+            task.state,
+            task.assignedTo.orEmpty(),
+            task.tags.joinToString(" "),
+        ).any { value -> value.lowercase().contains(query) }
+        matchesFilter && matchesQuery
+    }
+}
+
+@Composable
+fun BackgroundScreen(state: AppUiState, vm: AppViewModel) {
+    val tasks = remember(state.backgroundTasks, state.backgroundFilter, state.backgroundQuery, state.hiddenSessionCards, state.settings.sessionId) {
+        visibleBackgroundTasks(state)
     }
     val detail = state.selectedBackgroundTask
 
