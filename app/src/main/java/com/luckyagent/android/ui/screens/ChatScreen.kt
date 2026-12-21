@@ -1703,7 +1703,7 @@ private fun ChatConversation(
                         vm.selectBackgroundTask(workCard.id)
                         vm.navigate(AppDestination.Background)
                     } else {
-                        vm.selectTask(workCard.id)
+                        vm.selectTask(workCard.id, fromCompletedCard = !workCard.loading && workCard.status == "completed")
                         vm.navigate(AppDestination.Tasks)
                     }
                 },

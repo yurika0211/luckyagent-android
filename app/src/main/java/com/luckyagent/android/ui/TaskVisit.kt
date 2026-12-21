@@ -1,0 +1,60 @@
+package com.luckyagent.android.ui
+
+import com.luckyagent.android.data.api.TaskDetail
+import com.luckyagent.android.data.settings.ClientSettings
+import com.luckyagent.android.ui.screens.trialSnapshot
+
+internal fun ClientSettings.sameTaskConnection(other: ClientSettings): Boolean =
+    apiBase == other.apiBase && apiKey == other.apiKey && useBearer == other.useBearer &&
+        connectionMode == other.connectionMode && activeRuntimeEndpointId == other.activeRuntimeEndpointId
+
+internal fun AppUiState.resetTaskConnection() = withoutTask().copy(
+    taskConnection = taskConnection + 1,
+    tasks = emptyList(),
+    tasksLoading = false,
+    tasksError = null,
+    focusedWorkCardId = null,
+    focusedWorkCardBackground = false,
+)
+
+internal fun AppUiState.awaitingTaskListForSelection() =
+    taskDetailLoading && tasksLoading && selectedTaskId != null && tasks.none { it.id == selectedTaskId }
+
+internal fun AppUiState.withoutTask() = copy(
+    taskVisit = taskVisit + 1,
+    selectedTaskId = null,
+    selectedTask = null,
+    taskDetailLoading = false,
+    taskDetailError = null,
+    taskTrialAllowed = false,
+    taskTrialSnapshot = null,
+)
+
+internal fun AppUiState.acceptsTaskResponse(start: AppUiState) =
+    taskConnection == start.taskConnection && selectedTaskId == start.selectedTaskId &&
+        taskVisit == start.taskVisit && taskRequest == start.taskRequest
+
+internal fun AppUiState.finishTaskLoad(
+    start: AppUiState,
+    detail: TaskDetail?,
+    error: String?,
+    eligible: Boolean = false,
+    partial: Boolean = false,
+): AppUiState {
+    if (!acceptsTaskResponse(start)) return this
+    val failure = when {
+        error != null -> error
+        partial && (selectedTask != null || taskTrialAllowed) -> "部分任务内容读取失败，请刷新重试。"
+        else -> null
+    }
+    val snapshot = if (taskTrialAllowed && eligible && failure == null) {
+        detail?.trialSnapshot(selectedTaskId.orEmpty())
+    } else null
+    return copy(
+        selectedTask = if (failure != null && selectedTask != null) selectedTask else detail,
+        taskDetailLoading = false,
+        taskDetailError = failure,
+        taskTrialAllowed = snapshot != null,
+        taskTrialSnapshot = snapshot,
+    )
+}

@@ -108,6 +108,7 @@ import com.luckyagent.android.data.work.AgentTaskWork
 import com.luckyagent.android.data.work.CronWatchWork
 import com.luckyagent.android.data.work.newestPending
 import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.ui.screens.isTrialRoot
 import com.luckyagent.android.ui.util.MessageQuote
 import com.luckyagent.android.ui.util.TokenFormat
 import com.luckyagent.android.ui.util.bubbleCopyText
@@ -453,6 +454,11 @@ data class AppUiState(
     val tasksError: String? = null,
     val taskFilter: TaskFilter = TaskFilter.All,
     val taskQuery: String = "",
+    val taskConnection: Long = 0,
+    val taskVisit: Long = 0,
+    val taskRequest: Long = 0,
+    val taskTrialAllowed: Boolean = false,
+    val taskTrialSnapshot: Map<String, Any>? = null,
     val selectedTaskId: String? = null,
     val selectedTask: TaskDetail? = null,
     val taskDetailLoading: Boolean = false,
@@ -662,7 +668,8 @@ class AppViewModel(
                     endpointChanged = current.settings.apiBase != s.apiBase ||
                         current.settings.apiKey != s.apiKey ||
                         current.settings.useBearer != s.useBearer
-                    current.copy(
+                    val next = if (current.settings.sameTaskConnection(s)) current else current.resetTaskConnection()
+                    next.copy(
                         settings = s,
                         computerLink = if (endpointChanged) ComputerLink.Unknown else current.computerLink,
                         pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
@@ -2617,7 +2624,10 @@ class AppViewModel(
     }
 
     fun navigate(dest: AppDestination) {
-        _ui.update { it.copy(destination = dest) }
+        _ui.update {
+            val next = if (dest != AppDestination.Tasks && it.selectedTaskId != null) it.withoutTask() else it
+            next.copy(destination = dest)
+        }
         if (isStandaloneConnection()) return
         ensureRuntimeWatch()
         when (dest) {
@@ -6141,13 +6151,20 @@ class AppViewModel(
         viewModelScope.launch { refreshTasksNow() }
     }
 
-    private suspend fun refreshTasksNow() {
+    private var taskListRequest = 0L
+
+    private suspend fun refreshTasksNow(forSelection: Boolean = false) {
+        val start = _ui.value
+        // A cold deep link needs the legacy list before falling back to the Unified record endpoint.
+        if (!forSelection && start.awaitingTaskListForSelection()) return
+        val request = ++taskListRequest
         _ui.update { it.copy(tasksLoading = true, tasksError = null) }
         val (unified, legacy) = coroutineScope {
             val unifiedRequest = async { container.api.listTaskRecords() }
             val legacyRequest = async { container.api.listLegacyTasks() }
             unifiedRequest.await() to legacyRequest.await()
         }
+        if (taskListRequest != request || !taskConnectionMatches(start)) return
         val unifiedRecords = unified.getOrNull().orEmpty()
         val unifiedIds = unifiedRecords.mapTo(mutableSetOf()) { it.id }
         val unifiedSummaries = unifiedRecords.map { it.toTaskSummary() }
@@ -6179,8 +6196,11 @@ class AppViewModel(
         } else if (_ui.value.tasksLoading) {
             _ui.update { it.copy(tasksLoading = false) }
         }
-        if (selectedId != null && merged.any { it.id == selectedId }) {
-            loadTaskDetailNow(selectedId, showLoading = false)
+        if (selectedId != null && merged.any { it.id == selectedId } &&
+            !_ui.value.taskDetailLoading && _ui.value.taskRequest == start.taskRequest &&
+            _ui.value.taskVisit == start.taskVisit
+        ) {
+            loadTaskDetailNow(selectedId)
         }
     }
 
@@ -6250,53 +6270,78 @@ class AppViewModel(
         _ui.update { it.copy(taskPolling = false) }
     }
 
-    fun selectTask(id: String) {
+    private fun taskConnectionMatches(start: AppUiState) =
+        start.taskConnection == _ui.value.taskConnection &&
+            start.settings.sameTaskConnection(container.settingsRepository.snapshot())
+
+    fun taskTrialEnabled(): Boolean = BuildConfig.FLUTTER_TASK_DETAIL &&
+        container.appContext.getSharedPreferences("m1_flutter", 0).getBoolean("enabled", false)
+
+    fun setTaskTrialEnabled(enabled: Boolean) {
+        if (!BuildConfig.FLUTTER_TASK_DETAIL) return
+        container.appContext.getSharedPreferences("m1_flutter", 0).edit().putBoolean("enabled", enabled).apply()
+        if (!enabled) fallbackTaskTrial(_ui.value.taskVisit)
+    }
+
+    fun fallbackTaskTrial(visit: Long) {
+        _ui.update { if (it.taskVisit == visit) it.copy(taskTrialAllowed = false, taskTrialSnapshot = null) else it }
+    }
+
+    fun openTrialResult(visit: Long) {
+        val state = _ui.value
+        if (state.destination != AppDestination.Tasks || state.taskVisit != visit ||
+            state.taskTrialSnapshot == null || !taskConnectionMatches(state)
+        ) return
+        val summary = state.selectedTask?.root?.summary ?: return
+        if (summary.id == state.selectedTaskId) summary.executionSession()?.let { openSession(it) }
+    }
+
+    fun selectTask(id: String, fromCompletedCard: Boolean = false) {
         if (id.isBlank()) return
+        val trial = fromCompletedCard && taskTrialEnabled() && _ui.value.tasks.any { it.isTrialRoot(id) }
         _ui.update {
-            it.copy(
+            it.withoutTask().copy(
                 selectedTaskId = id,
-                selectedTask = if (it.selectedTaskId == id) it.selectedTask else null,
                 taskDetailLoading = true,
-                taskDetailError = null,
+                taskTrialAllowed = trial,
             )
         }
-        viewModelScope.launch {
-            // Notification taps can cold-start the process before the task
-            // polling loop has populated the list. Refresh once so the deep
-            // link is actionable instead of immediately reporting “not found”.
-            if (_ui.value.tasks.none { it.id == id }) {
-                refreshTasksNow()
-            }
-            loadTaskDetailNow(id, showLoading = false)
-        }
+        refreshSelectedTask()
+    }
+
+    fun refreshSelectedTask() {
+        val id = _ui.value.selectedTaskId ?: return
+        _ui.update { it.copy(taskDetailLoading = true, taskDetailError = null) }
+        viewModelScope.launch { loadTaskDetailNow(id, populateList = true) }
     }
 
     fun clearSelectedTask() {
-        _ui.update {
-            it.copy(
-                selectedTaskId = null,
-                selectedTask = null,
-                taskDetailLoading = false,
-                taskDetailError = null,
-            )
-        }
+        _ui.update { it.withoutTask() }
     }
 
-    private suspend fun loadTaskDetailNow(id: String, showLoading: Boolean) {
-        if (showLoading) _ui.update { it.copy(taskDetailLoading = true, taskDetailError = null) }
-        // Historical tool references can outlive the recent-task polling window.
+    private suspend fun loadTaskDetailNow(id: String, populateList: Boolean = false) {
+        if (_ui.value.selectedTaskId != id) return
+        _ui.update { it.copy(taskRequest = it.taskRequest + 1) }
+        val start = _ui.value
+        fun active() = taskConnectionMatches(start) && _ui.value.acceptsTaskResponse(start)
+        if (!active()) return
+        // Deep links may precede the first list poll.
+        if (populateList && start.tasks.none { it.id == id }) refreshTasksNow(forSelection = true)
+        if (!active()) return
         val summary = _ui.value.tasks.firstOrNull { it.id == id }
             ?: container.api.getTaskRecord(id).getOrNull()?.toTaskSummary()
-        if (summary == null) {
-            _ui.update { if (it.selectedTaskId != id) it else it.copy(taskDetailLoading = false, taskDetailError = "没找到这个任务。回到聊天后重试这一条。") }
+        if (!active()) return
+        if (summary == null || summary.id != id) {
+            _ui.update { it.finishTaskLoad(start, null, "没找到这个任务。回到聊天后重试这一条。") }
             return
         }
+        var partial = false
         val detailResult = if (summary.origin == TaskOrigin.Legacy) {
             container.api.getLegacyTask(id).map { legacy ->
                 TaskDetail(
                     root = legacy.toTaskNode(),
                     result = legacy.result,
-                    messages = container.api.listAgentMessages(id).getOrDefault(emptyList()),
+                    messages = container.api.listAgentMessages(id).onFailure { partial = true }.getOrDefault(emptyList()),
                     origin = TaskOrigin.Legacy,
                 )
             }
@@ -6305,11 +6350,17 @@ class AppViewModel(
             if (tree.isFailure) {
                 tree.map { node -> TaskDetail(root = node.toTaskNode(), origin = TaskOrigin.Unified) }
             } else {
-                val events = container.api.getTaskEvents(id).getOrDefault(emptyList())
-                val result = container.api.getTaskResult(id).getOrNull()
-                val blackboard = container.api.listBlackboard(id).getOrDefault(emptyList())
-                val messages = container.api.listAgentMessages(id).getOrDefault(emptyList())
-                val plannerTrace = container.api.getTaskTrace(id).getOrNull()
+                val events = container.api.getTaskEvents(id).onFailure { partial = true }.getOrDefault(emptyList())
+                if (!active()) return
+                val result = container.api.getTaskResult(id).onFailure { partial = true }.getOrNull()
+                if (!active()) return
+                val blackboard = container.api.listBlackboard(id).onFailure { partial = true }.getOrDefault(emptyList())
+                if (!active()) return
+                val messages = container.api.listAgentMessages(id).onFailure { partial = true }.getOrDefault(emptyList())
+                if (!active()) return
+                val plannerTrace = container.api.getTaskTrace(id).onFailure {
+                    if (it.message?.startsWith("task trace 404:") != true) partial = true
+                }.getOrNull()
                 tree.map { node ->
                     TaskDetail(
                         root = node.toTaskNode(result),
@@ -6323,13 +6374,10 @@ class AppViewModel(
                 }
             }
         }
-        _ui.update { current ->
-            if (current.selectedTaskId != id) current else current.copy(
-                selectedTask = detailResult.getOrNull() ?: current.selectedTask,
-                taskDetailLoading = false,
-                taskDetailError = detailResult.exceptionOrNull()?.message,
-            )
-        }
+        if (!active()) return
+        val detail = detailResult.getOrNull()?.takeIf { it.root.summary.id == id }
+        val error = if (detail == null) "任务详情读取失败，请刷新重试。" else null
+        _ui.update { it.finishTaskLoad(start, detail, error, summary.isTrialRoot(id), partial) }
     }
 
     /** Cancels the task behind the pinned chat card. Detail pages stay closed. */

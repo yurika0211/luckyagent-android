@@ -1,0 +1,158 @@
+package com.luckyagent.android.ui.screens
+
+import android.content.Context
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.ProgressBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.flutter.embedding.android.FlutterTextureView
+import io.flutter.embedding.android.FlutterView
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
+import io.flutter.plugin.common.MethodChannel
+
+@Composable
+internal fun FlutterTaskHost(
+    snapshot: Map<String, Any>,
+    onOpenResult: () -> Unit,
+    onFallback: () -> Unit,
+    modifier: Modifier,
+) {
+    val open = rememberUpdatedState(onOpenResult)
+    val fallback = rememberUpdatedState(onFallback)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            TaskFrame(context, lifecycle, { open.value() }, { fallback.value() })
+        },
+        update = { it.update(snapshot) },
+        onRelease = { it.release() },
+    )
+}
+
+// One read-only engine per visit. It never owns the Activity, back stack or connection.
+private class TaskFrame(
+    context: Context,
+    private val lifecycle: Lifecycle,
+    private val open: () -> Unit,
+    private val fallback: () -> Unit,
+) : FrameLayout(context), FlutterUiDisplayListener {
+    private val prefs = context.getSharedPreferences("m1_flutter", Context.MODE_PRIVATE)
+    private val loading = ProgressBar(context).apply { contentDescription = "正在打开任务详情" }
+    private var engine: FlutterEngine? = null
+    private var view: FlutterView? = null
+    private var channel: MethodChannel? = null
+    private var snapshot: Map<String, Any>? = null
+    private var version = 0
+    private var rendered = 0
+    private var firstFrame = false
+    private var ready = false
+    private var closed = false
+    private val timeout = Runnable { fail() }
+    private val observer = LifecycleEventObserver { _, event ->
+        val life = engine?.lifecycleChannel ?: return@LifecycleEventObserver
+        when (event) {
+            Lifecycle.Event.ON_RESUME -> life.appIsResumed()
+            Lifecycle.Event.ON_PAUSE -> life.appIsInactive()
+            Lifecycle.Event.ON_STOP -> life.appIsPaused()
+            Lifecycle.Event.ON_DESTROY -> release()
+            else -> Unit
+        }
+    }
+
+    fun update(data: Map<String, Any>) {
+        if (closed || snapshot == data) return
+        // A stream of refreshes must not keep postponing a stalled frame's deadline.
+        if (version == 0 || (firstFrame && rendered == version)) postDelayed(timeout, 5000)
+        snapshot = data
+        version++
+        if (engine == null) {
+            try {
+                start()
+            } catch (_: RuntimeException) {
+                fail()
+            } catch (_: LinkageError) {
+                fail()
+            }
+        } else if (ready) {
+            publish()
+        }
+    }
+
+    private fun start() {
+        // Write before loading native code so a failed engine cannot trap the next launch.
+        if (!prefs.edit().putBoolean("in_progress", true).commit()) return fail()
+        val runtime = FlutterEngine(context.applicationContext, null, false)
+        engine = runtime
+        val flutter = FlutterView(context, FlutterTextureView(context))
+        view = flutter
+        flutter.addOnFirstFrameRenderedListener(this)
+        flutter.attachToFlutterEngine(runtime)
+        addView(flutter, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(loading, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val bridge = MethodChannel(runtime.dartExecutor.binaryMessenger, "luckyagent/task_detail/v1")
+        channel = bridge
+        bridge.setMethodCallHandler { call, reply ->
+            reply.success(null)
+            if (closed) return@setMethodCallHandler
+            when (call.method) {
+                "ready" -> {
+                    ready = true
+                    publish()
+                }
+                "rendered" -> if (call.arguments == version) {
+                    rendered = version
+                    confirm()
+                }
+                "openResult" -> if (call.arguments == version && rendered == version &&
+                    snapshot?.get("canOpen") == true) open()
+                else -> fail()
+            }
+        }
+        runtime.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
+        lifecycle.addObserver(observer)
+    }
+
+    private fun publish() {
+        channel?.invokeMethod("snapshot", snapshot.orEmpty() + ("version" to version))
+    }
+
+    override fun onFlutterUiDisplayed() {
+        firstFrame = true
+        confirm()
+    }
+
+    override fun onFlutterUiNoLongerDisplayed() = Unit
+
+    private fun confirm() {
+        if (firstFrame && rendered == version) {
+            loading.visibility = GONE
+            removeCallbacks(timeout)
+        }
+    }
+
+    private fun fail() {
+        if (!closed) fallback()
+    }
+
+    fun release() {
+        if (closed) return
+        closed = true
+        removeCallbacks(timeout)
+        lifecycle.removeObserver(observer)
+        channel?.setMethodCallHandler(null)
+        view?.removeOnFirstFrameRenderedListener(this)
+        view?.detachFromFlutterEngine()
+        engine?.lifecycleChannel?.appIsDetached()
+        engine?.destroy()
+        prefs.edit().remove("in_progress").apply()
+    }
+}
