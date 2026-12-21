@@ -39,11 +39,19 @@ void main() {
       ]),
     );
     expect(find.text('草稿'), findsNothing);
+    expect(tester.getTopLeft(find.text('Worker').first).dx, 56);
+    expect(tester.getSize(find.byIcon(Icons.search)).width, 20);
     await tester.tap(find.text('Worker').last);
     await tester.pumpAndSettle();
     expect(find.text('草稿'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('同名')).dx, 28);
+    expect(
+      tester.getCenter(find.text('Working')).dy,
+      closeTo(tester.getCenter(find.text('同名')).dy, 0.1),
+    );
+    expect(tester.takeException(), isNull);
     expect(find.text('未读'), findsOneWidget);
-    expect(find.text('运行中'), findsOneWidget);
+    expect(find.text('Working'), findsOneWidget);
     expect(find.byTooltip('组内新建会话'), findsNothing);
     await tester.longPress(find.text('同名'));
     await tester.tap(find.text('同名'));
@@ -55,5 +63,10 @@ void main() {
     await tester.enterText(find.byType(EditableText), '项目');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     expect(events, ['create/', 'query/项目', 'search/项目']);
+    await tester.pump();
+    await tester.tap(find.byTooltip('清空'));
+    await tester.pump();
+    expect(events.last, 'search/');
+    expect(find.byTooltip('清空'), findsNothing);
   });
 }

@@ -39,7 +39,8 @@ class _ChatHistoryState extends State<ChatHistory> {
           !controller.hasClients ||
           controller.offset > 1 ||
           rows.isEmpty ||
-          widget.data['loading'] == true) return;
+          widget.data['loading'] == true)
+        return;
       final key = rows.last['key'] as String;
       if (lastRead == key || key == widget.data['cursor']) return;
       lastRead = key;
@@ -94,10 +95,10 @@ class _ChatHistoryState extends State<ChatHistory> {
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xffdce6d7)),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xffe0e5d2)),
       ),
-      padding: const EdgeInsets.only(left: 12, right: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -108,39 +109,47 @@ class _ChatHistoryState extends State<ChatHistory> {
                   title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleSmall,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    height: 20 / 14,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xff161811),
+                  ),
+                ),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 108),
+                child: StatusPill(
+                  [
+                    card['status'],
+                    if (progress != null) '${(progress * 100).round()}%',
+                  ].join(' · '),
                 ),
               ),
               IconButton(
                 tooltip: '关闭卡片',
                 onPressed: () => widget.action(intent('Close'), id),
-                icon: const Icon(Icons.close, size: 19),
+                icon: const Icon(
+                  Icons.close,
+                  size: 24,
+                  color: Color(0xff737866),
+                ),
               ),
             ],
           ),
-          if (progress != null)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: LinearProgressIndicator(value: progress, minHeight: 3),
-            ),
+          const SizedBox(height: 6),
           Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 2,
+            spacing: 8,
             children: [
-              StatusPill(
-                [
-                  card['status'],
-                  if (progress != null) '${(progress * 100).round()}%',
-                ].join(' · '),
-              ),
               if (card['cancel'] == true)
-                TextButton(
+                OutlinedButton(
                   onPressed: () =>
                       confirm('取消任务？', title, '确认取消', intent('Cancel'), id),
-                  child: const Text('取消任务'),
+                  child: const Text('取消'),
                 ),
               if (card['result'] == true)
-                TextButton(
+                FilledButton(
                   onPressed: () => widget.action(intent('Result'), id),
                   child: const Text('打开结果'),
                 ),
@@ -180,10 +189,10 @@ class _ChatHistoryState extends State<ChatHistory> {
                   onLongPress: link['id'] == '' || link['hidden'] == true
                       ? null
                       : () => hide(
-                            labels[link['kind']]!,
-                            'historyLinkHide:${link['kind']}',
-                            link['id'],
-                          ),
+                          labels[link['kind']]!,
+                          'historyLinkHide:${link['kind']}',
+                          link['id'],
+                        ),
                   onPressed: () => widget.action(
                     'historyLinkOpen:${link['kind']}',
                     link['id'],
@@ -203,16 +212,70 @@ class _ChatHistoryState extends State<ChatHistory> {
     );
   }
 
-  Widget message(Map row, bool unread) {
+  Future<void> showActions(Map row, Offset position) async {
+    final overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        overlay.globalToLocal(position) & Size.zero,
+        Offset.zero & overlay.size,
+      ),
+      items: const [
+        PopupMenuItem(value: 'historyCopy', child: Text('复制')),
+        PopupMenuItem(value: 'historyQuote', child: Text('引用')),
+      ],
+    );
+    if (mounted && action != null) widget.action(action, row['id']);
+  }
+
+  Widget message(List<Map> messages, int index, bool unread, bool latest) {
+    final row = messages[index];
     final user = row['role'] == 'user';
     final process = row['role'] == 'process';
     final body = row['body'] as String;
     final live = row['live'] == true;
     final theme = Theme.of(context);
+    final actionable = !live && body.isNotEmpty;
+    final native = row['native'] == true || row['interrupted'] == true;
+    final summary = row['summary'] as String? ?? '';
+    final expandedActions = row['actions'] == true;
+    Widget button(
+      String label,
+      String action,
+      IconData icon, {
+      double size = 19,
+      Color color = const Color(0xff565a4b),
+    }) => SizedBox.square(
+      dimension: 36,
+      child: IconButton(
+        tooltip: label,
+        padding: EdgeInsets.zero,
+        icon: Icon(icon, size: size, color: color),
+        onPressed: () => widget.action(action, row['id']),
+      ),
+    );
+    final above = index > 0 && messages[index - 1]['role'] == 'user';
+    final below =
+        index + 1 < messages.length && messages[index + 1]['role'] == 'user';
     return Column(
-      crossAxisAlignment:
-          user ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if ((row['date'] as String?)?.isNotEmpty == true)
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 18),
+              child: Text(
+                row['date'],
+                style: const TextStyle(
+                  fontSize: 12,
+                  height: 16 / 12,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xff3f8a37),
+                ),
+              ),
+            ),
+          ),
         if (unread) const Center(child: StateNotice('以下为未读消息')),
         if (process)
           TextButton.icon(
@@ -221,69 +284,116 @@ class _ChatHistoryState extends State<ChatHistory> {
             label: Text(body),
           )
         else ...[
-          Container(
-            margin: EdgeInsets.only(
-              top: 10,
-              left: user ? 34 : 0,
-              right: user ? 0 : 8,
+          GestureDetector(
+            onLongPressStart: actionable && !latest
+                ? (details) => showActions(row, details.globalPosition)
+                : null,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 520),
+              padding: user
+                  ? const EdgeInsets.symmetric(horizontal: 12, vertical: 12)
+                  : const EdgeInsets.symmetric(vertical: 4),
+              decoration: user
+                  ? BoxDecoration(
+                      color: const Color(0xebe9efd9),
+                      borderRadius: BorderRadius.circular(18).copyWith(
+                        topRight: Radius.circular(above ? 4 : 18),
+                        bottomRight: Radius.circular(below ? 4 : 18),
+                      ),
+                    )
+                  : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (row['quote'] != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        '引用 · ${row['quote']}',
+                        style: theme.textTheme.bodySmall,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  if (body.isNotEmpty)
+                    Text(
+                      body,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        height: 1.5,
+                        color: Color(0xff161811),
+                        letterSpacing: 0,
+                      ),
+                    ),
+                  if (row['delivery'] != null)
+                    Text(row['delivery'], style: theme.textTheme.labelSmall),
+                  if (live) const StateNotice('正在回复…'),
+                  if (row['interrupted'] == true)
+                    const StateNotice('回复已中断', error: true),
+                ],
+              ),
             ),
-            padding: user
-                ? const EdgeInsets.symmetric(horizontal: 14, vertical: 10)
-                : null,
-            decoration: user
-                ? BoxDecoration(
-                    color: const Color(0xffe8f1db),
-                    borderRadius: BorderRadius.circular(16),
-                  )
-                : null,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (row['quote'] != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text(
-                      '引用 · ${row['quote']}',
-                      style: theme.textTheme.bodySmall,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
+          ),
+          if ((latest && actionable) || native)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                spacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (latest && actionable) ...[
+                    button(
+                      '复制消息',
+                      'historyCopy',
+                      Icons.content_copy_outlined,
+                      size: 18,
+                    ),
+                    if (expandedActions) ...[
+                      button('朗读', 'historySpeak', Icons.volume_up_outlined),
+                      if (row['retry'] != false)
+                        button('重试', 'historyRetry', Icons.replay_outlined),
+                    ],
+                    button('引用消息', 'historyQuote', Icons.reply_outlined),
+                    if (expandedActions) ...[
+                      button('信息', 'historyInfo', Icons.info_outline),
+                      button(
+                        '删除',
+                        'historyDelete',
+                        Icons.delete_outline,
+                        color: const Color(0xffbf4d4d),
+                      ),
+                    ],
+                  ],
+                  if (native)
+                    TextButton(
+                      onPressed: () => widget.action('native'),
+                      child: const Text('在原版查看'),
+                    ),
+                ],
+              ),
+            ),
+          if (summary.isNotEmpty)
+            InkWell(
+              onTap: () => widget.action('historyInfo', row['id']),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    '运行详情 · $summary',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xff737866),
+                      fontSize: 11,
+                      height: 14 / 11,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.2,
                     ),
                   ),
-                if (body.isNotEmpty)
-                  Text(
-                    body,
-                    style: theme.textTheme.bodyLarge?.copyWith(height: 1.48),
-                  ),
-                if (row['delivery'] != null)
-                  Text(row['delivery'], style: theme.textTheme.labelSmall),
-                if (live) const StateNotice('正在回复…'),
-                if (row['interrupted'] == true)
-                  const StateNotice('回复已中断', error: true),
-              ],
+                ),
+              ),
             ),
-          ),
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (!live && body.isNotEmpty) ...[
-                IconButton(
-                  tooltip: '复制消息',
-                  onPressed: () => widget.action('historyCopy', row['id']),
-                  icon: const Icon(Icons.copy_outlined, size: 16),
-                ),
-                IconButton(
-                  tooltip: '引用消息',
-                  onPressed: () => widget.action('historyQuote', row['id']),
-                  icon: const Icon(Icons.format_quote_outlined, size: 20),
-                ),
-              ],
-              if (row['native'] == true || row['interrupted'] == true)
-                TextButton(
-                  onPressed: () => widget.action('native'),
-                  child: const Text('在原版查看'),
-                ),
-            ],
-          ),
         ],
       ],
     );
@@ -310,10 +420,6 @@ class _ChatHistoryState extends State<ChatHistory> {
                   onPressed: () => widget.action('historyMore'),
                   child: const Text('加载更早消息'),
                 ),
-              TextButton(
-                onPressed: () => widget.action('historyRefresh'),
-                child: const Text('刷新对话'),
-              ),
             ],
           ),
         if (rows.isEmpty && !loading) const StateNotice('还没有消息'),
@@ -325,8 +431,12 @@ class _ChatHistoryState extends State<ChatHistory> {
   Widget build(BuildContext context) {
     final data = widget.data;
     final messages = rows;
-    final pending = data['responding'] == true &&
+    final pending =
+        data['responding'] == true &&
         !messages.any((message) => message['live'] == true);
+    final lastAssistant = messages.lastIndexWhere(
+      (row) => row['role'] == 'assistant' && row['body'] != '',
+    );
     final unread = messages.indexWhere((m) => m['key'] == data['cursor']);
     return LayoutBuilder(
       builder: (context, box) => Column(
@@ -338,7 +448,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                 primary: false,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
-                  vertical: 4,
+                  vertical: 6,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -354,27 +464,52 @@ class _ChatHistoryState extends State<ChatHistory> {
               children: [
                 // Older pages append at the far end. This preserves the reader's
                 // position while streaming replies naturally stick to offset zero.
-                ListView.builder(
-                  reverse: true,
-                  controller: controller,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
+                Positioned.fill(
+                  child: RefreshIndicator(
+                    onRefresh: () async {
+                      if (data['loading'] != true)
+                        widget.action('historyRefresh');
+                    },
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: ListView.builder(
+                        // Short sessions start at the top. Large timelines keep a lazy viewport.
+                        shrinkWrap: messages.length * 14 < box.maxHeight,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        reverse: true,
+                        controller: controller,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        itemCount: messages.length + 2,
+                        itemBuilder: (context, index) {
+                          if (index == 0)
+                            return pending
+                                ? const StateNotice('正在回复…')
+                                : const SizedBox.shrink();
+                          if (index > messages.length) return older();
+                          final i = messages.length - index;
+                          final row = messages[i];
+                          return KeyedSubtree(
+                            key: ValueKey(row['key']),
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                top: i == 0 ? 2 : 12,
+                                bottom: 2,
+                              ),
+                              child: message(
+                                messages,
+                                i,
+                                unread >= 0 && i == unread + 1,
+                                i == lastAssistant,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                   ),
-                  itemCount: messages.length + 2,
-                  itemBuilder: (context, index) {
-                    if (index == 0)
-                      return pending
-                          ? const StateNotice('正在回复…')
-                          : const SizedBox.shrink();
-                    if (index > messages.length) return older();
-                    final i = messages.length - index;
-                    final row = messages[i];
-                    return KeyedSubtree(
-                      key: ValueKey(row['key']),
-                      child: message(row, unread >= 0 && i == unread + 1),
-                    );
-                  },
                 ),
                 if (away)
                   Positioned(

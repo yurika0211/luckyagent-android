@@ -14,11 +14,89 @@ class ChatSessions extends StatefulWidget {
 
 class _ChatSessionsState extends State<ChatSessions> {
   final expanded = <String>{};
-  late String query = widget.data['query'];
+  static const accent = Color(0xff3f8a37);
+  static const line = Color(0xffe0e5d2);
+  static const secondary = Color(0xff565a4b);
+  static const muted = Color(0xff737866);
+  static const body = TextStyle(
+    fontSize: 14,
+    height: 20 / 14,
+    color: Color(0xff161811),
+    letterSpacing: 0,
+  );
+  static const label = TextStyle(
+    fontSize: 11,
+    height: 14 / 11,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 0.2,
+    color: muted,
+  );
 
-  void search(String text) {
-    query = text;
-    widget.action('search', text);
+  late final controller = TextEditingController(text: widget.data['query']);
+  String get query => controller.text;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void search(String text) => widget.action('search', text);
+
+  Widget searchBox(bool loading) => Container(
+    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+    padding: const EdgeInsets.only(left: 12),
+    constraints: const BoxConstraints(minHeight: 48),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(10),
+    ),
+    foregroundDecoration: BoxDecoration(
+      border: Border.all(color: line),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Row(
+      children: [
+        const Icon(Icons.search, size: 20, color: secondary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: TextField(
+            controller: controller,
+            textInputAction: TextInputAction.search,
+            cursorColor: accent,
+            style: body,
+            decoration: const InputDecoration.collapsed(
+              hintText: '搜索会话',
+              hintStyle: TextStyle(color: muted),
+            ),
+            onChanged: (text) =>
+                text.isEmpty ? search('') : widget.action('query', text),
+            onSubmitted: search,
+          ),
+        ),
+        ValueListenableBuilder(
+          valueListenable: controller,
+          builder: (context, value, _) => value.text.isEmpty
+              ? const SizedBox.shrink()
+              : IconButton(
+                  tooltip: '清空',
+                  icon: const Icon(Icons.close, size: 18, color: secondary),
+                  onPressed: clearSearch,
+                ),
+        ),
+        IconButton(
+          tooltip: '刷新会话',
+          onPressed: loading ? null : () => search(query),
+          icon: const Icon(Icons.refresh, size: 24),
+        ),
+      ],
+    ),
+  );
+
+  void clearSearch() {
+    controller.clear();
+    setState(() {});
+    search('');
   }
 
   @override
@@ -36,38 +114,12 @@ class _ChatSessionsState extends State<ChatSessions> {
     ];
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: SearchField(
-                  value: query,
-                  hint: '搜索会话',
-                  onChanged: (text) {
-                    query = text;
-                    if (text.isEmpty) {
-                      search('');
-                    } else {
-                      widget.action('query', text);
-                    }
-                  },
-                  onSubmitted: search,
-                ),
-              ),
-              IconButton(
-                tooltip: '刷新会话',
-                onPressed: loading ? null : () => search(query),
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-        ),
+        searchBox(loading),
         if (loading) const LinearProgressIndicator(),
         Expanded(
           child: ListView.builder(
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             itemCount: entries.length + 1,
             itemBuilder: (context, index) {
               if (index == 0) {
@@ -92,8 +144,7 @@ class _ChatSessionsState extends State<ChatSessions> {
                         TextButton(
                           onPressed: () {
                             FocusScope.of(context).unfocus();
-                            setState(() => query = '');
-                            search('');
+                            clearSearch();
                           },
                           child: const Text('清空搜索'),
                         ),
@@ -115,37 +166,66 @@ class _ChatSessionsState extends State<ChatSessions> {
   Widget groupHeader(Map group) {
     final key = group['key'] as String;
     final open = expanded.contains(key);
-    return ListTile(
+    return Padding(
       key: ValueKey(('group', key)),
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(open ? Icons.expand_more : Icons.chevron_right),
-      title: Row(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+      child: Row(
         children: [
-          Flexible(
-            child: Text(
-              group['name'],
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => setState(() {
+                if (open) {
+                  expanded.remove(key);
+                } else {
+                  expanded.add(key);
+                }
+              }),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 24),
+                child: Row(
+                  children: [
+                    Icon(
+                      open ? Icons.expand_more : Icons.chevron_right,
+                      size: 18,
+                      color: secondary,
+                      semanticLabel: open ? '收起分组' : '展开分组',
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(Icons.folder_outlined, size: 16, color: accent),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        group['name'],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: body.copyWith(
+                          height: 18 / 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      (group['rows'] as List).length.toString(),
+                      style: label,
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-          const SizedBox(width: 8),
-          Text((group['rows'] as List).length.toString()),
+          if (group['canCreate'] == true)
+            SizedBox.square(
+              dimension: 32,
+              child: IconButton(
+                padding: EdgeInsets.zero,
+                tooltip: '组内新建会话',
+                icon: const Icon(Icons.add, size: 16, color: secondary),
+                onPressed: () => widget.action('createInGroup', key),
+              ),
+            ),
         ],
       ),
-      trailing: group['canCreate'] == true
-          ? IconButton(
-              tooltip: '组内新建会话',
-              icon: const Icon(Icons.add),
-              onPressed: () => widget.action('createInGroup', key),
-            )
-          : null,
-      onTap: () => setState(() {
-        if (open) {
-          expanded.remove(key);
-        } else {
-          expanded.add(key);
-        }
-      }),
     );
   }
 
@@ -153,83 +233,113 @@ class _ChatSessionsState extends State<ChatSessions> {
     final id = row['id'] as String;
     final current = row['selected'] == true;
     final unread = row['unread'] == true;
-    final colors = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
+    final working = row['working'] == true;
+    final border = current
+        ? accent
+        : working
+        ? const Color(0x733f8a37)
+        : line;
+    final radius = BorderRadius.circular(8);
     return Padding(
       key: ValueKey(('session', id)),
-      padding: const EdgeInsets.only(left: 10, bottom: 5),
+      padding: const EdgeInsets.only(left: 10, bottom: 2),
       child: Material(
-        color: current ? colors.primaryContainer : Colors.white,
-        borderRadius: BorderRadius.circular(10),
+        color: current ? const Color(0xffe9efd9) : Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: border),
+        ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: radius,
           onTap: () => widget.action('select', id),
           onLongPress: () => widget.action('manage', id),
-          child: ConstrainedBox(
+          child: Container(
             constraints: const BoxConstraints(minHeight: 56),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      if (row['pinned'] == true)
-                        const Icon(
-                          Icons.push_pin,
-                          size: 15,
-                          semanticLabel: '置顶',
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (row['pinned'] == true) ...[
+                      const Icon(
+                        Icons.push_pin_outlined,
+                        size: 14,
+                        color: accent,
+                        semanticLabel: '已置顶',
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      child: Text(
+                        row['title'],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: body.copyWith(
+                          fontWeight: current || unread
+                              ? FontWeight.w600
+                              : FontWeight.normal,
                         ),
-                      Expanded(
-                        child: Text(
-                          row['title'],
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: text.titleSmall?.copyWith(
-                            fontWeight: current || unread
-                                ? FontWeight.bold
-                                : FontWeight.normal,
-                          ),
+                      ),
+                    ),
+                    if (unread)
+                      Text('未读', style: label.copyWith(color: accent)),
+                    if (working) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        decoration: const ShapeDecoration(
+                          shape: StadiumBorder(),
+                          color: Color(0x243f8a37),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox.square(
+                              dimension: 6,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: accent,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Working',
+                              maxLines: 1,
+                              style: label.copyWith(color: accent),
+                            ),
+                          ],
                         ),
                       ),
                     ],
-                  ),
-                  if (row['summary'] != '')
-                    Text(
-                      row['summary'],
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall,
+                  ],
+                ),
+                if (row['summary'] != '')
+                  Text(
+                    row['summary'],
+                    maxLines: 1,
+                    overflow: TextOverflow.clip,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      height: 16 / 12,
+                      color: secondary,
+                      letterSpacing: 0,
                     ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      if (unread)
-                        Text(
-                          '未读',
-                          style: text.labelSmall?.copyWith(
-                            color: colors.primary,
-                          ),
-                        ),
-                      if (row['working'] == true)
-                        Text(
-                          '运行中',
-                          style: text.labelSmall?.copyWith(
-                            color: colors.primary,
-                          ),
-                        ),
-                      if (row['meta'] != '')
-                        Text(
-                          row['meta'],
-                          style: text.labelSmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
                   ),
-                ],
-              ),
+                if (row['meta'] != '')
+                  Text(
+                    row['meta'],
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: label,
+                  ),
+              ],
             ),
           ),
         ),

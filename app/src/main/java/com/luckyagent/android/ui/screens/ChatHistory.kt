@@ -5,6 +5,9 @@ import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.outboundStatusLabel
+import com.luckyagent.android.ui.retrySourceForAssistant
+import com.luckyagent.android.ui.util.dateRows
+import com.luckyagent.android.ui.util.messageDay
 
 private fun AppUiState.activeChatCard() = visibleWorkCard(
     focusedWorkCardId, focusedWorkCardBackground, tasks, backgroundTasks,
@@ -28,6 +31,13 @@ private fun AppUiState.chatPanelLinks(): Map<SessionCardKind, String> {
 // content always has an explicit entry point to the complete native timeline.
 internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap {
     val timeline = buildTimeline(state.bubbles)
+    val dates = dateRows(
+        timeline.map { it.key },
+        timeline.map { messageDay((it as? ChatTimelineItem.Message)?.bubble?.createdAt) },
+    ).associate { it.beforeMessageId to it.label }
+    val latest = state.bubbles.lastOrNull {
+        it.role.equals("assistant", true) && !it.isIntermediate && it.content.isNotBlank()
+    }
     val rows = mutableListOf<Map<String, Any>>()
     var remaining = 96 * 1024
     for (item in timeline.asReversed()) {
@@ -45,6 +55,12 @@ internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap
                     val content = bubble.content.take(24 * 1024)
                     val rich = bubble.openUi != null || bubble.attachments.isNotEmpty() ||
                         bubble.contentTruncated || content.length < bubble.content.length
+                    dates[item.key]?.let { put("date", it) }
+                    put("summary", messageRunSummary(bubble))
+                    if (bubble === latest && !bubble.streaming) {
+                        put("actions", true)
+                        put("retry", retrySourceForAssistant(state.bubbles, bubble.id) != null)
+                    }
                     put("role", bubble.role)
                     put("id", bubble.id)
                     put("body", content)

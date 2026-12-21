@@ -10,6 +10,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatHistoryTest {
+    @Test fun nativeDateAndRunLabelsAppearOnceAndOnlyLatestAssistantHasActions() {
+        val stamp = "2024-06-12T12:45:00Z"
+        val first = ChatBubble("u", "user", "询问", createdAt = stamp)
+        val reply = ChatBubble("a", "assistant", "回答", createdAt = stamp)
+        val state = AppUiState(bubbles = listOf(first, reply, reply.copy(id = "b")))
+        val rows = (chatHistorySnapshot(state)["rows"] as List<*>).map { it as Map<*, *> }
+        assertTrue(rows.first()["date"].toString().startsWith("2024-06-"))
+        assertEquals(1, rows.count { it.containsKey("date") })
+        assertEquals(messageRunSummary(reply), rows.last()["summary"])
+        assertEquals(listOf("b"), rows.filter { it["actions"] == true }.map { it["id"] })
+    }
+
     @Test fun repeatedTextStaysDistinctAndStreamUsesStableKey() {
         val first = ChatBubble("a", "user", "same")
         val live = ChatBubble("reply", "assistant", "partial", streaming = true)

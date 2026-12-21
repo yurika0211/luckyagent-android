@@ -7,49 +7,121 @@ void main() {
   final calls = <(String, String)>[];
   setUp(calls.clear);
   Widget page(Map data) => MaterialApp(
-        home: Scaffold(
-          body: ChatHistory(
-            data: data,
-            action: (name, [value = '']) => calls.add((name, value)),
-          ),
-        ),
-      );
+    home: Scaffold(
+      body: ChatHistory(
+        data: data,
+        action: (name, [value = '']) => calls.add((name, value)),
+      ),
+    ),
+  );
 
   testWidgets('连续同文消息不合并，流式更新替换原行，引用对应消息', (tester) async {
     tester.view.physicalSize = const Size(320, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     Map history(String answer) => {
-          'rows': [
-            for (final id in ['first', 'second'])
-              {'id': id, 'key': id, 'role': 'user', 'body': '一样的问题'},
-            {
-              'id': 'reply',
-              'key': 'reply',
-              'role': 'assistant',
-              'body': answer,
-              'live': true,
-            },
-          ],
-        };
+      'rows': [
+        for (final id in ['first', 'second'])
+          {'id': id, 'key': id, 'role': 'user', 'body': '一样的问题'},
+        {
+          'id': 'reply',
+          'key': 'reply',
+          'role': 'assistant',
+          'body': answer,
+          'live': true,
+        },
+      ],
+    };
     await tester.pumpWidget(page(history('初稿')));
     await tester.pumpWidget(page(history('完整回复')));
     expect(find.text('一样的问题'), findsNWidgets(2));
     expect(find.text('初稿'), findsNothing);
     expect(find.text('完整回复'), findsOneWidget);
     expect(find.text('正在回复…'), findsOneWidget);
-    await tester.tap(find.byTooltip('引用消息').first);
+    expect(find.byTooltip('引用消息'), findsNothing);
+    final second = find
+        .text('一样的问题')
+        .evaluate()
+        .map((e) => e.renderObject! as RenderBox)
+        .map((box) => box.localToGlobal(box.size.center(Offset.zero)))
+        .reduce((a, b) => a.dy > b.dy ? a : b);
+    await tester.longPressAt(second);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('引用'));
+    await tester.pumpAndSettle();
     expect(calls.last, ('historyQuote', 'second'));
   });
 
+  testWidgets('短历史顶部起排，只有最新回复显示操作栏，支持下拉刷新', (tester) async {
+    await tester.pumpWidget(
+      page({
+        'rows': [
+          {'key': 'a', 'id': 'a', 'role': 'assistant', 'body': '上一条'},
+          {'key': 'b', 'id': 'b', 'role': 'user', 'body': '问题'},
+          {'key': 'c', 'id': 'c', 'role': 'assistant', 'body': '回复'},
+        ],
+      }),
+    );
+    expect(tester.getTopLeft(find.text('上一条')), const Offset(12, 14));
+    expect(tester.getTopLeft(find.text('问题')).dx, 24);
+    expect(find.text('刷新对话'), findsNothing);
+    expect(find.byTooltip('引用消息'), findsOneWidget);
+    await tester.tap(find.byTooltip('引用消息'));
+    expect(calls.last, ('historyQuote', 'c'));
+    await tester.drag(find.text('上一条'), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(calls, contains(('historyRefresh', '')));
+  });
+
+  testWidgets('日期、运行详情与最新回复操作在窄屏保持原生顺序', (tester) async {
+    tester.view.physicalSize = const Size(320, 560);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      page({
+        'rows': [
+          {
+            'key': 'u',
+            'id': 'u',
+            'role': 'user',
+            'date': '今天',
+            'body': '问题',
+            'summary': '13:28',
+          },
+          {
+            'key': 'a',
+            'id': 'a',
+            'role': 'assistant',
+            'body': '回答',
+            'actions': true,
+          },
+        ],
+      }),
+    );
+    expect(tester.getCenter(find.text('今天')).dx, 160);
+    expect(tester.getTopLeft(find.text('问题')).dx, 24);
+    await tester.tap(find.text('运行详情 · 13:28'));
+    expect(calls.last, ('historyInfo', 'u'));
+    const actions = ['Copy', 'Speak', 'Retry', 'Quote', 'Info', 'Delete'];
+    final labels = ['复制消息', '朗读', '重试', '引用消息', '信息', '删除'];
+    for (int i = 0; i < actions.length; i++) {
+      final target = find.byTooltip(labels[i]);
+      expect(tester.getCenter(target).dx, 30 + 38 * i);
+      await tester.tap(target);
+      expect(calls.last, ('history${actions[i]}', 'a'));
+    }
+  });
+
   testWidgets('流式回复后还有排队消息时只显示一个回复提示', (tester) async {
-    await tester.pumpWidget(page({
-      'responding': true,
-      'rows': [
-        {'key': 'a', 'role': 'assistant', 'body': '处理中', 'live': true},
-        {'key': 'b', 'role': 'user', 'body': '下一条', 'delivery': '待发送'},
-      ],
-    }));
+    await tester.pumpWidget(
+      page({
+        'responding': true,
+        'rows': [
+          {'key': 'a', 'role': 'assistant', 'body': '处理中', 'live': true},
+          {'key': 'b', 'role': 'user', 'body': '下一条', 'delivery': '待发送'},
+        ],
+      }),
+    );
     expect(find.text('待发送'), findsOneWidget);
     expect(find.text('正在回复…'), findsOneWidget);
   });
@@ -59,27 +131,27 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     Map history(double progress) => {
-          'rows': [],
-          'more': true,
-          'work': {
-            'kind': 'Task',
-            'id': 'a',
-            'title': '生成周报',
-            'status': '进行中',
-            'cancel': true,
-            'progress': progress,
-          },
-          'panel': [
-            {'kind': 'Memory', 'id': 'page'},
-          ],
-        };
+      'rows': [],
+      'more': true,
+      'work': {
+        'kind': 'Task',
+        'id': 'a',
+        'title': '生成周报',
+        'status': '进行中',
+        'cancel': true,
+        'progress': progress,
+      },
+      'panel': [
+        {'kind': 'Memory', 'id': 'page'},
+      ],
+    };
     await tester.pumpWidget(page(history(.46)));
     expect(find.textContaining('46%'), findsOneWidget);
     await tester.tap(find.text('打开详情'));
     await tester.tap(find.byTooltip('关闭卡片'));
     await tester.tap(find.text('记忆'));
     await tester.tap(find.text('加载更早消息'));
-    await tester.tap(find.text('取消任务'));
+    await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     await tester.pumpWidget(page(history(.75)));
     await tester.tap(find.text('确认取消'));
@@ -95,18 +167,18 @@ void main() {
 
   testWidgets('阅读旧消息时流式更新不会跳回底部', (tester) async {
     Map history(String reply) => {
-          'rows': [
-            for (int i = 0; i < 40; i++)
-              {'id': 'm$i', 'key': 'm$i', 'role': 'user', 'body': '第$i条'},
-            {
-              'id': 'last',
-              'key': 'last',
-              'role': 'assistant',
-              'body': reply,
-              'live': true,
-            },
-          ],
-        };
+      'rows': [
+        for (int i = 0; i < 40; i++)
+          {'id': 'm$i', 'key': 'm$i', 'role': 'user', 'body': '第$i条'},
+        {
+          'id': 'last',
+          'key': 'last',
+          'role': 'assistant',
+          'body': reply,
+          'live': true,
+        },
+      ],
+    };
     await tester.pumpWidget(page(history('第一段')));
     await tester.drag(find.byType(ListView), const Offset(0, 500));
     await tester.pumpAndSettle();
