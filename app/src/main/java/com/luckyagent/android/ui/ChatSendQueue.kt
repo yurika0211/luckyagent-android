@@ -94,6 +94,25 @@ data class OutboundQueueItem(
 class OutboundChatQueue {
     private val items = LinkedHashMap<String, OutboundQueueItem>()
 
+    private val draining = mutableSetOf<String>()
+
+    /** A socket callback can synchronously re-enter before send updates the row. */
+    fun drain(sessionId: String, send: (OutboundQueueItem) -> Boolean) {
+        synchronized(this) {
+            if (!draining.add(sessionId)) return
+        }
+        try {
+            while (true) {
+                val next = firstQueued(sessionId) ?: return
+                if (!send(next)) return
+                // A successful sender marks the row Sending before returning.
+                if (firstQueued(sessionId)?.id == next.id) return
+            }
+        } finally {
+            synchronized(this) { draining.remove(sessionId) }
+        }
+    }
+
     @Synchronized
     fun add(item: OutboundQueueItem) {
         items[item.id] = item
@@ -161,8 +180,10 @@ class OutboundChatQueue {
     fun remove(id: String): OutboundQueueItem? = items.remove(id)
 
     @Synchronized
-    fun removeSession(sessionId: String) {
-        items.entries.removeIf { it.value.sessionId == sessionId }
+    fun removeSession(sessionId: String): List<OutboundQueueItem> {
+        val removed = items(sessionId)
+        removed.forEach { items.remove(it.id) }
+        return removed
     }
 
     @Synchronized

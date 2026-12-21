@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'task_detail.dart';
+import 'chat_page.dart';
+import 'chat_sessions.dart';
 import 'work_page.dart';
 import 'insight_page.dart';
 import 'preferences_page.dart';
@@ -107,12 +109,15 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
       // The engine is scoped to one page, connection and session. Confirmation
       // dialogs can outlive their list row. Kotlin rechecks the original ID.
       final confirmed = name == 'workHide' || name == 'hide';
-      if (!confirmed && current != data) return;
+      final chat = data['page'] == 'chat' || data['page'] == 'sessions';
+      if (!chat && !confirmed && current != data) return;
       unawaited(send('action',
           {'version': current!['version'], 'name': name, 'value': value}));
     }
 
     return switch (data['page']) {
+      'chat' => ChatPage(data: data, action: action),
+      'sessions' => ChatSessions(data: data, action: action),
       'tasks' || 'background' => WorkPage(data: data, action: action),
       'trajectory' || 'memory' => InsightPage(data: data, action: action),
       'settings' => PreferencesPage(data: data, action: action),

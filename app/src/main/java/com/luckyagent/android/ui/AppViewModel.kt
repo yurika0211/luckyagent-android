@@ -82,6 +82,7 @@ import com.luckyagent.android.data.api.TaskOrigin
 import com.luckyagent.android.data.api.TaskSummary
 import com.luckyagent.android.data.api.executionSession
 import com.luckyagent.android.data.api.isTerminalTaskStatus
+import com.luckyagent.android.ui.screens.matchesChat
 import com.luckyagent.android.ui.screens.SessionCardKind
 import com.luckyagent.android.ui.screens.dismissedWorkCardIds
 import com.luckyagent.android.ui.screens.sessionCardKey
@@ -612,6 +613,7 @@ class AppViewModel(
     private val mediaUploadSemaphore = Semaphore(1)
     private val outboundChatQueue = OutboundChatQueue()
     private var outboundRestored = false
+    private var stoppedDuringRestore: MutableSet<String>? = null
     private val outboundPersistenceJobs = mutableMapOf<String, Job>()
     private val luckyPending = LinkedHashMap<String, LuckyPendingSegment>()
     /** New placeholder sessions get exactly one best-effort title attempt. */
@@ -653,6 +655,7 @@ class AppViewModel(
     private var standaloneRequestGeneration = 0
 
     init {
+        if (BuildConfig.FLUTTER_TASK_DETAIL) restoreComposerDraft(currentSessionId())
         container.perfDiagnostics.contextProvider = {
             mapOf(
                 "message_count" to _ui.value.bubbles.size.toString(),
@@ -664,6 +667,11 @@ class AppViewModel(
         viewModelScope.launch {
             container.settingsRepository.settings.collect { s ->
                 var endpointChanged = false
+                val before = _ui.value
+                val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
+                    before.settings.standaloneApiBase != s.standaloneApiBase ||
+                    before.settings.standaloneApiKey != s.standaloneApiKey
+                if (BuildConfig.FLUTTER_TASK_DETAIL && changedScope) persistComposerDraft()
                 _ui.update { current ->
                     endpointChanged = current.settings.apiBase != s.apiBase ||
                         current.settings.apiKey != s.apiKey ||
@@ -697,6 +705,10 @@ class AppViewModel(
                     )
                 }
                 if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
+                if (BuildConfig.FLUTTER_TASK_DETAIL && (changedScope || before.settings.sessionId != s.sessionId)) {
+                    if (changedScope) _ui.update { it.copy(draftSessionIds = emptySet(), draftPreviews = emptyMap()) }
+                    restoreComposerDraft(s.sessionId)
+                }
                 val shouldVerify = s.connectionMode != "standalone" &&
                     s.apiBase.isNotBlank() &&
                     s.apiKey.isNotBlank() &&
@@ -1227,12 +1239,16 @@ class AppViewModel(
     }
 
     private fun restoreOutboundQueue() {
+        val stopped = mutableSetOf<String>()
+        stoppedDuringRestore = stopped
         viewModelScope.launch {
             val settings = container.settingsRepository.snapshot()
             val restored = runCatching {
                 container.sessionCache.listOutbound(settings.apiBase, settings.apiKey)
             }.getOrDefault(emptyList())
             if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@launch
+            if (stoppedDuringRestore !== stopped) return@launch
+            stoppedDuringRestore = null
             val restoredItems = restored.map { cached ->
                 OutboundQueueItem(
                     id = cached.clientMessageId,
@@ -1256,9 +1272,14 @@ class AppViewModel(
                     createdAt = cached.createdAt,
                 )
             }
+            // Stop may have run while listOutbound was reading an older snapshot.
+            val (cancelled, pending) = restoredItems.partition {
+                it.sessionId in stopped && outboundChatQueue.findByRequestOrId(it.sessionId, it.id) == null
+            }
+            cancelled.forEach { removePersistedOutbound(it) }
             val inMemoryItems = outboundChatQueue.sessionIds().flatMap(outboundChatQueue::items)
             outboundChatQueue.replace(
-                (restoredItems + inMemoryItems)
+                (pending + inMemoryItems)
                     .associateBy(OutboundQueueItem::id)
                     .values
                     .sortedBy(OutboundQueueItem::createdAt),
@@ -1369,7 +1390,11 @@ class AppViewModel(
 
     private fun dispatchNextOutbound(sessionId: String) {
         if (!outboundRestored) return
-        val item = outboundChatQueue.firstQueued(sessionId) ?: return
+        outboundChatQueue.drain(sessionId, ::trySendOutbound)
+    }
+
+    private fun trySendOutbound(item: OutboundQueueItem): Boolean {
+        val sessionId = item.sessionId
         val handle = container.wsClient.sendChat(
             item.message,
             attachments = item.attachments,
@@ -1381,8 +1406,7 @@ class AppViewModel(
             markOutboundSent(item.id, handle)
             registerRun(handle)
             if (activeRuns[sessionId]?.size == 1) anchorForegroundTurn()
-            dispatchNextOutbound(sessionId)
-            return
+            return true
         }
 
         // The socket is not upgraded yet. Leave the row queued. Do not persist
@@ -1398,6 +1422,7 @@ class AppViewModel(
                 else state.copy(activityLine = activity)
             }
         }
+        return false
     }
 
     private fun markOutboundSent(itemId: String, handle: WsChatHandle) {
@@ -2629,6 +2654,9 @@ class AppViewModel(
     }
 
     fun navigate(dest: AppDestination) {
+        if (BuildConfig.FLUTTER_TASK_DETAIL && _ui.value.destination == AppDestination.Chat &&
+            dest != AppDestination.Chat
+        ) persistComposerDraft()
         _ui.update {
             val next = if (dest != AppDestination.Tasks && it.selectedTaskId != null) it.withoutTask() else it
             val page = if (dest != AppDestination.Background && next.selectedBackgroundTaskId != null) {
@@ -2680,6 +2708,7 @@ class AppViewModel(
     }
 
     fun setAppForeground(value: Boolean) {
+        if (!value && BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
         appInForeground = value
         if (value) {
             ensureRuntimeWatch()
@@ -3421,6 +3450,24 @@ class AppViewModel(
         }
     }
 
+    internal fun chatCurrent(start: AppUiState): Boolean {
+        val stored = container.settingsRepository.snapshot()
+        return _ui.value.matchesChat(start) && stored.sameTaskConnection(start.settings) &&
+            stored.wsUrl == start.settings.wsUrl && stored.sessionId == start.settings.sessionId &&
+            stored.standaloneApiBase == start.settings.standaloneApiBase &&
+            stored.standaloneApiKey == start.settings.standaloneApiKey
+    }
+
+    internal fun chatRunToken(): String = if (isStandaloneConnection()) {
+        standaloneRequestGeneration.toString()
+    } else {
+        currentTurnId + ":" + (activeRuns[currentSessionId()]?.keys?.firstOrNull() ?: foregroundOutboundId().orEmpty())
+    }
+
+    internal fun stopStandaloneChat() {
+        if (isStandaloneConnection()) stopStandalone()
+    }
+
     fun updateComposer(value: String) {
         _ui.update { it.copy(composer = value) }
     }
@@ -3794,6 +3841,7 @@ class AppViewModel(
 
     fun updateSettings(transform: (com.luckyagent.android.data.settings.ClientSettings) -> com.luckyagent.android.data.settings.ClientSettings) {
         val prev = container.settingsRepository.snapshot()
+        if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
         container.settingsRepository.update(transform)
         val next = container.settingsRepository.snapshot()
         container.perfDiagnostics.onSettingsChanged(prev, next)
@@ -5334,7 +5382,7 @@ class AppViewModel(
             media = media,
             savedAtMs = System.currentTimeMillis(),
         )
-        container.settingsRepository.saveSessionDraft(draft)
+        container.settingsRepository.saveSessionDraft(draft, state.settings)
         _ui.update { current ->
             val preview = com.luckyagent.android.ui.util.draftPreview(draft)
             val ids = if (draft.isEmpty()) current.draftSessionIds - sessionId else current.draftSessionIds + sessionId
@@ -5745,7 +5793,11 @@ class AppViewModel(
         // Only the dispatcher sends, and only after this row is durable. A
         // process death before that replays the same id instead of losing it.
         persisted.invokeOnCompletion { cause ->
-            if (cause == null) dispatchNextOutbound(sessionId)
+            if (cause == null) viewModelScope.launch {
+                if (outboundChatQueue.findByRequestOrId(sessionId, item.id) != null) {
+                    dispatchNextOutbound(sessionId)
+                }
+            }
         }
     }
 
@@ -6049,13 +6101,14 @@ class AppViewModel(
 
     fun cancelRun() {
         val sessionId = currentSessionId()
+        activeRuns[sessionId]?.keys?.forEach { inboundEventGate.markCancelled(sessionId, it) }
         activeRuns[sessionId]?.values?.firstOrNull()?.let { run ->
             container.wsClient.cancel(run.handle)
         }
-        // The runtime cancels the active run and every queued run for the
-        // session. Drop their local indicators together so no stale queued row
-        // remains after pressing Stop.
-        outboundChatQueue.removeSession(sessionId)
+        // Stop covers the whole session. Serialize each delete behind previous
+        // saves so a late write cannot replay a cancelled turn on restart.
+        stoppedDuringRestore?.add(sessionId)
+        outboundChatQueue.removeSession(sessionId).forEach { removePersistedOutbound(it) }
         publishOutboundQueue(sessionId)
         clearRuns(sessionId)
         finishAssistant(null)
@@ -6819,6 +6872,7 @@ class AppViewModel(
                 historyCountConfirmed = true
                 autoTitleBlocked.remove(session.id)
                 if (isPlaceholderSessionTitle(session.title ?: title)) autoTitleCandidates += session.id
+                if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
                 container.settingsRepository.update { it.copy(sessionId = session.id) }
                 foregroundRequestIds.remove(session.id)
                 resetAssistantStream()

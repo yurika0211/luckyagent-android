@@ -2,6 +2,8 @@ package com.luckyagent.android.ui.screens
 
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
@@ -73,11 +75,16 @@ private class TaskFrame(
     private var snapshot: Map<String, Any>? = null
     private var version = 0
     private var rendered = 0
+    private var published = 0
+    private val chat get() = snapshot?.get("page") == "chat" || snapshot?.get("page") == "sessions"
     private var firstFrame = false
     private var ready = false
     private var closed = false
+    // A detached View no longer has its old handler when Compose calls onRelease.
+    private val deadlines = Handler(Looper.getMainLooper())
     private var waitStartedAt = 0L
     private val timeout = Runnable {
+        if (closed || (firstFrame && rendered == version)) return@Runnable
         if (BuildConfig.DEBUG) {
             val elapsed = SystemClock.uptimeMillis() - waitStartedAt
             Log.w("FlutterTaskHost", "elapsed=$elapsed ready=$ready firstFrame=$firstFrame rendered=$rendered version=$version")
@@ -103,7 +110,7 @@ private class TaskFrame(
             val debugWorkspaceStart = BuildConfig.DEBUG && version == 0 && data.containsKey("page") &&
                 (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
             waitStartedAt = SystemClock.uptimeMillis()
-            postDelayed(timeout, if (debugWorkspaceStart) 25_000L else 5_000L)
+            deadlines.postDelayed(timeout, if (debugWorkspaceStart) 25_000L else 5_000L)
         }
         snapshot = data
         version++
@@ -115,7 +122,7 @@ private class TaskFrame(
             } catch (_: LinkageError) {
                 fail()
             }
-        } else if (ready) {
+        } else if (ready && (!chat || published == rendered)) {
             publish()
         }
     }
@@ -143,16 +150,28 @@ private class TaskFrame(
                     ready = true
                     publish()
                 }
-                "rendered" -> if (call.arguments == version) {
-                    rendered = version
+                "rendered" -> if (call.arguments == published) {
+                    rendered = published
                     confirm()
+                    // Coalesce stream deltas while a frame is being drawn. An acknowledged
+                    // frame is progress even if a newer snapshot is already available.
+                    if (chat && rendered < version) {
+                        if (firstFrame) {
+                            deadlines.removeCallbacks(timeout)
+                            waitStartedAt = SystemClock.uptimeMillis()
+                            deadlines.postDelayed(timeout, 5_000L)
+                        }
+                        publish()
+                    }
                 }
                 "overlay" -> setOverlay(
                     if (call.arguments == true) ({ bridge.invokeMethod("back", null) }) else null,
                 )
                 "action" -> {
                     val args = call.arguments as? Map<*, *> ?: return@setMethodCallHandler
-                    if (snapshot?.containsKey("page") == true && args["version"] == version && rendered == version) {
+                    val source = args["version"] as? Int ?: return@setMethodCallHandler
+                    val valid = if (chat) source in 1..published else source == version && rendered == version
+                    if (snapshot?.containsKey("page") == true && valid) {
                         action(
                             args["name"] as? String ?: return@setMethodCallHandler,
                             args["value"] as? String ?: return@setMethodCallHandler,
@@ -169,6 +188,7 @@ private class TaskFrame(
     }
 
     private fun publish() {
+        published = version
         channel?.invokeMethod("snapshot", snapshot.orEmpty() + ("version" to version))
     }
 
@@ -180,9 +200,9 @@ private class TaskFrame(
     override fun onFlutterUiNoLongerDisplayed() = Unit
 
     private fun confirm() {
-        if (firstFrame && rendered == version) {
+        if (firstFrame && (rendered == version || (chat && rendered > 0))) {
             loading.visibility = GONE
-            removeCallbacks(timeout)
+            if (rendered == version) deadlines.removeCallbacks(timeout)
         }
     }
 
@@ -193,7 +213,7 @@ private class TaskFrame(
     fun release() {
         if (closed) return
         closed = true
-        removeCallbacks(timeout)
+        deadlines.removeCallbacks(timeout)
         lifecycle.removeObserver(observer)
         setOverlay(null)
         channel?.setMethodCallHandler(null)

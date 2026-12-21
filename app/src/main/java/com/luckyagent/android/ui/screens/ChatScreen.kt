@@ -806,6 +806,7 @@ fun ChatScreen(
     navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val trial = remember { ChatTrial(context.applicationContext) }
     var showAttachmentOptions by remember { mutableStateOf(false) }
     var pendingCameraTarget by remember { mutableStateOf<CaptureTarget?>(null) }
     var pendingVoiceTarget by remember { mutableStateOf<CaptureTarget?>(null) }
@@ -1059,6 +1060,8 @@ fun ChatScreen(
             val drawerOpen = usePermanentSessionPane && sessionPaneExpanded ||
                 !usePermanentSessionPane && compactPagerState.currentPage == sessionsPage
             SessionDrawer(
+                trial = trial,
+                isCurrent = { vm.chatCurrent(state) },
                 state = state,
                 drawerOpen = drawerOpen,
                 listState = sessionListState,
@@ -1108,6 +1111,8 @@ fun ChatScreen(
                 ChatConversation(
                     state = state,
                     vm = vm,
+                    trial = trial,
+                    visible = true,
                     showSessionMenu = !sessionPaneExpanded,
                     onOpenSessions = { sessionPaneExpanded = true },
                     onNewSession = { requestCreateSession() },
@@ -1215,6 +1220,8 @@ fun ChatScreen(
                         ChatConversation(
                             state = state,
                             vm = vm,
+                            trial = trial,
+                            visible = compactPagerState.currentPage == CompactChatPage,
                             showSessionMenu = true,
                             onOpenSessions = {
                                 compactPagerScope.launch { compactPagerState.animateScrollToPage(sessionsPage) }
@@ -1443,6 +1450,8 @@ fun ChatScreen(
 
 @Composable
 private fun ChatConversation(
+    trial: ChatTrial,
+    visible: Boolean,
     state: AppUiState,
     vm: AppViewModel,
     showSessionMenu: Boolean,
@@ -1625,6 +1634,7 @@ private fun ChatConversation(
         modifier.fillMaxSize(),
     ) {
         ChatTopBar(
+            trial = trial,
             state = state,
             onMenu = onOpenSessions,
             showMenu = showSessionMenu,
@@ -1670,6 +1680,13 @@ private fun ChatConversation(
                 onOpen = { vm.openProactiveBanner(proactiveBanner) },
                 onDismiss = { vm.dismissProactiveBanner(proactiveBanner) },
             )
+        }
+        if (trial.enabled && state.supportsFlutterChat() && !sessionSearchOpen &&
+            !showModelSheet && !showThinkingSheet && !showAttachmentOptions && !isRecordingVoice &&
+            captureHint == null
+        ) {
+            FlutterChat(state, vm, trial, visible, onToggleAttachment, Modifier.fillMaxWidth().weight(1f))
+            return@Column
         }
         val workCard = remember(
             state.focusedWorkCardId,
@@ -2543,6 +2560,7 @@ private fun sessionProgressLabel(task: TaskSummary?, background: AutonomyTaskSum
 
 @Composable
 internal fun ChatTopBar(
+    trial: ChatTrial? = null,
     state: AppUiState,
     onMenu: () -> Unit,
     showMenu: Boolean,
@@ -2641,6 +2659,12 @@ internal fun ChatTopBar(
                     shadowElevation = 6.dp,
                     border = BorderStroke(1.dp, CloverLine.copy(alpha = .65f)),
                 ) {
+                    if (com.luckyagent.android.BuildConfig.FLUTTER_TASK_DETAIL && trial != null) {
+                        ChatMenuItem(if (trial.enabled) "切回原版聊天" else "试用 Flutter 聊天", Icons.Outlined.Apps) {
+                            moreExpanded = false
+                            trial.switch(!trial.enabled)
+                        }
+                    }
                     ChatMenuItem("搜索此会话", Icons.Outlined.Search) {
                         moreExpanded = false
                         onOpenSearch()
@@ -6456,6 +6480,8 @@ private fun SessionWorkingBadge() {
 
 @Composable
 private fun SessionDrawer(
+    trial: ChatTrial,
+    isCurrent: () -> Boolean,
     state: AppUiState,
     drawerOpen: Boolean = true,
     listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
@@ -6508,6 +6534,16 @@ private fun SessionDrawer(
             }
         }
         HorizontalDivider(color = CloverLine)
+        if (trial.enabled && drawerOpen) {
+            key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
+                state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
+                FlutterSessions(
+                    state, onSelect, onCreate, onCreateInGroup, onQueryChange, onLongPress, onRefresh,
+                    trial::fallback, Modifier.weight(1f).fillMaxWidth(), isCurrent,
+                )
+            }
+            return@Column
+        }
         BasicTextField(
             value = state.sessionQuery,
             onValueChange = onQueryChange,
