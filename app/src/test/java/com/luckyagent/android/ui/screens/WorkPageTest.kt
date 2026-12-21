@@ -13,6 +13,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class WorkPageTest {
+    @Test fun pollingDoesNotInvalidateVisibleCards() {
+        val tasks = AppUiState(
+            destination = AppDestination.Tasks, tasks = listOf(TaskSummary(
+                id = "active", status = "running", source = "server", mode = "agent", description = "Build",
+            )),
+        )
+        assertEquals(workSnapshot(tasks), workSnapshot(tasks.copy(tasksLoading = true)))
+        val board = AppUiState(destination = AppDestination.Background, backgroundDashboard = AutonomyDashboardResponse())
+        assertEquals(workSnapshot(board), workSnapshot(board.copy(backgroundLoading = true)))
+    }
+
     @Test fun filteredRunningTaskRetainsProgressWithoutExposingSession() {
         val task = TaskSummary(
             id = "a", source = "server", mode = "agent", status = "running", description = "Build",

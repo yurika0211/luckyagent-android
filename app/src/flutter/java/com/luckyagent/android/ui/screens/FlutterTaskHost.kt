@@ -1,6 +1,9 @@
 package com.luckyagent.android.ui.screens
 
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.ProgressBar
@@ -14,6 +17,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.luckyagent.android.BuildConfig
 import io.flutter.embedding.android.FlutterTextureView
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
@@ -69,7 +73,14 @@ private class TaskFrame(
     private var firstFrame = false
     private var ready = false
     private var closed = false
-    private val timeout = Runnable { fail() }
+    private var waitStartedAt = 0L
+    private val timeout = Runnable {
+        if (BuildConfig.DEBUG) {
+            val elapsed = SystemClock.uptimeMillis() - waitStartedAt
+            Log.w("FlutterTaskHost", "elapsed=$elapsed ready=$ready firstFrame=$firstFrame rendered=$rendered version=$version")
+        }
+        fail()
+    }
     private val observer = LifecycleEventObserver { _, event ->
         val life = engine?.lifecycleChannel ?: return@LifecycleEventObserver
         when (event) {
@@ -84,7 +95,13 @@ private class TaskFrame(
     fun update(data: Map<String, Any>) {
         if (closed || snapshot == data) return
         // A stream of refreshes must not keep postponing a stalled frame's deadline.
-        if (version == 0 || (firstFrame && rendered == version)) postDelayed(timeout, 5000)
+        if (version == 0 || (firstFrame && rendered == version)) {
+            // Software-rendered emulators can take several seconds to compile the first debug frame.
+            val debugWorkspaceStart = BuildConfig.DEBUG && version == 0 && data.containsKey("page") &&
+                (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
+            waitStartedAt = SystemClock.uptimeMillis()
+            postDelayed(timeout, if (debugWorkspaceStart) 25_000L else 5_000L)
+        }
         snapshot = data
         version++
         if (engine == null) {

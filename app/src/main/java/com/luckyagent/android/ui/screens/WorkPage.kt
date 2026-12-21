@@ -17,7 +17,7 @@ internal fun workSnapshot(state: AppUiState): Map<String, Any> {
             "query" to state.taskQuery,
             "filter" to state.taskFilter.name,
             "error" to state.tasksError.orEmpty(),
-            "loading" to state.tasksLoading,
+            "loading" to (state.tasksLoading && state.tasks.isEmpty()),
             "empty" to state.tasks.isEmpty(),
             "rows" to visibleTasks(state).map { task ->
                 mapOf(
@@ -54,7 +54,7 @@ internal fun workSnapshot(state: AppUiState): Map<String, Any> {
         "query" to state.backgroundQuery,
         "filter" to state.backgroundFilter.name,
         "error" to listOfNotNull(state.backgroundError, state.backgroundDetailError).joinToString("\n"),
-        "loading" to state.backgroundLoading,
+        "loading" to (state.backgroundLoading && dashboard == null && state.backgroundTasks.isEmpty()),
         "opening" to state.backgroundDetailLoading,
         "empty" to state.backgroundTasks.isEmpty(),
         "stopped" to (dashboard?.started == false),
