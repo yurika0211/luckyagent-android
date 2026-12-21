@@ -5,12 +5,29 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'task_detail.dart';
+import 'work_page.dart';
+import 'insight_page.dart';
+import 'preferences_page.dart';
 
 const channel = MethodChannel('luckyagent/task_detail/v1');
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const TaskDetailHost());
+}
+
+class _OverlayObserver extends NavigatorObserver {
+  _OverlayObserver(this.changed);
+  final ValueChanged<bool> changed;
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) changed(true);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    changed(previousRoute != null && !previousRoute.isFirst);
+  }
 }
 
 class TaskDetailHost extends StatefulWidget {
@@ -21,7 +38,9 @@ class TaskDetailHost extends StatefulWidget {
 }
 
 class _TaskDetailHostState extends State<TaskDetailHost> {
-  TaskSnapshot? current;
+  Map? current;
+  late final overlays =
+      _OverlayObserver((visible) => unawaited(send('overlay', visible)));
   bool failed = false;
   late final FlutterExceptionHandler? previousErrorHandler;
 
@@ -37,9 +56,9 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
     unawaited(send('ready'));
   }
 
-  Future<void> send(String method, [int? version]) async {
+  Future<void> send(String method, [Object? payload]) async {
     try {
-      await channel.invokeMethod<void>(method, version);
+      await channel.invokeMethod<void>(method, payload);
     } catch (_) {
       if (mounted) fallback();
     }
@@ -54,13 +73,19 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
   Future<void> receive(MethodCall call) async {
     if (failed || !mounted) return;
     try {
+      if (call.method == 'back') {
+        await overlays.navigator?.maybePop();
+        return;
+      }
       if (call.method != 'snapshot') throw const FormatException();
-      final next = TaskSnapshot(call.arguments as Map);
-      if (current != null && next.version <= current!.version) return;
+      final next = call.arguments as Map;
+      final version = next['version'] as int;
+      if (current != null && version <= (current!['version'] as int)) return;
+      if (next['page'] == null) TaskSnapshot(next);
       setState(() => current = next);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !failed && current == next) {
-          unawaited(send('rendered', next.version));
+          unawaited(send('rendered', version));
         }
       });
     } catch (_) {
@@ -75,24 +100,42 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
     super.dispose();
   }
 
+  Widget body(Map data) {
+    final version = data['version'] as int;
+    void action(String name, [String value = '']) {
+      if (!mounted || failed || current == null) return;
+      // The engine is scoped to one page, connection and session. Confirmation
+      // dialogs can outlive their list row. Kotlin rechecks the original ID.
+      final confirmed = name == 'workHide' || name == 'hide';
+      if (!confirmed && current != data) return;
+      unawaited(send('action',
+          {'version': current!['version'], 'name': name, 'value': value}));
+    }
+
+    return switch (data['page']) {
+      'tasks' || 'background' => WorkPage(data: data, action: action),
+      'trajectory' || 'memory' => InsightPage(data: data, action: action),
+      'settings' => PreferencesPage(data: data, action: action),
+      null => TaskDetailBody(
+          data: TaskSnapshot(data),
+          onOpen: () {
+            if (mounted && !failed && current == data)
+              unawaited(send('openResult', version));
+          }),
+      _ => throw const FormatException('Unknown page'),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = current;
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+      navigatorObservers: [overlays],
       theme: ThemeData(colorSchemeSeed: const Color(0xff3f8a37)),
-      builder: (context, _) => Material(
-        color: const Color(0xfff9faf4),
-        child: data == null
-            ? null
-            : TaskDetailBody(
-                data: data,
-                onOpen: () {
-                  if (mounted && !failed && current == data) {
-                    unawaited(send('openResult', data.version));
-                  }
-                },
-              ),
+      home: Scaffold(
+        backgroundColor: const Color(0xfff9faf4),
+        body: data == null ? null : body(data),
       ),
     );
   }

@@ -12,7 +12,7 @@ class LuckyAgentApp : Application() {
         if (BuildConfig.FLUTTER_TASK_DETAIL) {
             val trial = getSharedPreferences("m1_flutter", MODE_PRIVATE)
             if (trial.getBoolean("in_progress", false)) {
-                trial.edit().putBoolean("enabled", false).remove("in_progress").apply()
+                trial.edit().clear().apply()
             }
         }
         container = AppContainer(this)

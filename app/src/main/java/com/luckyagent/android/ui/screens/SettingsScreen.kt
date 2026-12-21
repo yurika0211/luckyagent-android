@@ -198,7 +198,7 @@ private fun SettingsConnectionSummary(
 }
 
 @Composable
-private fun StandaloneConnectionCard(settings: ClientSettings, vm: AppViewModel) {
+internal fun StandaloneConnectionCard(settings: ClientSettings, vm: AppViewModel) {
     var apiBase by rememberSaveable(settings.standaloneApiBase) { mutableStateOf(settings.standaloneApiBase) }
     var apiKey by rememberSaveable(settings.standaloneApiKey) { mutableStateOf(settings.standaloneApiKey) }
     var model by rememberSaveable(settings.standaloneModel) { mutableStateOf(settings.standaloneModel) }
@@ -235,7 +235,7 @@ private fun SettingsSectionTitle(title: String) {
 }
 
 @Composable
-private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
+internal fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
     val s = state.settings
     val context = LocalContext.current
     val backgroundPicker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -373,7 +373,7 @@ private fun AppearancePreview(background: java.io.File?, avatar: java.io.File?) 
 }
 
 @Composable
-private fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
+internal fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
     val context = LocalContext.current
     val permissionMissing = android.os.Build.VERSION.SDK_INT >= 33 &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -498,7 +498,7 @@ private fun requestNoticePermission(context: android.content.Context, enabled: B
 }
 
 @Composable
-private fun SettingsUpdateCard(state: AppUiState, vm: AppViewModel) {
+internal fun SettingsUpdateCard(state: AppUiState, vm: AppViewModel) {
     val update = state.update
     CloverCard {
         Text("App updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -650,7 +650,7 @@ private fun SettingsSessionCard(s: ClientSettings, vm: AppViewModel) {
 }
 
 @Composable
-private fun RuntimeEndpointDialog(
+internal fun RuntimeEndpointDialog(
     endpoint: RuntimeEndpoint,
     onDismiss: () -> Unit,
     onSave: (RuntimeEndpoint) -> Unit,
@@ -720,7 +720,7 @@ private fun SettingsField(label: String, value: String, onValueChange: (String) 
 }
 
 @Composable
-private fun SettingsLiveCard(state: AppUiState, vm: AppViewModel) {
+internal fun SettingsLiveCard(state: AppUiState, vm: AppViewModel) {
     CloverCard {
         Text("连接检查", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -669,8 +669,13 @@ class AppViewModel(
                         current.settings.apiKey != s.apiKey ||
                         current.settings.useBearer != s.useBearer
                     val next = if (current.settings.sameTaskConnection(s)) current else current.resetTaskConnection()
+                    val sessionChanged = current.settings.sessionId != s.sessionId
                     next.copy(
                         settings = s,
+                        trajectory = if (sessionChanged) null else next.trajectory,
+                        trajectoryLoading = !sessionChanged && next.trajectoryLoading,
+                        trajectoryError = if (sessionChanged) null else next.trajectoryError,
+                        trajectoryJson = if (sessionChanged) null else next.trajectoryJson,
                         computerLink = if (endpointChanged) ComputerLink.Unknown else current.computerLink,
                         pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
                         models = if (endpointChanged) emptyList() else current.models,
@@ -2626,7 +2631,10 @@ class AppViewModel(
     fun navigate(dest: AppDestination) {
         _ui.update {
             val next = if (dest != AppDestination.Tasks && it.selectedTaskId != null) it.withoutTask() else it
-            next.copy(destination = dest)
+            val page = if (dest != AppDestination.Background && next.selectedBackgroundTaskId != null) {
+                next.withoutBackgroundTask()
+            } else next
+            page.copy(destination = dest)
         }
         if (isStandaloneConnection()) return
         ensureRuntimeWatch()
@@ -2658,7 +2666,7 @@ class AppViewModel(
             clearSelectedTask()
             return true
         }
-        if (_ui.value.selectedBackgroundTaskId != null) {
+        if (_ui.value.destination == AppDestination.Background && _ui.value.selectedBackgroundTaskId != null) {
             clearSelectedBackgroundTask()
             return true
         }
@@ -6064,7 +6072,17 @@ class AppViewModel(
         }
     }
 
+    private var memoryRequest = 0L
+    private var graphRequestId = 0L
+    private var traceRequest = 0L
+    private var trajectoryRequest = 0L
+    private var dashboardRequest = 0L
+    private var backgroundDetailRequest = 0L
+
     fun refreshMemory() {
+        val start = _ui.value
+        val request = ++memoryRequest
+        val graphId = ++graphRequestId
         viewModelScope.launch {
             _ui.update { it.copy(memoryLoading = true, memoryError = null) }
             val q = _ui.value.memoryQuery
@@ -6075,19 +6093,21 @@ class AppViewModel(
                 val graphRequest = async { container.api.memoryGraph(includeIsolated = includeIsolated) }
                 Triple(statsRequest.await(), recallRequest.await(), graphRequest.await())
             }
+            if (request != memoryRequest || !taskConnectionMatches(start)) return@launch
+            val latestGraph = graph.getOrNull()?.takeIf { graphId == graphRequestId }
             _ui.update {
                 it.copy(
-                    memoryLoading = false,
+                    memoryLoading = if (graphId == graphRequestId) false else it.memoryLoading,
                     memoryStats = stats.getOrNull() ?: it.memoryStats,
                     memoryEntries = recall.getOrNull() ?: it.memoryEntries,
-                    memoryGraphNodes = graph.getOrNull()?.nodes ?: it.memoryGraphNodes,
-                    memoryGraphEdges = graph.getOrNull()?.edges ?: it.memoryGraphEdges,
-                    memoryGraphSummary = graph.getOrNull()?.let { g ->
+                    memoryGraphNodes = latestGraph?.nodes ?: it.memoryGraphNodes,
+                    memoryGraphEdges = latestGraph?.edges ?: it.memoryGraphEdges,
+                    memoryGraphSummary = latestGraph?.let { g ->
                         "nodes=${g.nodes.size} edges=${g.edges.size} isolated=${g.isolatedCount ?: 0} notes=${g.totalNotes ?: "?"} unresolved=${g.unresolved ?: 0}" +
                             if (g.truncated == true) " truncated" else ""
-                    },
+                    } ?: it.memoryGraphSummary,
                     memoryError = recall.exceptionOrNull()?.message
-                        ?: graph.exceptionOrNull()?.message
+                        ?: (if (graphId == graphRequestId) graph.exceptionOrNull()?.message else it.memoryError)
                         ?: stats.exceptionOrNull()?.message,
                 )
             }
@@ -6099,9 +6119,12 @@ class AppViewModel(
     fun setMemoryTraceDepth(value: Int) { _ui.update { it.copy(memoryTraceDepth = value.coerceIn(1, 3)) } }
 
     fun setMemoryGraphIsolated(value: Boolean) {
+        val start = _ui.value
+        val graphId = ++graphRequestId
         _ui.update { it.copy(memoryGraphIsolated = value, memoryLoading = true, memoryError = null) }
         viewModelScope.launch {
             val graph = container.api.memoryGraph(includeIsolated = value)
+            if (graphId != graphRequestId || !taskConnectionMatches(start)) return@launch
             _ui.update { current ->
                 val result = graph.getOrNull()
                 current.copy(
@@ -6118,16 +6141,20 @@ class AppViewModel(
     fun runMemoryTrace(query: String = _ui.value.memoryTraceQuery) {
         val q = query.trim()
         if (q.isEmpty()) return
-        val depth = _ui.value.memoryTraceDepth
+        val start = _ui.value
+        val request = ++traceRequest
+        val depth = start.memoryTraceDepth
         _ui.update { it.copy(memoryTraceQuery = q, memoryTraceLoading = true, memoryTraceError = null) }
         viewModelScope.launch {
             val result = container.api.memoryRecallTrace(q, depth)
+            if (request != traceRequest || !taskConnectionMatches(start)) return@launch
             _ui.update { it.copy(memoryTraceLoading = false, memoryTrace = result.getOrNull() ?: it.memoryTrace, memoryTraceError = result.exceptionOrNull()?.message) }
         }
     }
 
     fun selectMemoryTrace(trace: MemorySearchTrace?) {
-        _ui.update { it.copy(memoryTrace = trace, memoryTraceError = null) }
+        traceRequest++
+        _ui.update { it.copy(memoryTrace = trace, memoryTraceLoading = false, memoryTraceError = null) }
     }
 
 
@@ -6613,8 +6640,11 @@ class AppViewModel(
     }
 
     private suspend fun refreshBackgroundNow() {
+        val start = _ui.value
+        val request = ++dashboardRequest
         _ui.update { it.copy(backgroundLoading = true, backgroundError = null) }
         val result = container.api.getAutonomyDashboard()
+        if (request != dashboardRequest || !taskConnectionMatches(start)) return
         val dashboard = result.getOrNull()
         val current = _ui.value
         val nextTasks = dashboard?.tasks ?: current.backgroundTasks
@@ -6671,19 +6701,15 @@ class AppViewModel(
     }
 
     fun clearSelectedBackgroundTask() {
-        _ui.update {
-            it.copy(
-                selectedBackgroundTaskId = null,
-                selectedBackgroundTask = null,
-                backgroundDetailLoading = false,
-                backgroundDetailError = null,
-            )
-        }
+        _ui.update { it.withoutBackgroundTask() }
     }
 
     private suspend fun loadBackgroundTaskNow(id: String, showLoading: Boolean) {
+        val start = _ui.value
+        val request = ++backgroundDetailRequest
         if (showLoading) _ui.update { it.copy(backgroundDetailLoading = true, backgroundDetailError = null) }
         val result = container.api.getAutonomyTask(id)
+        if (request != backgroundDetailRequest || !taskConnectionMatches(start)) return
         _ui.update { current ->
             if (current.selectedBackgroundTaskId != id) current else current.copy(
                 selectedBackgroundTask = result.getOrNull() ?: current.selectedBackgroundTask,
@@ -7129,8 +7155,10 @@ class AppViewModel(
     }
 
     fun refreshTrajectory() {
+        val start = _ui.value
+        val request = ++trajectoryRequest
         viewModelScope.launch {
-            val sessionId = _ui.value.settings.sessionId
+            val sessionId = start.settings.sessionId
             if (sessionId.isBlank()) {
                 _ui.update {
                     it.copy(
@@ -7144,12 +7172,15 @@ class AppViewModel(
             }
             _ui.update { it.copy(trajectoryLoading = true, trajectoryError = null) }
             val result = container.api.sessionToolTrace(sessionId, limit = 100, offset = 0)
+            if (request != trajectoryRequest || !taskConnectionMatches(start) ||
+                _ui.value.settings.sessionId != sessionId
+            ) return@launch
             _ui.update {
                 if (result.isSuccess) {
                     val trace = result.getOrNull()
                     it.copy(
                         trajectoryLoading = false,
-                        trajectory = trace,
+                        trajectory = trace?.copy(sessionId = trace.sessionId ?: sessionId),
                         trajectoryJson = null,
                         trajectoryError = null,
                         activityLine = "已读到本轮轨迹",

@@ -1,16 +1,23 @@
 package com.luckyagent.android.ui.screens
 
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.ProgressBar
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.luckyagent.android.BuildConfig
 import io.flutter.embedding.android.FlutterTextureView
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
@@ -24,29 +31,42 @@ internal fun FlutterTaskHost(
     onOpenResult: () -> Unit,
     onFallback: () -> Unit,
     modifier: Modifier,
+    onAction: (String, String) -> Unit = { _, _ -> },
 ) {
+    val overlay = remember { mutableStateOf<(() -> Unit)?>(null) }
+    BackHandler(enabled = overlay.value != null) { overlay.value?.invoke() }
+    val action = rememberUpdatedState(onAction)
     val open = rememberUpdatedState(onOpenResult)
     val fallback = rememberUpdatedState(onFallback)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            TaskFrame(context, lifecycle, { open.value() }, { fallback.value() })
+            TaskFrame(
+                context, lifecycle, { open.value() }, { fallback.value() },
+                { name, value -> action.value(name, value) },
+                { overlay.value = it },
+            )
         },
         update = { it.update(snapshot) },
         onRelease = { it.release() },
     )
 }
 
-// One read-only engine per visit. It never owns the Activity, back stack or connection.
+private val activeVisits = FlutterVisits()
+
+// One engine per visit. It never owns the Activity, back stack or connection.
 private class TaskFrame(
     context: Context,
     private val lifecycle: Lifecycle,
     private val open: () -> Unit,
     private val fallback: () -> Unit,
+    private val action: (String, String) -> Unit,
+    private val setOverlay: ((() -> Unit)?) -> Unit,
 ) : FrameLayout(context), FlutterUiDisplayListener {
     private val prefs = context.getSharedPreferences("m1_flutter", Context.MODE_PRIVATE)
-    private val loading = ProgressBar(context).apply { contentDescription = "正在打开任务详情" }
+    private val loading = ProgressBar(context).apply { contentDescription = "正在打开页面" }
+    private var lease: FlutterVisits.Lease? = null
     private var engine: FlutterEngine? = null
     private var view: FlutterView? = null
     private var channel: MethodChannel? = null
@@ -56,7 +76,14 @@ private class TaskFrame(
     private var firstFrame = false
     private var ready = false
     private var closed = false
-    private val timeout = Runnable { fail() }
+    private var waitStartedAt = 0L
+    private val timeout = Runnable {
+        if (BuildConfig.DEBUG) {
+            val elapsed = SystemClock.uptimeMillis() - waitStartedAt
+            Log.w("FlutterTaskHost", "elapsed=$elapsed ready=$ready firstFrame=$firstFrame rendered=$rendered version=$version")
+        }
+        fail()
+    }
     private val observer = LifecycleEventObserver { _, event ->
         val life = engine?.lifecycleChannel ?: return@LifecycleEventObserver
         when (event) {
@@ -71,7 +98,13 @@ private class TaskFrame(
     fun update(data: Map<String, Any>) {
         if (closed || snapshot == data) return
         // A stream of refreshes must not keep postponing a stalled frame's deadline.
-        if (version == 0 || (firstFrame && rendered == version)) postDelayed(timeout, 5000)
+        if (version == 0 || (firstFrame && rendered == version)) {
+            // Software-rendered emulators can take several seconds to compile the first debug frame.
+            val debugWorkspaceStart = BuildConfig.DEBUG && version == 0 && data.containsKey("page") &&
+                (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
+            waitStartedAt = SystemClock.uptimeMillis()
+            postDelayed(timeout, if (debugWorkspaceStart) 25_000L else 5_000L)
+        }
         snapshot = data
         version++
         if (engine == null) {
@@ -89,7 +122,9 @@ private class TaskFrame(
 
     private fun start() {
         // Write before loading native code so a failed engine cannot trap the next launch.
+        if (lease != null) return
         if (!prefs.edit().putBoolean("in_progress", true).commit()) return fail()
+        lease = activeVisits.acquire()
         val runtime = FlutterEngine(context.applicationContext, null, false)
         engine = runtime
         val flutter = FlutterView(context, FlutterTextureView(context))
@@ -111,6 +146,18 @@ private class TaskFrame(
                 "rendered" -> if (call.arguments == version) {
                     rendered = version
                     confirm()
+                }
+                "overlay" -> setOverlay(
+                    if (call.arguments == true) ({ bridge.invokeMethod("back", null) }) else null,
+                )
+                "action" -> {
+                    val args = call.arguments as? Map<*, *> ?: return@setMethodCallHandler
+                    if (snapshot?.containsKey("page") == true && args["version"] == version && rendered == version) {
+                        action(
+                            args["name"] as? String ?: return@setMethodCallHandler,
+                            args["value"] as? String ?: return@setMethodCallHandler,
+                        )
+                    }
                 }
                 "openResult" -> if (call.arguments == version && rendered == version &&
                     snapshot?.get("canOpen") == true) open()
@@ -148,11 +195,12 @@ private class TaskFrame(
         closed = true
         removeCallbacks(timeout)
         lifecycle.removeObserver(observer)
+        setOverlay(null)
         channel?.setMethodCallHandler(null)
         view?.removeOnFirstFrameRenderedListener(this)
         view?.detachFromFlutterEngine()
         engine?.lifecycleChannel?.appIsDetached()
         engine?.destroy()
-        prefs.edit().remove("in_progress").apply()
+        if (activeVisits.release(lease)) prefs.edit().remove("in_progress").apply()
     }
 }
