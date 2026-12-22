@@ -33,10 +33,21 @@ private fun AppUiState.chatPanelLinks(): Map<SessionCardKind, String> {
     )
 }
 
-// Keep the most recent rows within a bounded per-frame payload. Older or rich
-// content always has an explicit entry point to the complete native timeline.
-internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap {
-    val timeline = buildTimeline(state.bubbles)
+// Start at the live tail, an older page boundary, or a selected search result.
+// The full timeline remains in Kotlin while each snapshot stays bounded.
+internal fun chatHistorySnapshot(
+    state: AppUiState,
+    timeline: List<ChatTimelineItem> = buildTimeline(state.bubbles),
+    before: String? = null,
+    anchor: String? = null,
+): Map<String, Any> = buildMap {
+    val position = anchor?.let { key -> timeline.indexOfFirst { it.key == key } } ?: -1
+    val boundary = before?.let { key -> timeline.indexOfFirst { it.key == key } } ?: -1
+    val end = when {
+        position >= 0 -> position + 1
+        boundary >= 0 -> boundary
+        else -> timeline.size
+    }
     val dates = dateRows(
         timeline.map { it.key },
         timeline.map { messageDay((it as? ChatTimelineItem.Message)?.bubble?.createdAt) },
@@ -46,20 +57,20 @@ internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap
     }
     val rows = mutableListOf<Map<String, Any>>()
     var remaining = 96 * 1024
-    for (item in timeline.asReversed()) {
+    for (index in end - 1 downTo 0) {
         if (rows.size >= 160 || remaining <= 0) break
+        val item = timeline[index]
         val row = buildMap<String, Any> {
             put("key", item.key)
             when (item) {
                 is ChatTimelineItem.Process -> {
                     put("role", "process")
                     put("body", if (item.steps.isEmpty()) "处理过程" else "处理过程 · ${item.steps.size} 步")
-                    put("native", true)
                 }
                 is ChatTimelineItem.Message -> {
                     val bubble = item.bubble
                     val content = bubble.content.take(24 * 1024)
-                    val rich = bubble.contentTruncated || content.length < bubble.content.length
+                    val clipped = bubble.contentTruncated || content.length < bubble.content.length
                     dates[item.key]?.let { put("date", it) }
                     put("summary", messageRunSummary(bubble))
                     if (bubble === latest && !bubble.streaming) {
@@ -69,7 +80,8 @@ internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap
                     put("role", bubble.role)
                     put("id", bubble.id)
                     put("body", content)
-                    put("native", rich)
+                    put("full", clipped)
+                    put("native", clipped)
                     put("markdown", content.contains(markdownPreview))
                     bubble.openUi?.takeIf { it.nodes.isNotEmpty() }?.let { tree ->
                         val title = tree.nodes.firstNotNullOfOrNull {
@@ -101,7 +113,11 @@ internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap
         rows.add(row)
     }
     put("rows", rows.asReversed())
-    put("clipped", rows.size < timeline.size)
+    put("clipped", rows.size < end)
+    put("olderKey", rows.lastOrNull()?.get("key") ?: "")
+    put("newer", end < timeline.size)
+    put("window", before.orEmpty())
+    put("searchHit", anchor.orEmpty())
     put("more", state.historyHasMore)
     put("loading", state.historyLoading || state.historyRefreshing || state.historyLoadingMore)
     put("responding", state.isResponding)

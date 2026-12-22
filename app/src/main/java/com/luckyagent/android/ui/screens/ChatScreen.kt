@@ -1703,12 +1703,36 @@ private fun ChatConversation(
     val latestDisplayRows by key(listState) { rememberUpdatedState(displayRows) }
     UserChatScrollEffect(listState) { followLatest = it && !sessionSearchOpen }
     val scrollScope = rememberCoroutineScope()
+    val openSessionSearch: () -> Unit = {
+        if (!sessionSearchOpen) {
+            searchReturnIndex = listState.firstVisibleItemIndex
+            searchReturnOffset = listState.firstVisibleItemScrollOffset
+            searchReturnRowKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
+            searchReturnFollowLatest = followLatest
+            followLatest = false
+            sessionSearchOpen = true
+        }
+    }
     val closeSessionSearch: () -> Unit = {
         sessionSearchOpen = false
         followLatest = searchReturnFollowLatest
-        if (!followLatest) scrollScope.launch {
+        if (!trial.enabled && !followLatest) scrollScope.launch {
             val (index, offset) = searchReturnPosition(latestDisplayRows)
             listState.scrollToItem(index, offset)
+        }
+    }
+    val stepSessionSearch: (Int) -> Unit = { delta ->
+        if (searchHits.isNotEmpty()) {
+            val current = searchHits.indexOfFirst { it.rowKey == activeHitId }.coerceAtLeast(0)
+            selectedSearchRowKey = searchHits[Math.floorMod(current + delta, searchHits.size)].rowKey
+        }
+    }
+    val openNavigation = LocalOpenNavigationDrawer.current
+    var flutterHoldActive by remember(searchIdentity) { mutableStateOf(false) }
+    LaunchedEffect(visible, trial.enabled) {
+        if ((!visible || !trial.enabled) && flutterHoldActive) {
+            flutterHoldActive = false
+            onCancelVoice()
         }
     }
     // System back closes in-session search first instead of leaving the app.
@@ -1717,6 +1741,108 @@ private fun ChatConversation(
     Column(
         modifier.fillMaxSize(),
     ) {
+        if (trial.enabled) {
+            val search = if (sessionSearchOpen) buildMap<String, Any> {
+                put("query", sessionSearchQuery)
+                put("tab", sessionSearchTab.name)
+                put("label", activeSearchHit?.label.orEmpty())
+                activeHitId?.let { put("key", it) }
+                put("count", searchHits.size)
+                put("position", searchHits.indexOfFirst { it.rowKey == activeHitId } + 1)
+                put("retry", searchHistoryStatus == SearchHistoryStatus.Incomplete)
+                put("status", when {
+                    sessionSearchQuery.isBlank() -> "输入关键词"
+                    searchHistoryStatus == SearchHistoryStatus.Incomplete -> "${searchHits.size} 条，历史搜索未完成"
+                    searchMatches == null -> "搜索中…"
+                    searchHistoryStatus == SearchHistoryStatus.Loading -> "${searchHits.size} 条，继续搜索历史…"
+                    searchHits.isEmpty() -> "没有结果（已搜完）"
+                    else -> "${searchHits.size} 条（已搜完）"
+                })
+            } else emptyMap()
+            FlutterChat(
+                state, vm, trial, visible,
+                recording = if (isRecordingVoice) FlutterChatRecording(recordingId, recordingElapsedSec, voicePaused) else null,
+                captureHint = captureHint,
+                voiceLocked = voiceLocked,
+                voicePhase = holdPhase.name,
+                voiceLockProgress = lockProgress,
+                timeline = timeline,
+                chrome = FlutterChatChrome(showSessionMenu, openNavigation != null, search) { name, value ->
+                    when (name) {
+                        "topSessions" -> if (showSessionMenu) onOpenSessions()
+                        "topNavigation" -> openNavigation?.invoke()
+                        "topNew" -> onNewSession()
+                        "topSettings" -> onOpenSettings()
+                        "topCanvas" -> vm.navigate(AppDestination.Background)
+                        "topConnect" -> if (state.settings.apiBase.isBlank() && value != "force") onOpenSettings()
+                            else vm.connectSocket(force = true)
+                        "topBrowser" -> {
+                            val url = com.luckyagent.android.ui.components.typedBrowserUrl(value)
+                            if (url == null || !com.luckyagent.android.ui.components.openSystemBrowser(context, url)) {
+                                scrollScope.launch { snackbarHostState.showSnackbar(
+                                    if (url == null) "这不是一个网页地址" else "没有可以打开网页的浏览器",
+                                ) }
+                            }
+                        }
+                        "searchOpen" -> openSessionSearch()
+                        "searchClose" -> if (sessionSearchOpen) closeSessionSearch()
+                        "searchQuery" -> if (sessionSearchOpen) {
+                            sessionSearchQuery = value.take(1024)
+                            selectedSearchRowKey = null
+                        }
+                        "searchTab" -> if (sessionSearchOpen) {
+                            com.luckyagent.android.ui.util.SessionSearchTab.entries.firstOrNull { it.name == value }?.let {
+                                sessionSearchTab = it
+                                selectedSearchRowKey = null
+                            }
+                        }
+                        "searchStep" -> if (sessionSearchOpen) {
+                            value.toIntOrNull()?.takeIf { it == -1 || it == 1 }?.let(stepSessionSearch)
+                        }
+                        "searchRetry" -> if (sessionSearchOpen && searchHistoryStatus == SearchHistoryStatus.Incomplete) {
+                            searchHistoryRetry++
+                        }
+                    }
+                },
+                onCapture = { action ->
+                    when (action) {
+                        "camera" -> onCameraCapture()
+                        "photos" -> onVisualPick()
+                        "files" -> onFilePick()
+                        "voice" -> onVoiceCapture()
+                        "voicePause" -> onPauseVoice()
+                        "voiceSend" -> onStopVoice()
+                        "voiceCancel" -> onCancelVoice()
+                    }
+                },
+                onGesture = { action, value ->
+                    when (action) {
+                        "voiceHold" -> if (!voiceLocked) {
+                            FlutterVoiceGesture.from(value)?.let { gesture ->
+                                if (!micGranted) onVoiceCapture()
+                                else {
+                                    flutterHoldActive = true
+                                    onHoldTalk(gesture.phase, gesture.progress, true)
+                                }
+                            }
+                        }
+                        "voiceRelease" -> if (flutterHoldActive) {
+                            flutterHoldActive = false
+                            if (!voiceLocked) FlutterVoiceGesture.from(value)?.let { gesture ->
+                                onHoldRelease(gesture.phase, true)
+                            } ?: onCancelVoice()
+                        }
+                        "voiceHoldCancel" -> if (flutterHoldActive) {
+                            flutterHoldActive = false
+                            if (!voiceLocked) onCancelVoice()
+                        }
+                    }
+                },
+                onSpeak = { messageSpeaker.speak(it) },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
+            return@Column
+        }
         ChatTopBar(
             trial = trial,
             state = state,
@@ -1734,28 +1860,14 @@ private fun ChatConversation(
                 sessionSearchQuery = it
                 selectedSearchRowKey = null
             },
-            onOpenSearch = {
-                if (!sessionSearchOpen) {
-                    searchReturnIndex = listState.firstVisibleItemIndex
-                    searchReturnOffset = listState.firstVisibleItemScrollOffset
-                    searchReturnRowKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
-                    searchReturnFollowLatest = followLatest
-                    followLatest = false
-                    sessionSearchOpen = true
-                }
-            },
+            onOpenSearch = openSessionSearch,
             onCloseSearch = closeSessionSearch,
             searchTab = sessionSearchTab,
             onSearchTab = {
                 sessionSearchTab = it
                 selectedSearchRowKey = null
             },
-            onSearchStep = { delta ->
-                if (searchHits.isNotEmpty()) {
-                    val current = searchHits.indexOfFirst { it.rowKey == activeHitId }.coerceAtLeast(0)
-                    selectedSearchRowKey = searchHits[Math.floorMod(current + delta, searchHits.size)].rowKey
-                }
-            },
+            onSearchStep = stepSessionSearch,
         )
         val proactiveBanner = state.proactiveBanners.firstOrNull()
         if (proactiveBanner != null) {
@@ -1764,29 +1876,6 @@ private fun ChatConversation(
                 onOpen = { vm.openProactiveBanner(proactiveBanner) },
                 onDismiss = { vm.dismissProactiveBanner(proactiveBanner) },
             )
-        }
-        if (trial.enabled && state.supportsFlutterChat() && !sessionSearchOpen &&
-            !showModelSheet && !showThinkingSheet && !showAttachmentOptions
-        ) {
-            FlutterChat(
-                state, vm, trial, visible,
-                recording = if (isRecordingVoice) FlutterChatRecording(recordingId, recordingElapsedSec, voicePaused) else null,
-                captureHint = captureHint,
-                onCapture = { action ->
-                    when (action) {
-                        "camera" -> onCameraCapture()
-                        "photos" -> onVisualPick()
-                        "files" -> onFilePick()
-                        "voice" -> onVoiceCapture()
-                        "voicePause" -> onPauseVoice()
-                        "voiceSend" -> onStopVoice()
-                        "voiceCancel" -> onCancelVoice()
-                    }
-                },
-                onSpeak = { messageSpeaker.speak(it) },
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            )
-            return@Column
         }
         val workCard = remember(
             state.focusedWorkCardId,

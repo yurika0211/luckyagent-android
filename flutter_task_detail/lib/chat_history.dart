@@ -38,6 +38,13 @@ class _ChatHistoryState extends State<ChatHistory> {
   @override
   void didUpdateWidget(ChatHistory oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final data = widget.data;
+    if (oldWidget.data['window'] != data['window'] ||
+        oldWidget.data['searchHit'] != data['searchHit']) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && controller.hasClients) controller.jumpTo(0);
+      });
+    }
     scheduleRead();
   }
 
@@ -47,7 +54,9 @@ class _ChatHistoryState extends State<ChatHistory> {
           !controller.hasClients ||
           controller.offset > 1 ||
           rows.isEmpty ||
-          widget.data['loading'] == true) return;
+          widget.data['loading'] == true ||
+          widget.data['newer'] == true ||
+          (widget.data['searchHit'] as String? ?? '').isNotEmpty) return;
       final key = rows.last['key'] as String;
       if (lastRead == key || key == widget.data['cursor']) return;
       lastRead = key;
@@ -245,7 +254,7 @@ class _ChatHistoryState extends State<ChatHistory> {
     final theme = Theme.of(context);
     final media = (row['media'] as List? ?? const []).cast<Map>();
     final actionable = !live && (body.isNotEmpty || media.isNotEmpty);
-    final native = row['native'] == true || row['interrupted'] == true;
+    final full = row['full'] == true || row['native'] == true;
     final summary = row['summary'] as String? ?? '';
     final expandedActions = row['actions'] == true;
     Widget button(
@@ -288,7 +297,7 @@ class _ChatHistoryState extends State<ChatHistory> {
         if (unread) const Center(child: StateNotice('以下为未读消息')),
         if (process)
           TextButton.icon(
-            onPressed: () => widget.action('native'),
+            onPressed: () => widget.action('historyProcess', row['key']),
             icon: const Icon(Icons.expand_more),
             label: Text(body),
           )
@@ -361,7 +370,7 @@ class _ChatHistoryState extends State<ChatHistory> {
               ),
             ),
           ),
-          if ((latest && actionable) || native)
+          if ((latest && actionable) || full)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Wrap(
@@ -391,10 +400,10 @@ class _ChatHistoryState extends State<ChatHistory> {
                       ),
                     ],
                   ],
-                  if (native)
+                  if (full)
                     TextButton(
-                      onPressed: () => widget.action('native'),
-                      child: const Text('在原版查看'),
+                      onPressed: () => widget.action('historyFull', row['id']),
+                      child: const Text('查看全文'),
                     ),
                 ],
               ),
@@ -437,10 +446,13 @@ class _ChatHistoryState extends State<ChatHistory> {
         else
           Wrap(
             children: [
-              if (data['clipped'] == true)
+              if (data['clipped'] == true &&
+                  data['olderKey'] != '' &&
+                  (data['searchHit'] as String? ?? '').isEmpty)
                 TextButton(
-                  onPressed: () => widget.action('native'),
-                  child: const Text('在原版查看更早消息'),
+                  onPressed: () =>
+                      widget.action('historyOlder', data['olderKey'] ?? ''),
+                  child: const Text('查看更早消息'),
                 )
               else if (data['more'] == true)
                 TextButton(
@@ -458,7 +470,10 @@ class _ChatHistoryState extends State<ChatHistory> {
   Widget build(BuildContext context) {
     final data = widget.data;
     final messages = rows;
+    final searching = (data['searchHit'] as String? ?? '').isNotEmpty;
     final pending = data['responding'] == true &&
+        data['newer'] != true &&
+        !searching &&
         !messages.any((message) => message['live'] == true);
     final lastAssistant = messages.lastIndexWhere(
       (row) => row['role'] == 'assistant' && row['body'] != '',
@@ -510,16 +525,42 @@ class _ChatHistoryState extends State<ChatHistory> {
                         ),
                         itemCount: messages.length + 2,
                         itemBuilder: (context, index) {
-                          if (index == 0)
+                          if (index == 0) {
+                            if (data['newer'] == true && !searching) {
+                              return Wrap(
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          widget.action('historyNewer'),
+                                      child: const Text('查看较新消息'),
+                                    ),
+                                    TextButton(
+                                      onPressed: () =>
+                                          widget.action('historyTail'),
+                                      child: const Text('回到最新'),
+                                    ),
+                                  ]);
+                            }
                             return pending
                                 ? const StateNotice('正在回复…')
                                 : const SizedBox.shrink();
+                          }
                           if (index > messages.length) return older();
                           final i = messages.length - index;
                           final row = messages[i];
                           return KeyedSubtree(
                             key: ValueKey(row['key']),
-                            child: Padding(
+                            child: Container(
+                              decoration: data['searchHit'] == row['key']
+                                  ? BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primaryContainer
+                                          .withValues(alpha: .32),
+                                      borderRadius: BorderRadius.circular(9),
+                                    )
+                                  : null,
                               padding: EdgeInsets.only(
                                 top: i == 0 ? 2 : 12,
                                 bottom: 2,

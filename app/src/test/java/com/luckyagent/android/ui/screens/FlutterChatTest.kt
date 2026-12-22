@@ -3,11 +3,43 @@ package com.luckyagent.android.ui.screens
 import com.luckyagent.android.data.api.MediaAttachment
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
+import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.PendingMedia
+import com.luckyagent.android.ui.util.HoldTalkPhase
 import org.junit.Assert.*
 import org.junit.Test
 
 class FlutterChatTest {
+    @Test fun navigateLoadedHistoryAcrossBoundedPagesAndAnchorSearch() {
+        val bubbles = (0 until 340).map { ChatBubble("message-$it", "user", "Text $it") }
+        val state = AppUiState(bubbles = bubbles)
+        fun ids(snapshot: Map<String, Any>) = (snapshot["rows"] as List<*>).map { (it as Map<*, *>)["id"] }
+        val latest = chatHistorySnapshot(state)
+        assertEquals(160, ids(latest).size)
+        assertEquals("message-339", ids(latest).last())
+        val older = chatHistorySnapshot(state, before = latest["olderKey"] as String)
+        assertEquals("message-179", ids(older).last())
+        assertEquals(true, older["newer"])
+        assertEquals("message-4", ids(chatHistorySnapshot(state, anchor = "message-4")).last())
+    }
+
+    @Test fun completeTextPagesPreserveUnicodeAndOriginalOrder() {
+        val text = "a".repeat(12 * 1024 - 1) + "🙂 and the end"
+        val pageOne = chatDetailText(text, 0)
+        val pageTwo = chatDetailText(text, 1)
+        assertEquals(2, pageOne["pages"])
+        assertEquals(text, (pageOne["body"] as String) + (pageTwo["body"] as String))
+        assertTrue((pageTwo["body"] as String).startsWith("🙂"))
+    }
+
+    @Test fun holdGestureUsesAndroidThresholdsForCancelAndLock() {
+        assertEquals(HoldTalkPhase.Holding, FlutterVoiceGesture.from("0,0")?.phase)
+        assertEquals(HoldTalkPhase.CancelArmed, FlutterVoiceGesture.from("-73,-3")?.phase)
+        assertEquals(HoldTalkPhase.Locking, FlutterVoiceGesture.from("0,-100")?.phase)
+        assertEquals(1f, FlutterVoiceGesture.from("0,-100")?.progress)
+        assertNull(FlutterVoiceGesture.from("NaN,0"))
+    }
+
     @Test fun acceptOnlyFreshInputButAllowIdenticalSubmissions() {
         val input = ChatInput()
         assertEquals("same", input.accept("2\nsame"))

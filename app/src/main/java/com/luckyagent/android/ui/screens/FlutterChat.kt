@@ -39,10 +39,6 @@ internal class ChatTrial(private val context: Context) {
     }
 }
 
-internal fun AppUiState.supportsFlutterChat() =
-    !luckyActive && luckyPending.isEmpty() && !composerExpanding && composerExpandError == null &&
-        !commandExecuting && outboundQueue.none { it.status == OutboundQueueStatus.Failed }
-
 internal fun AppUiState.matchesChat(start: AppUiState) =
     destination == AppDestination.Chat && taskConnection == start.taskConnection &&
         settings.sessionId == start.settings.sessionId && settings.sameTaskConnection(start.settings) &&
@@ -73,7 +69,13 @@ internal fun FlutterChat(
     visible: Boolean,
     recording: FlutterChatRecording?,
     captureHint: String?,
+    voiceLocked: Boolean,
+    voicePhase: String,
+    voiceLockProgress: Float,
+    chrome: FlutterChatChrome,
+    timeline: List<ChatTimelineItem>,
     onCapture: (String) -> Unit,
+    onGesture: (String, String) -> Unit,
     onSpeak: (String) -> Unit,
     modifier: Modifier,
 ) {
@@ -84,6 +86,14 @@ internal fun FlutterChat(
         val approvals = rememberFlutterApprovalActions(state, vm, trial)
         var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
         var showContext by remember { mutableStateOf(false) }
+        var showModels by remember { mutableStateOf(false) }
+        var historyPages by remember { mutableStateOf<List<String>>(emptyList()) }
+        var fullMessage by remember { mutableStateOf<String?>(null) }
+        var processKey by remember { mutableStateOf<String?>(null) }
+        var stepId by remember { mutableStateOf<String?>(null) }
+        var stepField by remember { mutableStateOf("body") }
+        var detailPage by remember { mutableIntStateOf(0) }
+        var processListPage by remember { mutableIntStateOf(0) }
         var mediaPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
         mediaPreview?.let { (kind, id) ->
             FlutterChatMediaViewer(state, vm, kind, id) { mediaPreview = null }
@@ -107,10 +117,27 @@ internal fun FlutterChat(
             state.dismissedWorkCardIds, state.settings.showSessionCard, state.hiddenSessionCards,
             state.historyHasMore, state.historyLoading, state.historyRefreshing, state.historyLoadingMore,
             state.isResponding, state.readCursorMessageId, state.showingOfflineCache, state.activityLine,
-        ) { chatHistorySnapshot(state) }
+            timeline, historyPages, chrome.search["key"],
+        ) { chatHistorySnapshot(state, timeline, historyPages.lastOrNull(), chrome.search["key"] as? String) }
+        val flow = remember(timeline, processKey) {
+            timeline.filterIsInstance<ChatTimelineItem.Process>().singleOrNull { it.key == processKey }
+        }
+        val banner = state.proactiveBanners.firstOrNull()
+        val recap = state.sessionRecap?.takeIf {
+            it.sessionId == state.settings.sessionId && it.endpoint == state.settings.apiBase
+        }?.text?.take(12 * 1024).orEmpty()
         val thumbnails = flutterChatThumbnails(state, state.flutterMediaHeaders())
         val snapshot = mapOf(
             "page" to "chat",
+            "chrome" to state.chatChromeSnapshot(chrome),
+            "banner" to banner?.let { mapOf(
+                "id" to it.recommendationId, "title" to it.safeTitle.take(200), "summary" to it.safeSummary.take(1200),
+            ) }.orEmpty(),
+            "recap" to recap,
+            "models" to if (showModels) state.flutterModels() else emptyMap(),
+            "composerStatus" to state.flutterComposerStatus(),
+            "process" to (flow?.let { flutterProcessDetail(state, it, stepId, stepField, detailPage, processListPage) }.orEmpty()),
+            "fullMessage" to (fullMessage?.let { chatMessageDetail(state, it, detailPage) }.orEmpty()),
             "composerOpacity" to state.settings.composerOpacity,
             "contextVisible" to showsContextRing(state.settings.connectionMode, state.socketState),
             "contextLabel" to (usage?.let { TokenFormat.compact(it.totalTokens) } ?: "—"),
@@ -132,6 +159,9 @@ internal fun FlutterChat(
             "thumbnails" to thumbnails,
             "mediaBatch" to state.pendingMedia.flutterBatchId(),
             "recording" to recording?.snapshot().orEmpty(),
+            "voiceLocked" to voiceLocked,
+            "voicePhase" to voicePhase,
+            "voiceLockProgress" to voiceLockProgress,
             "captureHint" to captureHint.orEmpty(),
             "sessionCard" to state.settings.showSessionCard,
             "luckyAvailable" to showsLuckyComposer(state.settings.connectionMode, state.socketState),
@@ -152,12 +182,90 @@ internal fun FlutterChat(
                 val current = vm.ui.value
                 if (!trial.enabled || !vm.chatCurrent(state)) return@action
                 when (name.substringBefore(':')) {
+                    "topSessions", "topNavigation", "topNew", "topSettings", "topCanvas", "topConnect", "topBrowser",
+                    "searchOpen", "searchClose", "searchQuery", "searchTab", "searchStep", "searchRetry" ->
+                        if (visible) chrome.onAction(name, value)
+                    "bannerOpen", "bannerDismiss" -> if (visible && banner != null &&
+                        banner.recommendationId == value && current.proactiveBanners.firstOrNull() == banner
+                    ) {
+                        if (name == "bannerOpen") vm.openProactiveBanner(banner)
+                        else vm.dismissProactiveBanner(banner)
+                    }
+                    "modelOpen" -> if (visible) {
+                        showModels = true
+                        vm.loadModels()
+                        vm.loadModelEffort()
+                    }
+                    "modelDismiss" -> showModels = false
+                    "modelRetry" -> if (visible && showModels) vm.loadModels(force = true)
+                    "effortRetry" -> if (visible && showModels) vm.loadModelEffort(force = true)
+                    "modelSelect" -> if (visible && showModels) current.selectFlutterModel(vm, value)
+                    "effortSelect" -> if (visible && showModels && !current.modelEffortSaving &&
+                        current.modelEffort?.supported == true && value in current.modelEffort.options
+                    ) vm.setModelEffort(value)
+                    "queueRetry", "queueRestore", "queueRemove", "luckyCommand", "luckyRetry" ->
+                        if (visible) current.handleFlutterComposerAction(vm, name, value)
+                    "historyOlder" -> if (visible && chrome.search["key"] == null &&
+                        history["clipped"] == true && value.isNotBlank() && value == history["olderKey"]
+                    ) historyPages = historyPages + value
+                    "historyNewer" -> if (visible) historyPages = historyPages.dropLast(1)
+                    "historyTail", "historyRefresh" -> if (visible) {
+                        historyPages = emptyList()
+                        if (name == "historyRefresh") handleHistoryAction(current, vm, name, value)
+                    }
+                    "historyFull" -> if (visible && current.bubbles.any { it.id == value }) {
+                        processKey = null
+                        fullMessage = value
+                        detailPage = 0
+                    }
+                    "historyProcess" -> if (visible && timeline.any { it is ChatTimelineItem.Process && it.key == value }) {
+                        fullMessage = null
+                        processKey = value
+                        stepId = null
+                        stepField = "body"
+                        detailPage = 0
+                        processListPage = 0
+                    }
+                    "processStep" -> if (visible && flow?.steps?.any { it.id == value } == true) {
+                        stepId = value
+                        stepField = "body"
+                        detailPage = 0
+                    }
+                    "processList" -> if (visible) stepId = null
+                    "processListPage" -> if (visible && processKey != null && stepId == null) {
+                        value.toIntOrNull()?.takeIf { it >= 0 }?.let { processListPage = it }
+                    }
+                    "processField" -> if (visible && stepId != null && value in listOf("body", "args", "result")) {
+                        stepField = value
+                        detailPage = 0
+                    }
+                    "processTask" -> if (visible && flow != null &&
+                        collabTasksForTurn(flow.steps, current.tasks, current.settings.sessionId).any { it.id == value }
+                    ) {
+                        vm.focusWorkCard(value, background = false)
+                        vm.selectTask(value)
+                        vm.navigate(AppDestination.Tasks)
+                    }
+                    "detailPage" -> if (visible && (fullMessage != null || stepId != null)) {
+                        value.toIntOrNull()?.takeIf { it >= 0 }?.let { detailPage = it }
+                    }
+                    "detailLoad" -> if (visible && value == (fullMessage ?: stepId)) {
+                        current.bubbles.singleOrNull { it.id == value }?.let(vm::expandTruncatedMessage)
+                    }
+                    "detailDismiss" -> {
+                        processKey = null
+                        fullMessage = null
+                        stepId = null
+                        detailPage = 0
+                    }
                     "approval", "approvalDetails", "approvalSecure", "approvalRetry" ->
                         if (visible && current.settings.connectionMode != "standalone") approvals.handle(name, value)
                     "edit", "send", "sendMedia" -> {
                         val text = input.accept(value) ?: return@action
                         vm.updateComposer(text)
-                        if (recording == null && current.supportsFlutterChat() && current.acceptsFlutterSend(name)) {
+                        if (visible && recording == null && !current.commandExecuting &&
+                            !current.composerExpanding && current.acceptsFlutterSend(name)
+                        ) {
                             vm.sendComposer()
                             vm.persistComposerDraft()
                         }
@@ -177,6 +285,9 @@ internal fun FlutterChat(
                     "voicePause", "voiceSend", "voiceCancel" -> if (visible && value == recording?.id?.toString()) {
                         onCapture(name)
                     }
+                    "voiceHold", "voiceRelease", "voiceHoldCancel" -> if (visible &&
+                        current.settings.connectionMode != "standalone"
+                    ) onGesture(name, value)
                     "mediaRemove", "mediaRetry", "mediaPreview" -> {
                         val item = current.pendingMedia.singleOrNull { it.id == value } ?: return@action
                         when (name) {
