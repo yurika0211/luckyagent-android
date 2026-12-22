@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LuckyAgent" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowBackground">@color/clover_bg</item>
+        <item name="android:colorPrimary">@color/clover_accent</item>
+    </style>
+
+    <!-- Covers only the gap before the first Compose frame. It does not wait for the session API. -->
+    <style name="Theme.LuckyAgent.Starting" parent="Theme.LuckyAgent">
+        <item name="android:windowBackground">@drawable/splash_window</item>
+    </style>
+</resources>

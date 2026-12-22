@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -32,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -43,14 +45,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.luckyagent.android.ui.theme.CloverBgSide
-import com.luckyagent.android.ui.theme.CloverLine
-import com.luckyagent.android.ui.theme.CloverText2
+import com.luckyagent.android.ui.theme.CloverTheme
 import org.json.JSONObject
 
 private const val RENDER_TIMEOUT_MS = 3_000L
 
 private val BRIDGE_KEY = "mermaid-bridge".hashCode()
+private val RENDER_KEY = "mermaid-render-key".hashCode()
 
 /**
  * Draws one mermaid block with the bundled mermaid 11 build.
@@ -70,9 +71,13 @@ internal fun MermaidView(source: String) {
         SourceBlock(source)
         return
     }
-    val background = CloverBgSide.toArgb()
-    val foreground = CloverText2.toArgb()
-    val line = CloverLine.toArgb()
+    val colors = CloverTheme.colors
+    val isDark = CloverTheme.isDark
+    val background = colors.surfaceAlt.toArgb()
+    val raised = colors.surfaceElevated.toArgb()
+    val accentSoft = colors.accentSoft.toArgb()
+    val foreground = colors.text.toArgb()
+    val line = colors.borderStrong.toArgb()
     val density = LocalDensity.current
     val heightModifier = if (heightPx > 0) {
         val dp = with(density) { heightPx.toDp() }.coerceAtMost(480.dp)
@@ -87,13 +92,16 @@ internal fun MermaidView(source: String) {
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .then(heightModifier)
-            .background(CloverBgSide, RoundedCornerShape(8.dp))
-            .border(1.dp, CloverLine, RoundedCornerShape(8.dp))
+            .background(colors.surfaceAlt, RoundedCornerShape(8.dp))
+            .border(1.dp, colors.border, RoundedCornerShape(8.dp))
             .verticalScroll(rememberScrollState()),
     ) {
         MermaidWebView(
             source = source,
+            isDark = isDark,
             background = background,
+            raised = raised,
+            accentSoft = accentSoft,
             foreground = foreground,
             line = line,
             zoomable = false,
@@ -107,22 +115,26 @@ internal fun MermaidView(source: String) {
     if (expanded) {
         Dialog(
             onDismissRequest = { expanded = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(CloverBgSide),
+                    .background(colors.surfaceAlt),
             ) {
                 MermaidWebView(
                     source = source,
+                    isDark = isDark,
                     background = background,
+                    raised = raised,
+                    accentSoft = accentSoft,
                     foreground = foreground,
                     line = line,
                     zoomable = true,
                     fit = false,
                     modifier = Modifier
                         .fillMaxSize()
+                        .safeDrawingPadding()
                         .padding(12.dp),
                     onRendered = {},
                     onFailed = { expanded = false },
@@ -132,20 +144,36 @@ internal fun MermaidView(source: String) {
                     onClick = { expanded = false },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
+                        .safeDrawingPadding()
                         .padding(6.dp),
                 ) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭 Mermaid 放大预览")
+                    Icon(Icons.Outlined.Close, contentDescription = "关闭 Mermaid 放大预览", tint = colors.text)
                 }
             }
         }
     }
 }
 
+private data class MermaidRenderSpec(
+    val key: String,
+    val source: String,
+    val isDark: Boolean,
+    val background: Int,
+    val raised: Int,
+    val accentSoft: Int,
+    val foreground: Int,
+    val line: Int,
+    val fit: Boolean,
+)
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun MermaidWebView(
     source: String,
+    isDark: Boolean,
     background: Int,
+    raised: Int,
+    accentSoft: Int,
     foreground: Int,
     line: Int,
     zoomable: Boolean,
@@ -155,6 +183,23 @@ private fun MermaidWebView(
     onFailed: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val renderSpec = remember(source, isDark, background, raised, accentSoft, foreground, line, fit) {
+        MermaidRenderSpec(
+            key = "$source|$isDark|${hex(background)}|${hex(raised)}|${hex(accentSoft)}|${hex(foreground)}|${hex(line)}|$fit",
+            source = source,
+            isDark = isDark,
+            background = background,
+            raised = raised,
+            accentSoft = accentSoft,
+            foreground = foreground,
+            line = line,
+            fit = fit,
+        )
+    }
+    val latestSpec by rememberUpdatedState(renderSpec)
+    val latestOnRendered by rememberUpdatedState(onRendered)
+    val latestOnFailed by rememberUpdatedState(onFailed)
+    val latestOnClick by rememberUpdatedState(onClick)
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -170,15 +215,27 @@ private fun MermaidWebView(
                 }
                 isClickable = false
                 val bridge = MermaidBridge(
-                    onRendered = onRendered,
-                    onFailed = onFailed,
-                    onClick = onClick,
+                    onRendered = { latestOnRendered(it) },
+                    onFailed = { latestOnFailed() },
+                    onClick = { latestOnClick() },
                 )
                 addJavascriptInterface(bridge, "MermaidBridge")
                 setTag(BRIDGE_KEY, bridge)
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String) {
-                        view.render(source, background, foreground, line, fit, bridge)
+                        val current = latestSpec
+                        view.setTag(RENDER_KEY, current.key)
+                        view.render(
+                            current.source,
+                            current.isDark,
+                            current.background,
+                            current.raised,
+                            current.accentSoft,
+                            current.foreground,
+                            current.line,
+                            current.fit,
+                            bridge,
+                        )
                     }
 
                     override fun shouldInterceptRequest(
@@ -194,9 +251,25 @@ private fun MermaidWebView(
             }
         },
         update = { webView ->
+            val current = latestSpec
+            if (webView.getTag(RENDER_KEY) == current.key) return@AndroidView
             val bridge = webView.getTag(BRIDGE_KEY) as? MermaidBridge ?: return@AndroidView
             webView.evaluateJavascript("window.__ready === true") { ready ->
-                if (ready == "true") webView.render(source, background, foreground, line, fit, bridge)
+                if (ready == "true") {
+                    val applied = latestSpec
+                    webView.setTag(RENDER_KEY, applied.key)
+                    webView.render(
+                        applied.source,
+                        applied.isDark,
+                        applied.background,
+                        applied.raised,
+                        applied.accentSoft,
+                        applied.foreground,
+                        applied.line,
+                        applied.fit,
+                        bridge,
+                    )
+                }
             }
         },
         onRelease = { it.destroy() },
@@ -205,7 +278,10 @@ private fun MermaidWebView(
 
 private fun WebView.render(
     source: String,
+    isDark: Boolean,
     background: Int,
+    raised: Int,
+    accentSoft: Int,
     foreground: Int,
     line: Int,
     fit: Boolean,
@@ -213,7 +289,10 @@ private fun WebView.render(
 ) {
     val payload = JSONObject()
         .put("source", source)
+        .put("dark", isDark)
         .put("background", hex(background))
+        .put("raised", hex(raised))
+        .put("accentSoft", hex(accentSoft))
         .put("foreground", hex(foreground))
         .put("line", hex(line))
         .put("fit", fit)
@@ -268,19 +347,20 @@ private fun hex(argb: Int): String = String.format("#%06X", argb and 0xFFFFFF)
 
 @Composable
 private fun SourceBlock(source: String) {
+    val colors = CloverTheme.colors
     SelectionContainer {
         Text(
             text = source,
             style = MaterialTheme.typography.bodySmall.copy(
                 fontFamily = FontFamily.Monospace,
-                color = CloverText2,
+                color = colors.textSecondary,
                 lineHeight = 18.sp,
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp)
-                .background(CloverBgSide, RoundedCornerShape(8.dp))
-                .border(1.dp, CloverLine, RoundedCornerShape(8.dp))
+                .background(colors.surfaceAlt, RoundedCornerShape(8.dp))
+                .border(1.dp, colors.border, RoundedCornerShape(8.dp))
                 .horizontalScroll(rememberScrollState())
                 .padding(10.dp),
         )

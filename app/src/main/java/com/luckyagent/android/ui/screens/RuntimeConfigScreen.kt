@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.ScreenHeader
@@ -16,8 +17,8 @@ import com.luckyagent.android.ui.components.ScreenHeader
 fun RuntimeConfigScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
-            eyebrow = "Runtime",
-            title = "服务器配置",
+            eyebrow = "服务配置",
+            title = appDestinationTitle(AppDestination.RuntimeConfig),
             subtitle = "保存后会影响这台电脑上的服务 · ${state.settings.apiBase.ifBlank { "未设置服务地址" }}",
             onBack = onBack,
         )

@@ -1,5 +1,11 @@
 package com.luckyagent.android.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,7 +33,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.AlertDialog
@@ -39,6 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,14 +66,18 @@ import com.luckyagent.android.data.api.InstalledPlugin
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.CloverCard
+import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.components.DetailDisclosure
 import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
+import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.theme.CloverTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
+    val colors = CloverTheme.colors
     val manager = state.pluginManager
     var query by rememberSaveable(state.settings.apiBase) { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("全部") }
@@ -97,8 +109,8 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
-            eyebrow = "Plugins",
-            title = "插件",
+            eyebrow = "扩展插件",
+            title = appDestinationTitle(com.luckyagent.android.ui.AppDestination.Plugins),
             subtitle = "管理当前 LuckyAgent 服务的扩展能力",
             actions = {
                 IconButton(onClick = vm::refreshPlugins, enabled = !manager.loading && !busy) {
@@ -109,7 +121,7 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                 }
             },
         )
-        if (manager.loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (manager.loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.accent)
         LazyVerticalGrid(
             columns = GridCells.Adaptive(360.dp),
             contentPadding = PaddingValues(16.dp),
@@ -117,13 +129,42 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.weight(1f),
         ) {
+            if (manager.restartRequired) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.warningSoft,
+                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.RestartAlt,
+                                contentDescription = null,
+                                tint = colors.warning,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                "部分插件变更已保存，需重启电脑上的 LuckyAgent 服务后生效。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.warning,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 CloverCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Widgets, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Outlined.Widgets, contentDescription = null, tint = colors.accent)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("已安装插件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("已安装插件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
                             Text(
                                 when {
                                     !manager.loaded -> "正在读取服务端安装列表…"
@@ -131,16 +172,16 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                                     else -> "${manager.plugins.size} 个插件 · ${manager.plugins.count { it.enabled }} 个设为启用"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.textSecondary,
                             )
                         }
                         TextButton(onClick = { openDialog("install") }, enabled = canManage) { Text("安装") }
                     }
-                    Text("插件可提供技能、命令、子 Agent 和 MCP 服务。", style = MaterialTheme.typography.bodyMedium)
+                    Text("插件可提供技能、命令、子智能体和 MCP 服务。", style = MaterialTheme.typography.bodyMedium, color = colors.text)
                     Text(
                         "这里显示已保存的启用设置。安装、更新、启停或卸载后，需要重启 LuckyAgent 服务才能生效。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                     )
                 }
             }
@@ -151,32 +192,32 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                         "update" -> "正在从已记录来源更新插件，请稍候…"
                         else -> "正在保存插件变更…"
                     },
-                    color = MaterialTheme.colorScheme.primary,
+                    color = colors.accent,
                 )
             }
             manager.message?.let { message ->
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.accent)
                 }
             }
             manager.loadError?.let { error ->
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     CloverCard {
-                        Text(if (manager.plugins.isEmpty()) "暂时无法读取插件" else "刷新失败，下面保留上次读取的列表", fontWeight = FontWeight.SemiBold)
-                        Text(error, color = MaterialTheme.colorScheme.error)
+                        Text(if (manager.plugins.isEmpty()) "暂时无法读取插件" else "刷新失败，下面保留上次读取的列表", fontWeight = FontWeight.SemiBold, color = colors.text)
+                        Text(error, color = colors.danger)
                         TextButton(onClick = vm::refreshPlugins, enabled = !manager.loading && !busy) { Text("重试") }
                     }
                 }
             }
             if (dialog == null) manager.operationError?.let { error ->
-                item(span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) }
+                item(span = { GridItemSpan(maxLineSpan) }) { Text(error, color = colors.danger) }
             }
             if (manager.plugins.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = query, onValueChange = { query = it }, singleLine = true,
-                        label = { Text("搜索名称或说明") }, modifier = Modifier.fillMaxWidth(),
-                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    CloverSearchField(
+                        query = query,
+                        onQueryChange = { query = it },
+                        placeholder = "搜索名称、说明、来源或版本",
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("全部", "已启用", "已停用", "异常").forEach { label ->
@@ -227,14 +268,15 @@ private fun InstalledPluginCard(
     onUpdate: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val colors = CloverTheme.colors
     var details by rememberSaveable(plugin.name) { mutableStateOf(false) }
     CloverCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Widgets, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+            Icon(Icons.Outlined.Widgets, contentDescription = null, tint = colors.accent, modifier = Modifier.size(28.dp))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(plugin.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("v${plugin.version}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(plugin.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
+                Text("v${plugin.version}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
             }
             Switch(
                 checked = plugin.enabled,
@@ -243,20 +285,36 @@ private fun InstalledPluginCard(
                 modifier = Modifier.semantics { contentDescription = "${plugin.name} 的启用设置" },
             )
         }
-        if (plugin.description.isNotBlank()) Text(plugin.description, style = MaterialTheme.typography.bodyMedium)
+        if (plugin.description.isNotBlank()) Text(plugin.description, style = MaterialTheme.typography.bodyMedium, color = colors.text)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetaChip(if (plugin.enabled) "设为启用" else "设为停用")
-            MetaChip(if (plugin.trusted) "已信任执行" else if (plugin.requiresTrust) "待授权执行" else "提示词组件")
+            StatusChip(
+                status = if (plugin.enabled) "enabled" else "disabled",
+                label = if (plugin.enabled) "已启用" else "已停用",
+            )
+            StatusChip(
+                status = when {
+                    !plugin.error.isNullOrBlank() -> "error"
+                    plugin.trusted -> "healthy"
+                    plugin.requiresTrust -> "warning"
+                    else -> "unknown"
+                },
+                label = when {
+                    !plugin.error.isNullOrBlank() -> "异常"
+                    plugin.trusted -> "已信任执行"
+                    plugin.requiresTrust -> "待授权执行"
+                    else -> "提示词组件"
+                },
+            )
             if (plugin.skills.isNotEmpty()) MetaChip("${plugin.skills.size} 个技能")
             if (plugin.commands.isNotEmpty()) MetaChip("${plugin.commands.size} 个命令")
-            if (plugin.agents.isNotEmpty()) MetaChip("${plugin.agents.size} 个 Agent")
+            if (plugin.agents.isNotEmpty()) MetaChip("${plugin.agents.size} 个智能体")
             if (plugin.mcpServers.isNotEmpty()) MetaChip("${plugin.mcpServers.size} 个 MCP")
             if (plugin.hookCount > 0) MetaChip("${plugin.hookCount} 个钩子")
         }
-        plugin.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        plugin.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
         if (plugin.requiresTrust && !plugin.trusted) Text(
             "包含执行组件。请在更新时明确授予执行信任，再启用插件。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { details = !details }) {
@@ -272,19 +330,25 @@ private fun InstalledPluginCard(
                 Spacer(Modifier.width(4.dp)); Text("卸载")
             }
         }
-        if (details) {
-            val metadata = buildString {
-                appendLine("来源：${plugin.source}")
-                if (plugin.ref.isNotBlank()) appendLine("版本引用：${plugin.ref}")
-                if (plugin.subdir.isNotBlank()) appendLine("子目录：${plugin.subdir}")
-                if (plugin.installedAt.isNotBlank()) appendLine("安装时间：${plugin.installedAt}")
-                if (plugin.revision.isNotBlank()) appendLine("提交：${plugin.revision}")
-            }.trim()
-            SelectionContainer { Text(metadata, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            if (plugin.skills.isNotEmpty()) DetailDisclosure("技能", plugin.skills.joinToString("\n"))
-            if (plugin.commands.isNotEmpty()) DetailDisclosure("命令", plugin.commands.joinToString("\n") { "/${plugin.name}:$it" })
-            if (plugin.agents.isNotEmpty()) DetailDisclosure("Agent", plugin.agents.joinToString("\n"))
-            if (plugin.mcpServers.isNotEmpty()) DetailDisclosure("MCP 服务", plugin.mcpServers.joinToString("\n"))
+        AnimatedVisibility(
+            visible = details,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val metadata = buildString {
+                    appendLine("来源：${plugin.source}")
+                    if (plugin.ref.isNotBlank()) appendLine("版本引用：${plugin.ref}")
+                    if (plugin.subdir.isNotBlank()) appendLine("子目录：${plugin.subdir}")
+                    if (plugin.installedAt.isNotBlank()) appendLine("安装时间：${plugin.installedAt}")
+                    if (plugin.revision.isNotBlank()) appendLine("提交：${plugin.revision}")
+                }.trim()
+                SelectionContainer { Text(metadata, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary) }
+                if (plugin.skills.isNotEmpty()) DetailDisclosure("技能", plugin.skills.joinToString("\n"))
+                if (plugin.commands.isNotEmpty()) DetailDisclosure("命令", plugin.commands.joinToString("\n") { "/${plugin.name}:$it" })
+                if (plugin.agents.isNotEmpty()) DetailDisclosure("智能体", plugin.agents.joinToString("\n"))
+                if (plugin.mcpServers.isNotEmpty()) DetailDisclosure("MCP 服务", plugin.mcpServers.joinToString("\n"))
+            }
         }
     }
 }
@@ -300,6 +364,7 @@ private fun PluginChangeDialog(
     onUpdate: (Boolean) -> Unit,
     onRemove: () -> Unit,
 ) {
+    val colors = CloverTheme.colors
     var source by rememberSaveable(kind) { mutableStateOf("") }
     var ref by rememberSaveable(kind) { mutableStateOf("") }
     var subdir by rememberSaveable(kind) { mutableStateOf("") }
@@ -344,12 +409,12 @@ private fun PluginChangeDialog(
                     }
                     Text(
                         "勾选后允许插件声明的 MCP、钩子及脚本按服务端权限运行。未勾选时，含 MCP 或钩子的插件将保存为停用。",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
                     )
                     if (!installing && plugin?.enabled == false) Text("更新保留当前停用设置，完成后可手动启用。", style = MaterialTheme.typography.bodySmall)
                 }
                 Text("变更保存后，重启 LuckyAgent 服务生效。", style = MaterialTheme.typography.bodySmall)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                error?.let { Text(it, color = colors.danger) }
                 if (busy) Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp)); Text("正在处理，请稍候…")

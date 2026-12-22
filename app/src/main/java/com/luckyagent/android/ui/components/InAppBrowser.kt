@@ -16,15 +16,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,9 +40,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.luckyagent.android.ui.theme.CloverTheme
 
 /** Set by the chat screen. HTML preview WebViews call this for http(s) links. */
 internal var chatLinkOpener: ((String) -> Unit)? = null
@@ -102,38 +108,52 @@ fun InAppBrowser(url: String, onClose: () -> Unit) {
     }
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, decorFitsSystemWindows = false),
     ) {
+        val colors = CloverTheme.colors
         BackHandler {
             val view = webView
             if (view != null && view.canGoBack()) view.goBack() else onClose()
         }
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { if (webView?.canGoBack() == true) webView?.goBack() }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "后退")
+        Surface(Modifier.fillMaxSize(), color = colors.bg) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { if (webView?.canGoBack() == true) webView?.goBack() }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "后退", tint = colors.text)
+                    }
+                    IconButton(onClick = { if (webView?.canGoForward() == true) webView?.goForward() }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "前进", tint = colors.text)
+                    }
+                    IconButton(onClick = { webView?.reload() }) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = colors.text)
+                    }
+                    Text(title, Modifier.weight(1f), color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = { openOutside() }) {
+                        Icon(Icons.Outlined.OpenInBrowser, contentDescription = "用系统浏览器打开", tint = colors.text)
+                    }
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = colors.text)
+                    }
                 }
-                IconButton(onClick = { if (webView?.canGoForward() == true) webView?.goForward() }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "前进")
+                HorizontalDivider(color = colors.border)
+                if (progress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colors.accent,
+                    )
                 }
-                IconButton(onClick = { webView?.reload() }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
+                if (failed) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("打不开这个页面", color = colors.danger, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { openOutside() }) {
+                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = "改用系统浏览器", tint = colors.accent)
+                        }
+                    }
                 }
-                Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                IconButton(onClick = { openOutside() }) {
-                    Icon(Icons.Outlined.OpenInBrowser, contentDescription = "用系统浏览器打开")
-                }
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭")
-                }
-            }
-            if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
-            if (failed) {
-                Text("打不开这个页面")
-                IconButton(onClick = { openOutside() }) {
-                    Icon(Icons.Outlined.OpenInBrowser, contentDescription = "改用系统浏览器")
-                }
-            }
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
@@ -179,6 +199,7 @@ fun InAppBrowser(url: String, onClose: () -> Unit) {
                 modifier = Modifier.fillMaxSize(),
                 onRelease = { it.destroy() },
             )
+            }
         }
     }
 }

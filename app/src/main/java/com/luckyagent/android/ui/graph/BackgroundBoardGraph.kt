@@ -66,7 +66,7 @@ fun buildBackgroundBoardGraph(
             subtitle = worker?.let {
                 it.currentTaskTitle?.takeIf(String::isNotBlank) ?: it.currentTaskId?.takeIf(String::isNotBlank)
                     ?: "${backgroundStatusLabel(it.state)} · 已处理 ${it.taskCount} 项"
-            } ?: "此 Worker 当前未上报状态",
+            } ?: "此执行节点当前未上报状态",
             position = GraphPoint(if (workerIds.size == 1) 154f else 20f + (index % 2) * 268f,
                 228f + (index / 2) * 140f),
             width = 244f, height = 116f, worker = worker, workerId = id,
@@ -78,7 +78,7 @@ fun buildBackgroundBoardGraph(
         val nodeId = "task:${task.id}"
         nodes += BackgroundBoardNode(
             id = nodeId, kind = BackgroundNodeKind.Task, title = task.title.ifBlank { task.id },
-            status = task.state, subtitle = "${task.id} · ${task.priority.ifBlank { "normal" }}",
+            status = task.state, subtitle = "${task.id} · ${localizedBoardPriority(task.priority)}",
             position = GraphPoint(if (visibleTasks.size == 1) 154f else 20f + (index % 2) * 268f,
                 taskTop + (index / 2) * 172f),
             width = 244f, height = 148f, task = task, workerId = ownerByTask[task.id],
@@ -88,6 +88,23 @@ fun buildBackgroundBoardGraph(
             historical = task.state.equals("done", ignoreCase = true))
     }
     return BackgroundBoardGraph(nodes, edges)
+}
+
+fun localizedBoardPriority(priority: String): String = when (priority.lowercase()) {
+    "urgent", "critical" -> "紧急"
+    "high" -> "高优先级"
+    "medium" -> "中优先级"
+    "low" -> "低优先级"
+    "normal", "" -> "普通"
+    else -> priority
+}
+
+fun localizedHeartbeatMode(mode: String): String = when (mode.lowercase()) {
+    "idle" -> "空闲巡检"
+    "active" -> "活跃调度"
+    "pull", "pulled" -> "拉取任务"
+    "" -> "心跳"
+    else -> mode
 }
 
 fun backgroundStatusLabel(status: String): String = when (status.lowercase()) {

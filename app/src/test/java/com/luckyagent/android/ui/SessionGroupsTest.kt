@@ -96,7 +96,7 @@ class SessionGroupsTest {
 
         assertTrue(isFixedRoleSession(delegated))
         assertTrue(isFixedRoleSession(worker))
-        assertFalse(isFixedRoleSession(session("user", project = "Delegated", title = "delegate-task")))
+        assertFalse(isFixedRoleSession(session("user", project = SESSION_GROUP_DELEGATED, title = "delegate-task")))
         assertEquals(
             listOf(SESSION_GROUP_DELEGATED, SESSION_GROUP_WORKER),
             sessionGroups(listOf(worker, delegated)).map { it.name },

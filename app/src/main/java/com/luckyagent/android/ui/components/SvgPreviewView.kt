@@ -10,6 +10,8 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -39,6 +42,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -46,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.luckyagent.android.ui.theme.CloverLightColors
+import com.luckyagent.android.ui.theme.CloverTheme
 import java.io.ByteArrayInputStream
 
 /**
@@ -66,10 +72,17 @@ internal fun InlineSvgPreview(source: String, svg: SvgDocument) {
     val viewport = LocalConfiguration.current.screenHeightDp.toFloat()
     val widthDp = with(density) { widthPx.toDp().value }.takeIf { it > 0f } ?: 320f
     val height = svgCardHeight(frame, widthDp, viewport).dp
+    val colors = CloverTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    val paperColor = CloverLightColors.surface
     Box(
         Modifier
             .fillMaxWidth()
+            .padding(vertical = 4.dp)
             .height(height)
+            .clip(shape)
+            .background(if (!crashed) paperColor else colors.surfaceAlt)
+            .border(1.dp, colors.border, shape)
             .onSizeChanged { widthPx = it.width },
     ) {
         if (crashed) {
@@ -77,7 +90,7 @@ internal fun InlineSvgPreview(source: String, svg: SvgDocument) {
                 HTML_RENDER_CRASH_MESSAGE,
                 modifier = Modifier.padding(8.dp),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+                color = colors.danger,
             )
         } else if (!show) {
             SvgPage(
@@ -93,9 +106,17 @@ internal fun InlineSvgPreview(source: String, svg: SvgDocument) {
         }
         IconButton(
             onClick = { show = true },
-            modifier = Modifier.align(Alignment.TopEnd).padding(2.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background((if (!crashed) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
         ) {
-            Icon(Icons.Outlined.OpenInFull, contentDescription = "全屏查看 SVG")
+            Icon(
+                Icons.Outlined.OpenInFull,
+                contentDescription = "全屏查看 SVG",
+                tint = if (!crashed) CloverLightColors.text else colors.text,
+            )
         }
     }
     if (show) {
@@ -124,10 +145,12 @@ private fun SvgPreviewDialog(source: String, svg: SvgDocument, onDismiss: () -> 
                         Text(HTML_RENDER_CRASH_MESSAGE, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
                     } else if (!showSource) {
                         // Full width, natural height, scroll and zoom: the whole drawing is reachable.
-                        SvgPage(svg, fit = false, Modifier.fillMaxSize(), zoomable = true, onSize = { _, _ -> }, onCrashed = {
-                            failed = true
-                            onCrashed()
-                        })
+                        Box(Modifier.fillMaxSize().background(CloverLightColors.surface)) {
+                            SvgPage(svg, fit = false, Modifier.fillMaxSize(), zoomable = true, onSize = { _, _ -> }, onCrashed = {
+                                failed = true
+                                onCrashed()
+                            })
+                        }
                     }
                     if (showSource) Surface(Modifier.fillMaxSize()) {
                         Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {

@@ -87,6 +87,20 @@ internal fun hiddenSessionCard(
  * Keyed by [AppDestination], not by label: labels are UI copy and change often,
  * and a lookup by text would either crash or silently pick the wrong page.
  */
+internal fun appDestinationTitle(dest: AppDestination): String = when (dest) {
+    AppDestination.Chat -> "聊天"
+    AppDestination.Tasks -> "任务"
+    AppDestination.Background -> "后台黑板"
+    AppDestination.Cron -> "定时任务"
+    AppDestination.Trajectory -> "执行轨迹"
+    AppDestination.Gateways -> "渠道"
+    AppDestination.Skills -> "技能"
+    AppDestination.Plugins -> "插件"
+    AppDestination.Settings -> "基础设置"
+    AppDestination.Memory -> "记忆"
+    AppDestination.RuntimeConfig -> "服务器配置"
+}
+
 internal val computerNavDestinations = listOf(
     AppDestination.Cron,
     AppDestination.Gateways,

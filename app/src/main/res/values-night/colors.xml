@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="clover_bg">#1A1B16</color>
+    <color name="clover_bg_side">#141511</color>
+    <color name="clover_surface">#2B2C26</color>
+    <color name="clover_surface_2">#23241E</color>
+    <color name="clover_user_bubble">#2D3425</color>
+    <color name="clover_line">#3C3E35</color>
+    <color name="clover_text">#ECEFDF</color>
+    <color name="clover_text2">#C2C6B5</color>
+    <color name="clover_text3">#9FA294</color>
+    <color name="clover_accent">#9FCE53</color>
+    <color name="clover_accent_hover">#B2DC6B</color>
+    <color name="clover_leaf">#9DC74B</color>
+    <color name="clover_leaf_ink">#16190F</color>
+</resources>
