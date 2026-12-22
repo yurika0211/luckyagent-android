@@ -107,6 +107,7 @@ class ChatMarkdown extends StatelessWidget {
     flushParagraph();
     flushCode();
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 4,
       children: blocks,

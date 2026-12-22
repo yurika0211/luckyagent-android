@@ -24,7 +24,9 @@ private fun managementRow(
 )
 
 internal fun managementAllows(snapshot: Map<String, Any>, name: String, id: String): Boolean {
-    if (id.isBlank() || id.trim() != id || snapshot["loading"] != false) return false
+    if (id.isBlank() || id.trim() != id || snapshot["loading"] != false ||
+        snapshot["execution"] != null
+    ) return false
     val rows = snapshot["rows"] as? List<*> ?: return false
     val row = rows.singleOrNull { it is Map<*, *> && it["id"] == id } as? Map<*, *> ?: return false
     return (row["actions"] as? List<*>)?.contains(name) == true
@@ -47,7 +49,15 @@ internal fun managementSnapshot(state: AppUiState): Map<String, Any> {
         "rows" to rows,
     )
     return when (state.destination) {
-        AppDestination.Cron -> if (state.cronHistoryTaskId != null) {
+        AppDestination.Cron -> if (state.cronExecutionId != null) {
+            val detail = checkNotNull(cronExecutionDetail(state))
+            page(
+                state.cronExecutionLoading, state.cronExecutionError != null, "", emptyList(),
+            ) + mapOf(
+                "history" to state.cronHistoryTaskId.orEmpty(),
+                "execution" to detail.snapshot(state.settings),
+            )
+        } else if (state.cronHistoryTaskId != null) {
             val id = state.cronHistoryTaskId
             val title = state.cronJobs.singleOrNull { it.id == id }?.name?.ifBlank { id } ?: id
             page(
@@ -57,7 +67,7 @@ internal fun managementSnapshot(state: AppUiState): Map<String, Any> {
                     managementRow(
                         run.id, run.scheduledAt, run.finishedAt?.let { "结束 $it" }.orEmpty(),
                         run.status, "",
-                        actions = if (run.result.isNotBlank() || run.error.isNotBlank()) listOf("result") else emptyList(),
+                        actions = listOf("result"),
                     )
                 },
             ) + mapOf("history" to id)
@@ -119,11 +129,14 @@ internal fun managementSnapshot(state: AppUiState): Map<String, Any> {
                             },
                             if (gateway?.error.isNullOrBlank()) null else "渠道异常，请检查电脑端配置",
                         ),
-                        when {
-                            busy || !known -> emptyList()
-                            running -> listOf("stop")
-                            option?.needsToken == true -> listOf("telegram")
-                            else -> listOf("start")
+                        buildList {
+                            if (!gateway?.error.isNullOrBlank()) add("diagnostic")
+                            if (!known || busy) return@buildList
+                            add(when {
+                                running -> "stop"
+                                option?.needsToken == true -> "telegram"
+                                else -> "start"
+                            })
                         },
                     )
                 },

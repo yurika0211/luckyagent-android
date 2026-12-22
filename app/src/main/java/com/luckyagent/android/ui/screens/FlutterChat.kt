@@ -94,10 +94,7 @@ internal fun FlutterChat(
         var stepField by remember { mutableStateOf("body") }
         var detailPage by remember { mutableIntStateOf(0) }
         var processListPage by remember { mutableIntStateOf(0) }
-        var mediaPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
-        mediaPreview?.let { (kind, id) ->
-            FlutterChatMediaViewer(state, vm, kind, id) { mediaPreview = null }
-        }
+        val richMedia = rememberFlutterRichMessage(state, vm, trial.enabled && visible)
         dialog?.let { (name, id) ->
             val bubble = state.bubbles.singleOrNull { it.id == id }
             if (bubble == null) {
@@ -112,13 +109,17 @@ internal fun FlutterChat(
             ContextInspectSheet(state, onDismiss = { showContext = false }, onRetry = vm::refreshContextInspect)
         }
         val usage = state.contextInspect?.usage
+        val searching = chrome.search.isNotEmpty()
         val history = remember(
             state.bubbles, state.tasks, state.backgroundTasks, state.focusedWorkCardId, state.focusedWorkCardBackground,
             state.dismissedWorkCardIds, state.settings.showSessionCard, state.hiddenSessionCards,
             state.historyHasMore, state.historyLoading, state.historyRefreshing, state.historyLoadingMore,
             state.isResponding, state.readCursorMessageId, state.showingOfflineCache, state.activityLine,
-            timeline, historyPages, chrome.search["key"],
-        ) { chatHistorySnapshot(state, timeline, historyPages.lastOrNull(), chrome.search["key"] as? String) }
+            timeline, historyPages, chrome.search["key"], searching,
+        ) {
+            chatHistorySnapshot(state, timeline, historyPages.lastOrNull(), chrome.search["key"] as? String) +
+                ("searching" to searching)
+        }
         val flow = remember(timeline, processKey) {
             timeline.filterIsInstance<ChatTimelineItem.Process>().singleOrNull { it.key == processKey }
         }
@@ -145,6 +146,7 @@ internal fun FlutterChat(
             "contextError" to (state.contextInspectError != null),
             "contextLoading" to (state.contextInspectLoading && usage == null),
             "history" to history,
+            "richPreview" to richMedia.snapshot,
             "approvals" to approvals.rows,
             "approvalsError" to (state.approvalsError != null),
             "text" to state.composer,
@@ -205,11 +207,12 @@ internal fun FlutterChat(
                     ) vm.setModelEffort(value)
                     "queueRetry", "queueRestore", "queueRemove", "luckyCommand", "luckyRetry" ->
                         if (visible) current.handleFlutterComposerAction(vm, name, value)
-                    "historyOlder" -> if (visible && chrome.search["key"] == null &&
+                    "historyOlder" -> if (visible && !searching &&
                         history["clipped"] == true && value.isNotBlank() && value == history["olderKey"]
                     ) historyPages = historyPages + value
-                    "historyNewer" -> if (visible) historyPages = historyPages.dropLast(1)
-                    "historyTail", "historyRefresh" -> if (visible) {
+                    "historyNewer" -> if (visible && !searching) historyPages = historyPages.dropLast(1)
+                    "historyMore" -> if (visible && !searching) handleHistoryAction(current, vm, name, value)
+                    "historyTail", "historyRefresh" -> if (visible && !searching) {
                         historyPages = emptyList()
                         if (name == "historyRefresh") handleHistoryAction(current, vm, name, value)
                     }
@@ -288,18 +291,19 @@ internal fun FlutterChat(
                     "voiceHold", "voiceRelease", "voiceHoldCancel" -> if (visible &&
                         current.settings.connectionMode != "standalone"
                     ) onGesture(name, value)
-                    "mediaRemove", "mediaRetry", "mediaPreview" -> {
+                    "mediaRemove", "mediaRetry" -> {
                         val item = current.pendingMedia.singleOrNull { it.id == value } ?: return@action
                         when (name) {
                             "mediaRemove" -> vm.removePendingMedia(item.id)
                             "mediaRetry" -> if (item.error != null) vm.retryPendingMedia(context.contentResolver, item.id)
-                            else -> if (item.mimeType.startsWith("image/")) mediaPreview = name to item.id
                         }
                     }
                     "mediaOriginal" -> if (value.isNotEmpty() && value == current.pendingMedia.flutterBatchId()) {
                         vm.setSendOriginalImage(context.contentResolver, current.pendingMedia.none { it.sendOriginal })
                     }
-                    "historyMedia" -> if (current.bubbles.any { it.id == value }) mediaPreview = name to value
+                    "historyMedia", "mediaPreview", "richClose", "richOriginal", "richBlock",
+                    "richNode", "richCitation", "richLink", "richLoadFull", "richChoice", "richAttachment", "richDownload",
+                    "richCancelDownload", "richOpenFile" -> richMedia.handle(name, value)
                     "sessionCard" -> if (value == current.settings.showSessionCard.toString()) {
                         vm.updateSettings { it.copy(showSessionCard = !it.showSessionCard) }
                     }

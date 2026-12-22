@@ -86,4 +86,36 @@ void main() {
     await tester.tap(mic);
     expect(actions, [('voice', '')]);
   });
+
+  testWidgets('removing the mic cancels only a hold that has started',
+      (tester) async {
+    final actions = <(String, String)>[];
+    Widget mic() => host(Center(
+          child: ChatHoldMic(
+            active: false,
+            action: (name, [value = '']) => actions.add((name, value)),
+          ),
+        ));
+    final control = find.byTooltip('录音');
+
+    await tester.pumpWidget(mic());
+    final held = await tester.startGesture(tester.getCenter(control));
+    await tester.pump(const Duration(milliseconds: 520));
+    await tester.pumpWidget(host(const SizedBox.shrink()));
+    await held.up();
+    expect(actions, [('voiceHold', '0.0,0.0'), ('voiceHoldCancel', '0.0,0.0')]);
+
+    actions.clear();
+    await tester.pumpWidget(mic());
+    final waiting = await tester.startGesture(tester.getCenter(control));
+    await tester.pumpWidget(host(const SizedBox.shrink()));
+    await tester.pump(const Duration(milliseconds: 520));
+    await waiting.up();
+    expect(actions, isEmpty);
+
+    await tester.pumpWidget(mic());
+    await tester.tap(control);
+    await tester.pumpWidget(host(const SizedBox.shrink()));
+    expect(actions, [('voice', '')]);
+  });
 }

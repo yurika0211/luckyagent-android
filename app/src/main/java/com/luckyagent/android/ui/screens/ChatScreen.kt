@@ -1729,10 +1729,10 @@ private fun ChatConversation(
     }
     val openNavigation = LocalOpenNavigationDrawer.current
     var flutterHoldActive by remember(searchIdentity) { mutableStateOf(false) }
-    LaunchedEffect(visible, trial.enabled) {
-        if ((!visible || !trial.enabled) && flutterHoldActive) {
+    LaunchedEffect(visible, trial.enabled, voiceLocked) {
+        if (flutterHoldActive && (!visible || !trial.enabled || voiceLocked)) {
             flutterHoldActive = false
-            onCancelVoice()
+            if (!voiceLocked) onCancelVoice()
         }
     }
     // System back closes in-session search first instead of leaving the app.
@@ -4321,7 +4321,8 @@ private fun ComposerBar(
                     onFilePick = onFilePick,
                     onExpandDraft = onExpandDraft,
                     expandingDraft = expandingDraft,
-                    expandEnabled = state.composer.isNotBlank() && !expandingDraft,
+                    expandEnabled = state.settings.connectionMode != "standalone" &&
+                        state.composer.isNotBlank() && !expandingDraft,
                     showLuckyStart = showsLuckyComposer(state.settings.connectionMode, state.socketState) &&
                         !state.luckyActive,
                     onLuckyStart = {

@@ -110,6 +110,17 @@ class _ManagementPageState extends State<ManagementPage> {
     final data = widget.data;
     final kind = data['kind'] as String;
     final history = data['history'] as String?;
+    final execution = data['execution'] as Map?;
+    final inspection = data['inspection'] as Map?;
+    if (execution != null || inspection != null) {
+      final close = execution == null ? 'closeInspection' : 'closeExecution';
+      return WorkspaceDetailPage(
+        detail: execution ?? inspection!,
+        loading: data['loading'] == true,
+        onClose: () => widget.action(close),
+        onOriginal: () => widget.action('originalDetail'),
+      );
+    }
     final primary = data['primary'] as String? ?? '';
     final (hint, empty) =
         history == null ? _pages[kind]! : ('搜索执行时间或状态', '还没有执行记录');
@@ -169,9 +180,16 @@ class _ManagementPageState extends State<ManagementPage> {
                 child: const Text('关闭执行历史'),
               ),
             if (loading) const LinearProgressIndicator(),
-            if (error.isNotEmpty)
-              StateNotice(error, error: true)
-            else if (!loading && visible.isEmpty)
+            if (error.isNotEmpty) ...[
+              StateNotice(error, error: true),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => widget.action('pageDiagnostic'),
+                  child: const Text('查看错误详情'),
+                ),
+              ),
+            ] else if (!loading && visible.isEmpty)
               StateNotice(rows.isEmpty ? empty : '没有匹配的结果'),
           ],
         );

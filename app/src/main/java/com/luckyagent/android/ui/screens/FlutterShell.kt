@@ -35,13 +35,13 @@ internal class ShellTrial(context: Context) {
     var navigation by mutableStateOf(BuildConfig.FLUTTER_TASK_DETAIL && prefs.getBoolean("shell_navigation", false))
         private set
 
-    fun setPairing(enabled: Boolean) {
+    fun updatePairing(enabled: Boolean) {
         if (!BuildConfig.FLUTTER_TASK_DETAIL) return
         pairing = enabled
         prefs.edit().putBoolean("shell_pairing", enabled).apply()
     }
 
-    fun setNavigation(enabled: Boolean) {
+    fun updateNavigation(enabled: Boolean) {
         if (!BuildConfig.FLUTTER_TASK_DETAIL) return
         navigation = enabled
         prefs.edit().putBoolean("shell_navigation", enabled).apply()
@@ -98,7 +98,7 @@ internal fun FlutterPairing(
             modifier = Modifier.fillMaxSize(),
             onOpenResult = {},
             onFallback = {
-                trial.setPairing(false)
+                trial.updatePairing(false)
                 android.widget.Toast.makeText(context, "连接引导已切回原版", android.widget.Toast.LENGTH_SHORT).show()
             },
             onAction = action@{ name, _ ->
@@ -106,7 +106,7 @@ internal fun FlutterPairing(
                 if (!active(latest)) return@action
                 val connecting = latest.computerLink == ComputerLink.Checking
                 when (name) {
-                    "native" -> trial.setPairing(false)
+                    "native" -> trial.updatePairing(false)
                     "pairingRetry" -> onRetry()
                     "pairingScan" -> if (!connecting) onScan()
                     "pairingGallery" -> if (!connecting) onPickQrImage()

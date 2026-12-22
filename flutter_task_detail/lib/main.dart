@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'appearance.dart';
 import 'task_detail.dart';
 import 'chat_page.dart';
+import 'chat_rich_preview.dart';
 import 'chat_sessions.dart';
 import 'work_page.dart';
 import 'insight_page.dart';
@@ -136,7 +137,11 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
           showNavigation: data['showNavigation'] == true,
           action: action,
         ),
-      'chat' => ChatPage(data: data, action: action),
+      'chat' => ChatRichPreviewHost(
+          data: data,
+          action: action,
+          child: ChatPage(data: data, action: action),
+        ),
       'sessions' => ChatSessions(data: data, action: action),
       'tasks' || 'background' => WorkPage(data: data, action: action),
       'trajectory' || 'memory' => InsightPage(data: data, action: action),

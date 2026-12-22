@@ -73,6 +73,13 @@ internal fun ClientSettings.managementRequest(path: String, vararg segments: Str
         .tag(ManagementConnectionSnapshot::class.java, ManagementConnectionSnapshot(this))
 }
 
+internal fun ClientSettings.managementQueryRequest(path: String, query: Map<String, String>): Request.Builder {
+    val request = managementRequest(path)
+    val target = request.build().url.newBuilder()
+    query.forEach { (name, value) -> target.addQueryParameter(name, value) }
+    return request.url(target.build())
+}
+
 internal fun ClientSettings.attachmentDownloadRequest(raw: String): Request {
     val target = resolveAttachmentDownloadUrl(raw, apiBase)?.toHttpUrlOrNull()
         ?: error("附件 URL 无效")
@@ -589,14 +596,18 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun listModels(kind: String? = null, refresh: Boolean = false): Result<ModelsResponse> = withContext(Dispatchers.IO) {
+    suspend fun listModels(
+        kind: String? = null,
+        refresh: Boolean = false,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<ModelsResponse> = withManagementConnection(origin) { connection ->
         runCatching {
             val query = buildMap<String, String> {
                 kind?.trim()?.takeIf { it.isNotEmpty() }?.let { put("kind", it) }
                 if (refresh) put("refresh", "1")
             }
-            val request = Request.Builder().url(url("/api/v1/models", query)).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = connection.managementQueryRequest("/api/v1/models", query).get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("models ${resp.code}: $body")
                 val decoded = json.decodeFromString(ModelsResponse.serializer(), body)
@@ -606,8 +617,13 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun switchModel(kind: String, model: String, provider: String? = null): Result<Unit> =
-        withContext(Dispatchers.IO) {
+    suspend fun switchModel(
+        kind: String,
+        model: String,
+        provider: String? = null,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> =
+        withManagementConnection(origin) { connection ->
             runCatching {
                 require(kind.isNotBlank()) { "model kind required" }
                 require(model.isNotBlank()) { "model id required" }
@@ -618,22 +634,23 @@ class LuckyAgentApi(
                         provider = provider?.takeIf { it.isNotBlank() },
                     ),
                 )
-                val request = Request.Builder()
-                    .url(url("/api/v1/models/switch"))
+                val request = connection.managementRequest("/api/v1/models/switch")
                     .post(payload.toRequestBody(jsonMedia))
                     .header("Content-Type", "application/json")
                     .build()
-                client.newCall(request).execute().use { resp ->
+                managementClient.newCall(request).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("model switch ${resp.code}: $body")
                 }
             }
         }
 
-    suspend fun getModelEffort(): Result<ModelEffortResponse> = withContext(Dispatchers.IO) {
+    suspend fun getModelEffort(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<ModelEffortResponse> = withManagementConnection(origin) { connection ->
         runCatching {
-            val request = Request.Builder().url(url("/api/v1/models/effort")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = connection.managementRequest("/api/v1/models/effort").get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("model effort ${resp.code}: $body")
                 json.decodeFromString(ModelEffortResponse.serializer(), body)
@@ -641,13 +658,16 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun setModelEffort(effort: String): Result<ModelEffortResponse> = withContext(Dispatchers.IO) {
+    suspend fun setModelEffort(
+        effort: String,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<ModelEffortResponse> = withManagementConnection(origin) { connection ->
         runCatching {
             require(effort.isNotBlank()) { "effort required" }
             val payload = json.encodeToString(ModelEffortRequest(effort.trim().lowercase()))
-            val request = Request.Builder().url(url("/api/v1/models/effort"))
+            val request = connection.managementRequest("/api/v1/models/effort")
                 .put(payload.toRequestBody(jsonMedia)).header("Content-Type", "application/json").build()
-            client.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("model effort ${resp.code}: $body")
                 json.decodeFromString(ModelEffortResponse.serializer(), body)
@@ -826,6 +846,7 @@ class LuckyAgentApi(
         offset: Int = 0,
         /** When true, request full message bodies (include=full). Default uses server preview caps. */
         includeFull: Boolean = false,
+        origin: ClientSettings? = null,
     ): Result<SessionHistoryFetch> =
         withContext(Dispatchers.IO) {
             var status = 0
@@ -852,11 +873,16 @@ class LuckyAgentApi(
                         put("include", "full")
                     }
                 }
-                val request = Request.Builder()
-                    .url(url("/api/v1/sessions/$sessionId", query))
-                    .get()
-                    .build()
-                client.newCall(request).execute().use { resp ->
+                val request = if (origin == null) {
+                    Request.Builder().url(url("/api/v1/sessions/$sessionId", query))
+                } else {
+                    val pinned = origin.sessionRequest(sessionId)
+                    val target = pinned.build().url.newBuilder()
+                    query.forEach { (name, value) -> target.addQueryParameter(name, value) }
+                    pinned.url(target.build())
+                }.get().build()
+                val historyClient = if (origin == null) client else managementClient
+                historyClient.newCall(request).execute().use { resp ->
                     status = resp.code
                     val body = resp.body?.string().orEmpty()
                     bytes = body.toByteArray().size
@@ -1220,19 +1246,12 @@ class LuckyAgentApi(
         }
     }
 
-    private fun ClientSettings.taskQueryRequest(path: String, query: Map<String, String>): Request.Builder {
-        val request = managementRequest(path)
-        val target = request.build().url.newBuilder()
-        query.forEach { (name, value) -> target.addQueryParameter(name, value) }
-        return request.url(target.build())
-    }
-
     suspend fun listTaskRecords(
         limit: Int = 200,
         connection: ClientSettings = settingsRepository.snapshot(),
     ): Result<List<TaskRecord>> = withManagementConnection(connection) { pinned ->
         runCatching {
-            val request = pinned.taskQueryRequest("/api/v1/tasks", mapOf("limit" to limit.coerceIn(1, 200).toString()))
+            val request = pinned.managementQueryRequest("/api/v1/tasks", mapOf("limit" to limit.coerceIn(1, 200).toString()))
                 .get()
                 .build()
             managementClient.newCall(request).execute().use { resp ->
@@ -1328,7 +1347,7 @@ class LuckyAgentApi(
     ): Result<List<BlackboardEntry>> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(taskId.isNotBlank()) { "task id required" }
-            val request = pinned.taskQueryRequest("/api/v1/agents/blackboard", mapOf("task_id" to taskId))
+            val request = pinned.managementQueryRequest("/api/v1/agents/blackboard", mapOf("task_id" to taskId))
                 .get()
                 .build()
             managementClient.newCall(request).execute().use { resp ->
@@ -1347,7 +1366,7 @@ class LuckyAgentApi(
         runCatching {
             require(taskId.isNotBlank()) { "task id required" }
             val query = mapOf("task_id" to taskId, "limit" to limit.coerceIn(1, 200).toString())
-            val request = pinned.taskQueryRequest("/api/v1/agents/messages", query).get().build()
+            val request = pinned.managementQueryRequest("/api/v1/agents/messages", query).get().build()
             managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("agent messages ${resp.code}: $body")
@@ -1408,7 +1427,7 @@ class LuckyAgentApi(
     ): Result<LegacyCollabTask> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(id.isNotBlank()) { "task id required" }
-            val request = pinned.taskQueryRequest("/api/v1/agents/task", mapOf("id" to id))
+            val request = pinned.managementQueryRequest("/api/v1/agents/task", mapOf("id" to id))
                 .get()
                 .build()
             managementClient.newCall(request).execute().use { resp ->
@@ -1428,7 +1447,7 @@ class LuckyAgentApi(
         runCatching {
             require(id.isNotBlank()) { "task id required" }
             val request = if (origin == TaskOrigin.Legacy) {
-                pinned.taskQueryRequest("/api/v1/agents/cancel", mapOf("id" to id))
+                pinned.managementQueryRequest("/api/v1/agents/cancel", mapOf("id" to id))
                     .post("".toRequestBody(jsonMedia))
                     .header("Content-Type", "application/json")
                     .build()

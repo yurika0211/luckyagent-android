@@ -9,6 +9,7 @@ import com.luckyagent.android.data.api.RuntimeConfigSchemaField
 import com.luckyagent.android.data.api.RuntimeConfigSnapshot
 import com.luckyagent.android.data.api.SkillSummary
 import com.luckyagent.android.data.api.SkillTool
+import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.PluginManagerUiState
@@ -20,7 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ManagementSnapshotTest {
-    @Test fun nativeDetailsAndConfigurationEditsCannotBeReplaced() {
+    @Test fun cronExecutionUsesWorkspaceAndUnsavedNativeConfigurationRetainsItsEditor() {
         val cron = AppUiState(destination = AppDestination.Cron)
         assertTrue(cron.workspaceSnapshot() != null)
         val history = cron.copy(
@@ -29,11 +30,78 @@ class ManagementSnapshotTest {
         assertTrue(managementAllows(history, "result", "run"))
         assertFalse(history.toString().contains("private"))
         assertFalse(managementAllows(history, "delete", "run"))
-        assertTrue(cron.copy(cronExecutionId = "run").workspaceSnapshot() == null)
+        val selected = cron.copy(
+            cronHistoryTaskId = "old", cronExecutionId = "run",
+            cronExecution = CronExecution(id = "run", taskId = "old", result = "本次执行结果"),
+        ).workspaceSnapshot()!!
+        assertTrue(selected["execution"].toString().contains("本次执行结果"))
+        assertFalse(managementAllows(selected, "result", "run"))
         val config = AppUiState(destination = AppDestination.RuntimeConfig)
         assertTrue(config.workspaceSnapshot() != null)
         assertTrue(config.copy(runtimeConfigSaving = true).workspaceSnapshot() == null)
         assertTrue(config.copy(runtimeConfigDraft = JsonObject(emptyMap())).workspaceSnapshot() == null)
+    }
+
+    @Test fun protectedDiagnosticValuesOnlyAppearInAndroidOriginal() {
+        val settings = ClientSettings(apiKey = "local-example-key")
+        val detail = WorkspaceDetail(
+            "渠道异常",
+            listOf(
+                "状态" to "连接失败",
+                "请求" to "Authorization: Bearer generated-example",
+                "返回值" to "session local-example-key",
+                "url" to "https://user:pass@example.test/remote",
+                "payload" to "x".repeat(8193),
+            ),
+        ).snapshot(settings)
+        assertTrue(detail.toString().contains("连接失败"))
+        assertTrue(detail["protected"] == true)
+        assertFalse(detail.toString().contains("generated-example"))
+        assertFalse(detail.toString().contains("local-example-key"))
+        assertFalse(detail.toString().contains("user:pass"))
+    }
+
+    @Test fun compoundCredentialAssignmentsStayInTheAndroidViewer() {
+        val cases = listOf(
+            """{"client_secret":"compound-example"}""",
+            """{"status":401,"bot_token":"compound-example"}""",
+            """{"provider_api_key":"compound-example"}""",
+            """BOT_TOKEN=compound-example""",
+            """X-API-Key: compound-example""",
+            """{"clientSecret":"compound-example"}""",
+            """{"providerAPIKey":"compound-example"}""",
+            """serialized response: {\"bot_token\":\"compound-example\"}""",
+        )
+        for (raw in cases) {
+            val detail = WorkspaceDetail("渠道异常", listOf("请求" to raw))
+            val projected = detail.snapshot(ClientSettings())
+            assertFalse(projected.toString().contains("compound-example"))
+            assertTrue(projected["protected"] == true)
+            assertTrue(detail.fields.single().second == raw)
+        }
+        val harmless = """{"status":401,"retry_count":3}"""
+        val detail = WorkspaceDetail(
+            "渠道异常", listOf("请求" to harmless, "providerApiKey" to "compound-example"),
+        ).snapshot(ClientSettings())
+        assertTrue(detail.toString().contains(harmless))
+        assertFalse(detail.toString().contains("compound-example"))
+    }
+
+    @Test fun configInspectReadsApprovedLeafAndRefusesSecretParentsAndChildren() {
+        val config = JsonObject(mapOf(
+            "limit" to JsonPrimitive(12),
+            "host" to JsonObject(mapOf("sub" to JsonPrimitive("private"))),
+        ))
+        val schema = RuntimeConfigSchema(fields = listOf(
+            RuntimeConfigSchemaField("limit", "integer"),
+            RuntimeConfigSchemaField("host", "object", secret = true),
+            RuntimeConfigSchemaField("host.sub", "string"),
+        ))
+        val state = AppUiState(runtimeConfig = RuntimeConfigSnapshot(config, ""), runtimeConfigSchema = schema)
+        assertTrue(configValueDetail(state, "limit")?.snapshot(state.settings).toString().contains("12"))
+        assertTrue(configValueDetail(state, "host.sub") == null)
+        assertTrue(configValueDetail(state, "host") == null)
+        assertTrue(configValueDetail(state, "other") == null)
     }
 
     @Test fun changingComputerRemovesStaleActions() {

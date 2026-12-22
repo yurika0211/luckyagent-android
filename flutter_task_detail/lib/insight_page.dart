@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'workspace_ui.dart';
 
@@ -14,6 +16,47 @@ String _label(Map row) => [
       row['ref'],
       row['id'],
     ].whereType<String>().firstWhere((s) => s.isNotEmpty, orElse: () => '未命名');
+
+class _TracePayload extends StatelessWidget {
+  const _TracePayload({required this.label, required this.raw});
+  final String label, raw;
+
+  String get formatted {
+    try {
+      final value = jsonDecode(raw);
+      if (value is Map || value is List) {
+        return const JsonEncoder.withIndent('  ').convert(value);
+      }
+    } on FormatException {
+      return raw;
+    }
+    return raw;
+  }
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: Text(label),
+        subtitle: Text(raw, maxLines: 2, overflow: TextOverflow.ellipsis),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: raw));
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('已复制')),
+                );
+              }
+            },
+            icon: const Icon(Icons.copy, size: 16),
+            label: const Text('复制'),
+          ),
+          SelectableText(formatted,
+              style: const TextStyle(fontFamily: 'monospace')),
+        ],
+      );
+}
 
 class InsightPage extends StatelessWidget {
   const InsightPage({super.key, required this.data, required this.action});
@@ -160,16 +203,7 @@ class _TrajectoryState extends State<_Trajectory> {
               if ((row['note'] ?? '') != '') Text(row['note']),
               for (final field in const {'args': '参数', 'result': '结果'}.entries)
                 if ((row[field.key] ?? '') != '')
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    title: Text(field.value),
-                    subtitle: Text(
-                      row[field.key],
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    children: [SelectableText(row[field.key])],
-                  ),
+                  _TracePayload(label: field.value, raw: row[field.key]),
               if ((row['error'] ?? '') != '')
                 StateNotice(row['error'], error: true),
             ],

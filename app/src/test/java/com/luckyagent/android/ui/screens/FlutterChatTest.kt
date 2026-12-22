@@ -20,7 +20,8 @@ class FlutterChatTest {
         val older = chatHistorySnapshot(state, before = latest["olderKey"] as String)
         assertEquals("message-179", ids(older).last())
         assertEquals(true, older["newer"])
-        assertEquals("message-4", ids(chatHistorySnapshot(state, anchor = "message-4")).last())
+        val searchAnchor = searchableTimelineRows(buildTimeline(bubbles))[4].id
+        assertEquals("message-4", ids(chatHistorySnapshot(state, anchor = searchAnchor)).last())
     }
 
     @Test fun completeTextPagesPreserveUnicodeAndOriginalOrder() {

@@ -254,25 +254,25 @@ private fun LuckyAgentLayout(vm: AppViewModel, state: AppUiState, trial: ShellTr
         { scope.launch { navigationPager.animateScrollToPage(0) }; Unit }
     }
     val setupRequired = needsConnectionSetup(state.settings, state.computerLink)
-    val navigationOpen = !setupRequired && state.destination != AppDestination.Chat && navigationPager.currentPage == 0
-    BackHandler(enabled = navigationOpen) {
-        scope.launch { navigationPager.animateScrollToPage(1) }
-    }
-    BackHandler(
-        enabled = !setupRequired && !navigationOpen && (
-            state.destination != AppDestination.Chat ||
-                state.selectedTaskId != null ||
-                state.selectedBackgroundTaskId != null
-            ),
-    ) {
-        vm.handleSystemBack()
-    }
-
     val guard = remember { NavigationGuard() }
     // Chat owns a continuous navigation/chat/sessions pager on compact layouts.
     // Other destinations reuse the same full-page navigation beside their content.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 700.dp && maxWidth >= (AppNavRailWidth + MinMainContentWidth)
+        val navigationOpen = !useRail && !setupRequired &&
+            state.destination != AppDestination.Chat && navigationPager.currentPage == 0
+        BackHandler(enabled = navigationOpen) {
+            scope.launch { navigationPager.animateScrollToPage(1) }
+        }
+        BackHandler(
+            enabled = !setupRequired && !navigationOpen && (
+                state.destination != AppDestination.Chat ||
+                    state.selectedTaskId != null ||
+                    state.selectedBackgroundTaskId != null
+                ),
+        ) {
+            vm.handleSystemBack()
+        }
 
         if (useRail) {
             // The first connection replaces every page, including the wide rail.
@@ -332,6 +332,7 @@ private fun LuckyAgentLayout(vm: AppViewModel, state: AppUiState, trial: ShellTr
                         trial = trial,
                         useRail = false,
                         openNavigation = openNavigation,
+                        workspaceVisible = !navigationOpen,
                     )
                 }
             }
@@ -353,6 +354,7 @@ private fun AppScaffold(
     trial: ShellTrial,
     useRail: Boolean,
     openNavigation: (() -> Unit)?,
+    workspaceVisible: Boolean = true,
     navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -446,7 +448,7 @@ private fun AppScaffold(
                                     onSubmit = vm::submitFirstConnection,
                                     onRetry = { vm.verifyComputerConnection() },
                                     onUseStandalone = vm::useStandaloneConnection,
-                                    onTryFlutter = if (BuildConfig.FLUTTER_TASK_DETAIL) ({ trial.setPairing(true) }) else null,
+                                    onTryFlutter = if (BuildConfig.FLUTTER_TASK_DETAIL) ({ trial.updatePairing(true) }) else null,
                                 )
                             }
                         } else if (state.settings.connectionMode == "standalone" && state.destination.readsFromComputer()) {
@@ -472,6 +474,7 @@ private fun AppScaffold(
                                 vm = vm,
                                 onScan = startPairingScan,
                                 onPickQrImage = pickPairingImage,
+                                visible = workspaceVisible,
                             )
                         }
                     }
@@ -549,7 +552,7 @@ private fun AppNavigationMenu(
             state = state,
             onSelect = onSelect,
             onClose = onClose,
-            onTryFlutter = if (BuildConfig.FLUTTER_TASK_DETAIL) ({ trial.setNavigation(true) }) else null,
+            onTryFlutter = if (BuildConfig.FLUTTER_TASK_DETAIL) ({ trial.updateNavigation(true) }) else null,
         )
     }
 }
@@ -595,7 +598,7 @@ private fun AppNavigationRail(
         Spacer(Modifier.height(12.dp))
         RailDestination(nav(AppDestination.Settings), state, vm, guard)
         if (BuildConfig.FLUTTER_TASK_DETAIL) {
-            IconButton(onClick = { trial.setNavigation(true) }) {
+            IconButton(onClick = { trial.updateNavigation(true) }) {
                 Icon(Icons.Outlined.Apps, contentDescription = "试用 Flutter 导航")
             }
         }
@@ -639,7 +642,6 @@ private fun FlutterNavigation(
                 "badge" to (badgeColor(item.dest, state)?.toArgb()?.toLong()?.and(0xffffffffL) ?: 0L),
             )
         },
-        "avatar" to (avatar ?: byteArrayOf()),
         "standalone" to (state.settings.connectionMode == "standalone"),
         "live" to com.luckyagent.android.ui.components.socketStateLive(state.socketState),
         "connection" to com.luckyagent.android.ui.components.socketStateLabel(
@@ -649,15 +651,15 @@ private fun FlutterNavigation(
         ),
         "computer" to navigationComputerHost(state.settings.apiBase),
         "resources" to state.hostResourceLines.take(3),
-    )
+    ).let { navigation -> avatar?.let { navigation + ("avatar" to it) } ?: navigation }
     FlutterTaskHost(
         snapshot = snapshot,
         modifier = modifier,
         onOpenResult = {},
-        onFallback = { trial.setNavigation(false) },
+        onFallback = { trial.updateNavigation(false) },
         onAction = { name, value ->
             if (trial.navigation) when (name) {
-                "native" -> trial.setNavigation(false)
+                "native" -> trial.updateNavigation(false)
                 "closeNavigation" -> if (!rail) onClose()
                 "navigate" -> navItems.singleOrNull { it.dest.name == value }?.let { onSelect(it.dest) }
             }
@@ -677,13 +679,13 @@ private fun FlutterComputerPlaceholder(state: AppUiState, vm: AppViewModel, tria
         ),
         modifier = Modifier.fillMaxSize(),
         onOpenResult = {},
-        onFallback = { trial.setNavigation(false) },
+        onFallback = { trial.updateNavigation(false) },
         onAction = { name, _ ->
             val current = vm.ui.value
             if (trial.navigation && current.destination == destination &&
                 current.settings.connectionMode == "standalone"
             ) when (name) {
-                "native" -> trial.setNavigation(false)
+                "native" -> trial.updateNavigation(false)
                 "openNavigation" -> openNavigation?.invoke()
                 "switchRuntime" -> {
                     vm.useRuntimeConnection()

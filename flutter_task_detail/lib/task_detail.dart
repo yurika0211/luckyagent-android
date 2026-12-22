@@ -454,6 +454,7 @@ class BackgroundDetailBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final operations = _rows(data['operations']);
+    final metadata = data['metadata'] as Map? ?? const {};
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -500,11 +501,22 @@ class BackgroundDetailBody extends StatelessWidget {
             'block': '阻塞原因',
             'error': '错误',
             'criteria': '验收标准',
+            'session': '关联会话',
             'activity': '最近活动',
             'checkpoint': '检查点',
             'verification': '验证结果',
           }),
         ),
+        if (metadata.isNotEmpty)
+          SectionCard(
+            children: [
+              const SectionTitle('元数据'),
+              WorkspaceDetailFields(
+                detail: metadata,
+                onOriginal: () => action('backgroundMetadata'),
+              ),
+            ],
+          ),
         if (operations.isNotEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),

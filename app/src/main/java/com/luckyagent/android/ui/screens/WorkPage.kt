@@ -146,6 +146,11 @@ internal fun handleWorkAction(state: AppUiState, vm: AppViewModel, name: String,
     }
 }
 
+internal fun AppUiState.backgroundMetadataDetail(): WorkspaceDetail? =
+    selectedBackgroundTask?.task
+        ?.takeIf { it.id == selectedBackgroundTaskId && it.metadata.isNotEmpty() }
+        ?.let { WorkspaceDetail("元数据", it.metadata.toList()) }
+
 internal fun backgroundDetailSnapshot(state: AppUiState): Map<String, Any>? {
     val task = state.selectedBackgroundTask?.task ?: return null
     if (task.id.isBlank() || task.id != state.selectedBackgroundTaskId ||
@@ -169,6 +174,8 @@ internal fun backgroundDetailSnapshot(state: AppUiState): Map<String, Any>? {
         "verification" to task.verification.orEmpty(),
         "criteria" to task.acceptanceCriteria.joinToString("\n"),
         "canOpen" to (task.executionSession() != null),
+        "session" to task.sessionId.orEmpty(),
+        "metadata" to state.backgroundMetadataDetail()?.snapshot(state.settings).orEmpty(),
         "activity" to formatBackgroundTime(task.lastActivityAt),
         "checkpoint" to if (task.checkpointPresent) "已保存 · ${formatBackgroundTime(task.checkpointAt)}" else "没有检查点",
         "loading" to state.backgroundDetailLoading,

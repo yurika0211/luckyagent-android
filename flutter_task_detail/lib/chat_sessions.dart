@@ -3,6 +3,7 @@ import 'dart:convert';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'workspace_ui.dart';
 
 class ChatSessions extends StatefulWidget {
@@ -142,59 +143,59 @@ class _ChatSessionsState extends State<ChatSessions> {
   }
 
   Widget searchBox(bool loading) => Container(
-    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-    padding: const EdgeInsets.only(left: 12),
-    constraints: const BoxConstraints(minHeight: 48),
-    decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(10),
-    ),
-    foregroundDecoration: BoxDecoration(
-      border: Border.all(color: line),
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Row(
-      children: [
-        const Icon(Icons.search, size: 20, color: secondary),
-        const SizedBox(width: 8),
-        Expanded(
-          child: TextField(
-            controller: controller,
-            textInputAction: TextInputAction.search,
-            cursorColor: accent,
-            style: body,
-            decoration: const InputDecoration.collapsed(
-              hintText: '搜索会话',
-              hintStyle: TextStyle(color: muted),
-            ),
-            onChanged: (text) =>
-                text.isEmpty ? search('') : widget.action('query', text),
-            onSubmitted: search,
-          ),
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        padding: const EdgeInsets.only(left: 12),
+        constraints: const BoxConstraints(minHeight: 48),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(10),
         ),
-        ValueListenableBuilder(
-          valueListenable: controller,
-          builder: (context, value, _) => value.text.isEmpty
-              ? const SizedBox.shrink()
-              : IconButton(
-                  tooltip: '清空',
-                  icon: const Icon(Icons.close, size: 18, color: secondary),
-                  onPressed: clearSearch,
+        foregroundDecoration: BoxDecoration(
+          border: Border.all(color: line),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.search, size: 20, color: secondary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                textInputAction: TextInputAction.search,
+                cursorColor: accent,
+                style: body,
+                decoration: const InputDecoration.collapsed(
+                  hintText: '搜索会话',
+                  hintStyle: TextStyle(color: muted),
                 ),
+                onChanged: (text) =>
+                    text.isEmpty ? search('') : widget.action('query', text),
+                onSubmitted: search,
+              ),
+            ),
+            ValueListenableBuilder(
+              valueListenable: controller,
+              builder: (context, value, _) => value.text.isEmpty
+                  ? const SizedBox.shrink()
+                  : IconButton(
+                      tooltip: '清空',
+                      icon: const Icon(Icons.close, size: 18, color: secondary),
+                      onPressed: clearSearch,
+                    ),
+            ),
+            IconButton(
+              tooltip: '新建会话',
+              onPressed: create,
+              icon: const Icon(Icons.add),
+            ),
+            IconButton(
+              tooltip: '刷新会话',
+              onPressed: loading ? null : () => search(query),
+              icon: const Icon(Icons.refresh, size: 24),
+            ),
+          ],
         ),
-        IconButton(
-          tooltip: '新建会话',
-          onPressed: create,
-          icon: const Icon(Icons.add),
-        ),
-        IconButton(
-          tooltip: '刷新会话',
-          onPressed: loading ? null : () => search(query),
-          icon: const Icon(Icons.refresh, size: 24),
-        ),
-      ],
-    ),
-  );
+      );
 
   void clearSearch() {
     controller.clear();
@@ -334,17 +335,20 @@ class _ChatSessionsState extends State<ChatSessions> {
     final current = row['selected'] == true;
     final unread = row['unread'] == true;
     final working = row['working'] == true;
+    final colors = Theme.of(context).colorScheme;
+    final appearance = CloverAppearance.of(context);
     final border = current
-        ? accent
+        ? colors.primary
         : working
-        ? const Color(0x733f8a37)
-        : line;
+            ? colors.primary.withValues(alpha: .45)
+            : colors.outline;
     final radius = BorderRadius.circular(8);
     return Padding(
       key: ValueKey(('session', id)),
       padding: const EdgeInsets.only(left: 10, bottom: 2),
       child: Material(
-        color: current ? const Color(0xffe9efd9) : Colors.white,
+        color: (current ? colors.primaryContainer : colors.surface).withValues(
+            alpha: appearance.wallpaper ? appearance.drawerOpacity : 1),
         shape: RoundedRectangleBorder(
           borderRadius: radius,
           side: BorderSide(color: border),

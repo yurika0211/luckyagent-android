@@ -32,6 +32,8 @@ void main() {
     String summary = '',
     String primary = '',
     String? history,
+    Map? execution,
+    Map? inspection,
   }) =>
       MaterialApp(
         home: Scaffold(
@@ -44,6 +46,8 @@ void main() {
               'rows': rows,
               'primary': primary,
               'history': history,
+              'execution': execution,
+              'inspection': inspection,
             },
             action: (name, [value = '']) => events.add((name, value)),
           ),
@@ -212,6 +216,43 @@ void main() {
       'id': 'telegram',
       'token': 'private',
     });
+  });
+
+  testWidgets('通知选中的执行显示完整字段并能返回执行历史', (tester) async {
+    await tester.pumpWidget(
+      page('Cron', [],
+          history: 'daily',
+          execution: {
+            'title': '定时执行',
+            'fields': [
+              {'label': '结果', 'value': '执行完成\n已保存日报'},
+              {'label': '执行错误', 'value': '部分数据需复查'},
+            ],
+            'protected': true,
+          }),
+    );
+    expect(find.text('执行完成\n已保存日报'), findsOneWidget);
+    expect(find.text('部分数据需复查'), findsOneWidget);
+    await tester.tap(find.text('在安全窗口查看原文'));
+    await tester.tap(find.text('返回'));
+    expect(events, [('originalDetail', ''), ('closeExecution', '')]);
+  });
+
+  testWidgets('渠道错误可进入 Flutter 详情', (tester) async {
+    await tester.pumpWidget(page('Gateways', [], error: '启动失败'));
+    await tester.tap(find.text('查看错误详情'));
+    expect(events, [('pageDiagnostic', '')]);
+    await tester.pumpWidget(
+      page('Gateways', [], inspection: {
+        'title': '错误详情',
+        'fields': [
+          {'label': '操作', 'value': '无法连接'},
+        ],
+      }),
+    );
+    expect(find.text('无法连接'), findsOneWidget);
+    await tester.tap(find.text('返回'));
+    expect(events.last, ('closeInspection', ''));
   });
 
   testWidgets('更新默认不信任，替换同名插件使旧授权失效', (tester) async {

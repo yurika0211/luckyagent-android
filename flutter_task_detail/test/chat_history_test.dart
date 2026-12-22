@@ -7,31 +7,78 @@ void main() {
   final calls = <(String, String)>[];
   setUp(calls.clear);
   Widget page(Map data) => MaterialApp(
-    home: Scaffold(
-      body: ChatHistory(
-        data: data,
-        action: (name, [value = '']) => calls.add((name, value)),
-      ),
-    ),
-  );
+        home: Scaffold(
+          body: ChatHistory(
+            data: data,
+            action: (name, [value = '']) => calls.add((name, value)),
+          ),
+        ),
+      );
+
+  testWidgets('关闭会话搜索恢复较早历史页原来的阅读位置', (tester) async {
+    List<Map<String, String>> rows(int begin, int end) => [
+          for (var i = begin; i < end; i++)
+            {
+              'id': 'row-$i',
+              'key': 'row-$i',
+              'role': 'user',
+              'body': '历史消息 $i'
+            },
+        ];
+    final beforeSearch = {
+      'rows': rows(0, 80),
+      'window': 'older-boundary',
+      'newer': true,
+      'searching': false,
+      'searchHit': '',
+    };
+    ScrollPosition position() =>
+        tester.state<ScrollableState>(find.byType(Scrollable)).position;
+
+    await tester.pumpWidget(page(beforeSearch));
+    position().jumpTo(468);
+    await tester.pump();
+
+    await tester.pumpWidget(page({...beforeSearch, 'searching': true}));
+    await tester.pumpWidget(page({
+      ...beforeSearch,
+      'rows': rows(0, 38),
+      'searching': true,
+      'searchHit': 'row-37',
+    }));
+    expect(position().pixels, 0);
+    position().jumpTo(171);
+    await tester.pump();
+    await tester.pumpWidget(page({
+      ...beforeSearch,
+      'rows': rows(0, 19),
+      'searching': true,
+      'searchHit': 'row-18',
+    }));
+    expect(position().pixels, 0);
+
+    await tester.pumpWidget(page(beforeSearch));
+    expect(position().pixels, 468);
+    expect(calls.where((call) => call.$1 == 'historyRead'), isEmpty);
+  });
 
   testWidgets('连续同文消息不合并，流式更新替换原行，引用对应消息', (tester) async {
     tester.view.physicalSize = const Size(320, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     Map history(String answer) => {
-      'rows': [
-        for (final id in ['first', 'second'])
-          {'id': id, 'key': id, 'role': 'user', 'body': '一样的问题'},
-        {
-          'id': 'reply',
-          'key': 'reply',
-          'role': 'assistant',
-          'body': answer,
-          'live': true,
-        },
-      ],
-    };
+          'rows': [
+            for (final id in ['first', 'second'])
+              {'id': id, 'key': id, 'role': 'user', 'body': '一样的问题'},
+            {
+              'id': 'reply',
+              'key': 'reply',
+              'role': 'assistant',
+              'body': answer,
+              'live': true,
+            },
+          ],
+        };
     await tester.pumpWidget(page(history('初稿')));
     await tester.pumpWidget(page(history('完整回复')));
     expect(find.text('一样的问题'), findsNWidgets(2));
@@ -131,20 +178,20 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     Map history(double progress) => {
-      'rows': [],
-      'more': true,
-      'work': {
-        'kind': 'Task',
-        'id': 'a',
-        'title': '生成周报',
-        'status': '进行中',
-        'cancel': true,
-        'progress': progress,
-      },
-      'panel': [
-        {'kind': 'Memory', 'id': 'page'},
-      ],
-    };
+          'rows': [],
+          'more': true,
+          'work': {
+            'kind': 'Task',
+            'id': 'a',
+            'title': '生成周报',
+            'status': '进行中',
+            'cancel': true,
+            'progress': progress,
+          },
+          'panel': [
+            {'kind': 'Memory', 'id': 'page'},
+          ],
+        };
     await tester.pumpWidget(page(history(.46)));
     expect(find.textContaining('46%'), findsOneWidget);
     await tester.tap(find.text('打开详情'));
@@ -167,18 +214,18 @@ void main() {
 
   testWidgets('阅读旧消息时流式更新不会跳回底部', (tester) async {
     Map history(String reply) => {
-      'rows': [
-        for (int i = 0; i < 40; i++)
-          {'id': 'm$i', 'key': 'm$i', 'role': 'user', 'body': '第$i条'},
-        {
-          'id': 'last',
-          'key': 'last',
-          'role': 'assistant',
-          'body': reply,
-          'live': true,
-        },
-      ],
-    };
+          'rows': [
+            for (int i = 0; i < 40; i++)
+              {'id': 'm$i', 'key': 'm$i', 'role': 'user', 'body': '第$i条'},
+            {
+              'id': 'last',
+              'key': 'last',
+              'role': 'assistant',
+              'body': reply,
+              'live': true,
+            },
+          ],
+        };
     await tester.pumpWidget(page(history('第一段')));
     await tester.drag(find.byType(ListView), const Offset(0, 500));
     await tester.pumpAndSettle();

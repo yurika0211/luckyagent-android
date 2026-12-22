@@ -24,6 +24,8 @@ import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.PendingMedia
 import com.luckyagent.android.ui.components.MarkdownText
+import com.luckyagent.android.ui.components.MarkdownImage
+import com.luckyagent.android.ui.components.MdBlock
 import com.luckyagent.android.ui.components.OpenUiTree
 
 internal data class FlutterChatRecording(val id: Int, val elapsedSeconds: Int, val paused: Boolean) {
@@ -58,6 +60,9 @@ internal fun FlutterChatMediaViewer(
     vm: AppViewModel,
     kind: String,
     id: String,
+    attachmentIndex: Int? = null,
+    block: MdBlock? = null,
+    nodeIndex: Int? = null,
     onDismiss: () -> Unit,
 ) {
     if (kind == "mediaPreview") {
@@ -74,6 +79,7 @@ internal fun FlutterChatMediaViewer(
     }
 
     val bubble = state.bubbles.singleOrNull { it.id == id } ?: return
+    val full = attachmentIndex == null && block == null && nodeIndex == null
     val context = LocalContext.current
     val height = (LocalConfiguration.current.screenHeightDp * .75f).dp
     val imageHeaders = state.flutterMediaHeaders()
@@ -82,14 +88,26 @@ internal fun FlutterChatMediaViewer(
         Surface(shape = MaterialTheme.shapes.large) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("消息预览", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        when {
+                            attachmentIndex != null -> "附件预览"
+                            nodeIndex != null -> "卡片预览"
+                            else -> "内容预览"
+                        },
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                     TextButton(onClick = onDismiss) { Text("关闭") }
                 }
                 Column(
                     Modifier.heightIn(max = height).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (bubble.content.isNotBlank()) {
+                    if (block is MdBlock.Image) {
+                        MarkdownImage(block.source, block.alt, imageHeaders, imageBase)
+                    } else if (block != null) {
+                        MarkdownText(block.markdownSource(), imageHeaders = imageHeaders, imageBaseUrl = imageBase)
+                    } else if (full && bubble.content.isNotBlank()) {
                         MarkdownText(
                             bubble.content,
                             imageHeaders = imageHeaders,
@@ -97,7 +115,14 @@ internal fun FlutterChatMediaViewer(
                             streaming = bubble.streaming,
                         )
                     }
-                    bubble.openUi?.let { tree ->
+                    bubble.openUi?.let { original ->
+                        val tree = when {
+                            nodeIndex != null -> original.nodes.getOrNull(nodeIndex)?.let { original.copy(nodes = listOf(it)) }
+                            full -> original
+                            else -> null
+                        } ?: return@let
+                        fun sameCard(): Boolean = vm.chatCurrent(state) &&
+                            vm.ui.value.bubbles.singleOrNull { it.id == id }?.openUi == original
                         OpenUiTree(
                             tree = tree,
                             interactive = !bubble.streaming && tree.state != "streaming",
@@ -107,16 +132,23 @@ internal fun FlutterChatMediaViewer(
                             chartServerError = state.openUiChartError,
                             onNotice = vm::showSnackbar,
                             onAction = { widgetId, label ->
-                                if (vm.chatCurrent(state)) vm.sendOpenUiAction(tree.treeId, widgetId, label)
+                                if (sameCard() && !bubble.streaming && tree.state != "streaming") {
+                                    vm.sendOpenUiAction(tree.treeId, widgetId, label)
+                                }
                             },
                             onChartApply = { widgetId, values, chart ->
-                                vm.chatCurrent(state) && vm.sendOpenUiChartApply(
+                                sameCard() && vm.sendOpenUiChartApply(
                                     tree.treeId, widgetId, values, chart?.copy(treeId = tree.treeId, widgetId = widgetId),
                                 )
                             },
                         )
                     }
-                    bubble.attachments.forEach { media ->
+                    val attachments = when {
+                        attachmentIndex != null -> listOfNotNull(bubble.attachments.getOrNull(attachmentIndex))
+                        full -> bubble.attachments
+                        else -> emptyList()
+                    }
+                    attachments.forEach { media ->
                         ChatMediaPreview(
                             media = media,
                             imageHeaders = imageHeaders,
@@ -131,6 +163,18 @@ internal fun FlutterChatMediaViewer(
             }
         }
     }
+}
+
+private fun MdBlock.markdownSource(): String = when (this) {
+    is MdBlock.Paragraph -> text
+    is MdBlock.Heading -> "#".repeat(level.coerceIn(1, 6)) + " " + text
+    is MdBlock.ListItem -> "$marker $text"
+    is MdBlock.Code -> "```$lang\n$body\n```"
+    is MdBlock.Html -> if (showPreview) "```html\n$source\n```" else source
+    is MdBlock.Mermaid -> "```mermaid\n$source\n```"
+    is MdBlock.Math -> if (display) "\$\$\n$latex\n\$\$" else "\$$latex\$"
+    is MdBlock.Rule -> marker
+    else -> ""
 }
 
 internal fun AppUiState.flutterMediaHeaders(): Map<String, String> = settings.run {

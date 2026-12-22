@@ -2,6 +2,7 @@ package com.luckyagent.android.ui.screens
 
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
@@ -34,7 +35,6 @@ import com.luckyagent.android.ui.components.ScreenHeader
 internal fun AppUiState.requiresNativeWorkspace(): Boolean = when (destination) {
     AppDestination.Tasks -> selectedTaskId != null
     AppDestination.Background -> selectedBackgroundTask != null && backgroundDetailSnapshot(this) == null
-    AppDestination.Cron -> cronExecutionId != null
     AppDestination.RuntimeConfig -> runtimeConfigSaving || runtimeConfigDraft != runtimeConfig?.config
     else -> false
 }
@@ -57,6 +57,7 @@ internal fun WorkspaceScreen(
     vm: AppViewModel,
     onScan: () -> Unit,
     onPickQrImage: () -> Unit,
+    visible: Boolean = true,
 ) {
     val destination = state.destination
     val back = { vm.navigate(AppDestination.Chat) }
@@ -100,19 +101,42 @@ internal fun WorkspaceScreen(
 
     val snapshot = state.workspaceSnapshot() ?: return
     val backgroundDetail = snapshot["page"] == "backgroundDetail"
-    key(destination, state.taskConnection, state.settings.sessionId, state.selectedBackgroundTask?.task?.id) {
+    val cronExecution = destination == AppDestination.Cron && state.cronExecutionId != null
+    key(destination, state.taskConnection, state.settings.sessionId, state.selectedBackgroundTaskId) {
         val settingsAction = if (destination == AppDestination.Settings) {
             rememberPreferencesAction(state, vm, onScan, onPickQrImage)
         } else null
-        val config = if (destination == AppDestination.RuntimeConfig) rememberConfigControls(state, vm, back) else null
+        val config = if (destination == AppDestination.RuntimeConfig) {
+            rememberConfigControls(state, vm, back, visible)
+        } else null
         DisposableEffect(config) {
             guard.intercept = config?.leave
             onDispose { guard.intercept = null }
         }
-        val managementAction = if (destination in setOf(
+        val management = if (destination in setOf(
                 AppDestination.Cron, AppDestination.Gateways, AppDestination.Plugins, AppDestination.Skills,
             )
-        ) rememberManagementAction(state, vm, snapshot) else null
+        ) rememberManagementControls(state, vm, snapshot) else null
+        val inspection = management?.detail ?: config?.detail
+        val view = if (inspection == null) snapshot else snapshot + ("inspection" to inspection)
+        val backgroundOriginal = state.backgroundMetadataDetail().takeIf { backgroundDetail }
+        var showMetadata by remember(backgroundOriginal) { mutableStateOf(false) }
+        if (showMetadata && backgroundOriginal != null) {
+            WorkspaceOriginalDialog(backgroundOriginal) { showMetadata = false }
+        }
+        fun handleBack() {
+            when {
+                config != null -> config.back()
+                management?.detail != null -> management.close()
+                backgroundDetail -> vm.clearSelectedBackgroundTask()
+                cronExecution -> vm.closeCronExecution()
+                destination == AppDestination.Cron && state.cronHistoryTaskId != null -> vm.closeCronTaskHistory()
+                else -> back()
+            }
+        }
+        BackHandler(enabled = visible && (management?.detail != null || cronExecution ||
+            destination == AppDestination.Cron && state.cronHistoryTaskId != null)
+        ) { handleBack() }
         val (title, refresh) = when (destination) {
             AppDestination.Tasks -> "任务" to vm::refreshTasks
             AppDestination.Background -> if (backgroundDetail) {
@@ -120,8 +144,11 @@ internal fun WorkspaceScreen(
             } else "多 agent 画布" to vm::refreshBackground
             AppDestination.Memory -> "记忆" to vm::refreshMemory
             AppDestination.Trajectory -> "本轮轨迹" to vm::refreshTrajectory
-            AppDestination.Cron -> if (state.cronHistoryTaskId == null) "定时" to vm::refreshCron
-                else "执行历史" to vm::refreshCronHistory
+            AppDestination.Cron -> when {
+                cronExecution -> "定时执行" to vm::refreshCronHistory
+                state.cronHistoryTaskId != null -> "执行历史" to vm::refreshCronHistory
+                else -> "定时" to vm::refreshCron
+            }
             AppDestination.Gateways -> "渠道" to vm::refreshGateways
             AppDestination.Skills -> "技能" to vm::refreshSkills
             AppDestination.Plugins -> "插件" to vm::refreshPlugins
@@ -129,14 +156,7 @@ internal fun WorkspaceScreen(
             else -> "基础设置" to null
         }
         Column(Modifier.fillMaxSize()) {
-            ScreenHeader("", title, onBack = {
-                when {
-                    config != null -> config.leave(back)
-                    backgroundDetail -> vm.clearSelectedBackgroundTask()
-                    destination == AppDestination.Cron && state.cronHistoryTaskId != null -> vm.closeCronTaskHistory()
-                    else -> back()
-                }
-            }, actions = {
+            ScreenHeader("", title, onBack = ::handleBack, actions = {
                 TextButton(onClick = { if (config == null) setTrial(false) else config.leave { setTrial(false) } }) { Text("切回原版") }
                 if (refresh != null) IconButton(
                     enabled = snapshot["page"] != "management" || snapshot["loading"] != true,
@@ -150,16 +170,17 @@ internal fun WorkspaceScreen(
                 ) { Icon(Icons.Outlined.Refresh, "刷新") }
             })
             FlutterTaskHost(
-                snapshot = snapshot,
+                snapshot = view,
                 onOpenResult = {},
                 onFallback = {
                     setTrial(false)
                     Toast.makeText(context, "打开失败，已切回原版", Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.weight(1f).fillMaxSize(),
+                overlayBackEnabled = visible,
                 onAction = action@{ name, value ->
                     val current = vm.ui.value
-                    if (!enabled || current.destination != destination ||
+                    if (!visible || !enabled || current.destination != destination ||
                         current.taskConnection != state.taskConnection ||
                         current.settings.sessionId != state.settings.sessionId ||
                         current.workspaceSnapshot() != snapshot
@@ -168,8 +189,17 @@ internal fun WorkspaceScreen(
                         AppDestination.Tasks, AppDestination.Background -> {
                             if (!vm.taskConnectionMatches(state)) return@action
                             if (backgroundDetail) {
-                                if (name == "backgroundResult" && value.isEmpty()) {
-                                    current.selectedBackgroundTask?.task?.executionSession()?.let(vm::openBackgroundSession)
+                                if (value.isEmpty()) {
+                                    when (name) {
+                                        "backgroundResult" -> {
+                                            current.selectedBackgroundTask?.task?.executionSession()?.let(vm::openBackgroundSession)
+                                        }
+                                        "backgroundMetadata" -> {
+                                            if (backgroundOriginal?.snapshot(current.settings)?.get("protected") == true) {
+                                                showMetadata = true
+                                            }
+                                        }
+                                    }
                                 }
                             } else handleWorkAction(current, vm, name, value)
                         }
@@ -183,7 +213,7 @@ internal fun WorkspaceScreen(
                                 setTrial(false)
                                 return@action
                             }
-                            managementAction?.invoke(name, value)
+                            management?.act?.invoke(name, value)
                         }
                     }
                 },

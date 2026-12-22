@@ -726,6 +726,10 @@ class _ChatHoldMicState extends State<ChatHoldMic> {
   @override
   void dispose() {
     timer?.cancel();
+    final cancel = held && pointer != null;
+    pointer = null;
+    held = false;
+    if (cancel) sendPosition('voiceHoldCancel');
     super.dispose();
   }
 

@@ -37,10 +37,11 @@ internal fun FlutterTaskHost(
     onOpenResult: () -> Unit,
     onFallback: () -> Unit,
     modifier: Modifier,
+    overlayBackEnabled: Boolean = true,
     onAction: (String, String) -> Unit = { _, _ -> },
 ) {
     val overlay = remember { mutableStateOf<(() -> Unit)?>(null) }
-    BackHandler(enabled = overlay.value != null) { overlay.value?.invoke() }
+    BackHandler(enabled = overlayBackEnabled && overlay.value != null) { overlay.value?.invoke() }
     val action = rememberUpdatedState(onAction)
     val open = rememberUpdatedState(onOpenResult)
     val fallback = rememberUpdatedState(onFallback)

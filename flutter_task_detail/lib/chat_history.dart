@@ -25,8 +25,15 @@ class _ChatHistoryState extends State<ChatHistory> {
   final controller = ScrollController();
   bool away = false;
   String? lastRead;
+  double? searchReturnOffset;
+  int scrollRevision = 0;
 
   List<Map> get rows => (widget.data['rows'] as List).cast<Map>();
+  bool get searching => isSearching(widget.data);
+
+  bool isSearching(Map data) =>
+      data['searching'] == true ||
+      (data['searchHit'] as String? ?? '').isNotEmpty;
 
   @override
   void initState() {
@@ -39,13 +46,35 @@ class _ChatHistoryState extends State<ChatHistory> {
   void didUpdateWidget(ChatHistory oldWidget) {
     super.didUpdateWidget(oldWidget);
     final data = widget.data;
-    if (oldWidget.data['window'] != data['window'] ||
+    final wasSearching = isSearching(oldWidget.data);
+    if (searching && !wasSearching && controller.hasClients) {
+      searchReturnOffset ??= controller.offset;
+    }
+    final searchClosed = wasSearching && !searching;
+    if (searchClosed ||
+        oldWidget.data['window'] != data['window'] ||
         oldWidget.data['searchHit'] != data['searchHit']) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && controller.hasClients) controller.jumpTo(0);
-      });
+      repositionAfterLayout(restore: searchClosed);
     }
     scheduleRead();
+  }
+
+  void repositionAfterLayout({required bool restore}) {
+    final revision = ++scrollRevision;
+    final searchMode = searching;
+    final offset = restore ? searchReturnOffset ?? 0 : 0.0;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || revision != scrollRevision || !controller.hasClients) {
+        return;
+      }
+      if (searching != searchMode) return;
+      final position = controller.position;
+      controller.jumpTo(offset.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ));
+      if (restore) searchReturnOffset = null;
+    });
   }
 
   void scheduleRead() {
@@ -56,7 +85,7 @@ class _ChatHistoryState extends State<ChatHistory> {
           rows.isEmpty ||
           widget.data['loading'] == true ||
           widget.data['newer'] == true ||
-          (widget.data['searchHit'] as String? ?? '').isNotEmpty) return;
+          searching) return;
       final key = rows.last['key'] as String;
       if (lastRead == key || key == widget.data['cursor']) return;
       lastRead = key;
@@ -443,12 +472,10 @@ class _ChatHistoryState extends State<ChatHistory> {
         if (data['notice'] != null) StateNotice(data['notice']),
         if (loading)
           const StateNotice('正在读取对话…')
-        else
+        else if (!searching)
           Wrap(
             children: [
-              if (data['clipped'] == true &&
-                  data['olderKey'] != '' &&
-                  (data['searchHit'] as String? ?? '').isEmpty)
+              if (data['clipped'] == true && data['olderKey'] != '')
                 TextButton(
                   onPressed: () =>
                       widget.action('historyOlder', data['olderKey'] ?? ''),
@@ -470,7 +497,6 @@ class _ChatHistoryState extends State<ChatHistory> {
   Widget build(BuildContext context) {
     final data = widget.data;
     final messages = rows;
-    final searching = (data['searchHit'] as String? ?? '').isNotEmpty;
     final pending = data['responding'] == true &&
         data['newer'] != true &&
         !searching &&
@@ -508,7 +534,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                 Positioned.fill(
                   child: RefreshIndicator(
                     onRefresh: () async {
-                      if (data['loading'] != true)
+                      if (!searching && data['loading'] != true)
                         widget.action('historyRefresh');
                     },
                     child: Align(

@@ -87,6 +87,15 @@ class _ConfigEditorState extends State<ConfigEditor> {
   @override
   Widget build(BuildContext context) {
     final data = widget.data;
+    final inspection = data['inspection'] as Map?;
+    if (inspection != null) {
+      return WorkspaceDetailPage(
+        detail: inspection,
+        loading: data['loading'] == true,
+        onClose: () => widget.action('closeInspection'),
+        onOriginal: () => widget.action('originalDetail'),
+      );
+    }
     final rows = (data['rows'] as List).cast<Map>();
     final busy = data['loading'] == true;
     final ready = !busy && data['ready'] == true;

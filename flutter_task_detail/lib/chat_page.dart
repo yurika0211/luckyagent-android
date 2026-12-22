@@ -251,7 +251,8 @@ class _ChatPageState extends State<ChatPage> {
             valueListenable: input,
             builder: (context, text, _) => ChatAttachmentMenu(
               standalone: standalone,
-              canExpand: text.text.trim().isNotEmpty &&
+              canExpand: !standalone &&
+                  text.text.trim().isNotEmpty &&
                   composerStatus['expand'] != true,
               sessionCard: data['sessionCard'] == true,
               luckyAvailable: data['luckyAvailable'] == true &&

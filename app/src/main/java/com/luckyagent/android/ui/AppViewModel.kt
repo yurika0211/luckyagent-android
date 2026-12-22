@@ -187,12 +187,33 @@ internal fun applyCronHistory(
     result: Result<CronExecutionsResponse>,
 ): AppUiState {
     if (state.cronHistoryTaskId != taskId) return state
+    if (result.getOrNull()?.task?.id?.let { it.isNotBlank() && it != taskId } == true) return state.copy(
+        cronHistoryLoading = false,
+        cronExecutionLoading = false,
+        cronHistoryError = "返回的任务与当前任务不一致",
+        cronExecutionError = state.cronExecutionId?.let { "返回的任务与当前任务不一致" },
+    )
     val executions = result.getOrNull()?.executions
+        ?.filter { it.taskId.isBlank() || it.taskId == taskId }
+        ?.sortedByDescending { it.scheduledAt }
+    val selected = state.cronExecutionId?.let { id ->
+        if (executions == null) state.cronExecution
+        else executions.singleOrNull { it.id == id }
+    }
     return state.copy(
-        cronHistory = executions?.sortedByDescending { it.scheduledAt } ?: state.cronHistory,
+        cronHistory = executions ?: state.cronHistory,
         cronHistoryLoading = false,
         cronHistoryError = result.exceptionOrNull()?.message
             ?.let { message -> "没能读取执行历史：$message" },
+        cronExecution = selected,
+        cronExecutionLoading = false,
+        cronExecutionError = state.cronExecutionId?.let {
+            when {
+                result.isFailure -> result.exceptionOrNull()?.message ?: "没能读取定时执行"
+                selected == null -> "这次定时执行已不可用"
+                else -> null
+            }
+        },
     )
 }
 
@@ -571,6 +592,7 @@ class AppViewModel(
     private var backgroundPollingJob: Job? = null
     private var cronPollingJob: Job? = null
     private var cronRequest = 0L
+    private var cronHistoryRequest = 0L
     private var proactivePollingJob: Job? = null
     private var hostResourceJob: Job? = null
     private var runRecoveryJob: Job? = null
@@ -586,6 +608,7 @@ class AppViewModel(
     private var historyLoadError: String? = null
     /** Identifies the latest pull-to-refresh, so an older job cannot clear its indicator. */
     private var historyRefreshTicket = 0
+    private var composerExpansionRevision = 0L
     private var contextInspectJob: Job? = null
     private var historySessionId: String? = null
     private var historyMessages: List<ProviderMessage> = emptyList()
@@ -602,6 +625,7 @@ class AppViewModel(
         set(value) { _ui.update { it.copy(historyReady = value) } }
     /** Server index whose full body is currently being fetched. -1 when idle. */
     private var expandingHistoryIndex = -1
+    private var historyExpansionTicket = 0L
     private var assistantBufferId: String? = null
     private var assistantBufferIndex: Int? = null
     /** A tree that arrived before its answer bubble existed. */
@@ -683,6 +707,12 @@ class AppViewModel(
                 val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
                     before.settings.standaloneApiBase != s.standaloneApiBase ||
                     before.settings.standaloneApiKey != s.standaloneApiKey
+                val expansionScopeChanged = !before.settings.sameComposerExpansionScope(s)
+                if (expansionScopeChanged) composerExpansionRevision++
+                if (changedScope || before.settings.sessionId != s.sessionId) {
+                    historyExpansionTicket++
+                    expandingHistoryIndex = -1
+                }
                 if (changedScope) {
                     settlingApprovals.reset()
                     attachmentDownloadJob?.cancel()
@@ -693,10 +723,14 @@ class AppViewModel(
                     endpointChanged = current.settings.apiBase != s.apiBase ||
                         current.settings.apiKey != s.apiKey ||
                         current.settings.useBearer != s.useBearer
-                    val next = if (current.settings.sameTaskConnection(s)) current else current.resetTaskConnection()
+                    val modelConnectionChanged = !current.settings.sameTaskConnection(s)
+                    val next = if (modelConnectionChanged) current.resetTaskConnection() else current
                     val sessionChanged = current.settings.sessionId != s.sessionId
                     next.copy(
                         settings = s,
+                        expandingHistoryIndex = if (changedScope || sessionChanged) -1 else next.expandingHistoryIndex,
+                        composerExpanding = !expansionScopeChanged && next.composerExpanding,
+                        composerExpandError = if (expansionScopeChanged) null else next.composerExpandError,
                         pendingApprovals = if (changedScope) emptyList() else next.pendingApprovals,
                         approvalsLoading = !changedScope && next.approvalsLoading,
                         approvalsError = if (changedScope) null else next.approvalsError,
@@ -710,15 +744,16 @@ class AppViewModel(
                         trajectoryJson = if (sessionChanged) null else next.trajectoryJson,
                         computerLink = if (endpointChanged) ComputerLink.Unknown else current.computerLink,
                         pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
-                        models = if (endpointChanged) emptyList() else current.models,
-                        activeModels = if (endpointChanged) emptyMap() else current.activeModels,
-                        modelsLoaded = if (endpointChanged) false else current.modelsLoaded,
-                        modelsLoading = if (endpointChanged) false else current.modelsLoading,
-                        modelsError = if (endpointChanged) null else current.modelsError,
-                        modelEffort = if (endpointChanged) null else current.modelEffort,
-                        modelEffortLoading = if (endpointChanged) false else current.modelEffortLoading,
-                        modelEffortSaving = if (endpointChanged) false else current.modelEffortSaving,
-                        modelEffortError = if (endpointChanged) null else current.modelEffortError,
+                        models = if (modelConnectionChanged) emptyList() else current.models,
+                        activeModels = if (modelConnectionChanged) emptyMap() else current.activeModels,
+                        modelsLoaded = !modelConnectionChanged && current.modelsLoaded,
+                        modelsLoading = !modelConnectionChanged && current.modelsLoading,
+                        modelsError = if (modelConnectionChanged) null else current.modelsError,
+                        modelSwitchingKey = if (modelConnectionChanged) null else current.modelSwitchingKey,
+                        modelEffort = if (modelConnectionChanged) null else current.modelEffort,
+                        modelEffortLoading = !modelConnectionChanged && current.modelEffortLoading,
+                        modelEffortSaving = !modelConnectionChanged && current.modelEffortSaving,
+                        modelEffortError = if (modelConnectionChanged) null else current.modelEffortError,
                     )
                 }
                 if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
@@ -3314,14 +3349,15 @@ class AppViewModel(
 
     fun loadModels(force: Boolean = false) {
         if (isStandaloneConnection()) return
-        val current = _ui.value
-        if (current.modelsLoading || (!force && current.modelsLoaded)) return
+        val origin = _ui.value
+        if (origin.modelsLoading || (!force && origin.modelsLoaded) || !taskConnectionMatches(origin)) return
         _ui.update { it.copy(modelsLoading = true, modelsError = null) }
         viewModelScope.launch {
             // Opening the sheet and tapping retry both ask the server to query
             // the current chat key. A plain list is the local catalog.
-            container.api.listModels(refresh = true).onSuccess { payload ->
-                if (isStandaloneConnection()) return@onSuccess
+            if (!taskConnectionMatches(origin)) return@launch
+            container.api.listModels(refresh = true, origin = origin.settings).onSuccess { payload ->
+                if (!taskConnectionMatches(origin)) return@onSuccess
                 val models = payload.models
                 val active = models
                     .filter { it.current }
@@ -3337,7 +3373,7 @@ class AppViewModel(
                 }
                 loadModelEffort(force = true)
             }.onFailure { error ->
-                if (isStandaloneConnection()) return@onFailure
+                if (!taskConnectionMatches(origin)) return@onFailure
                 _ui.update {
                     it.copy(
                         modelsLoaded = true,
@@ -3351,60 +3387,41 @@ class AppViewModel(
 
     fun loadModelEffort(force: Boolean = false) {
         if (isStandaloneConnection()) return
-        val current = _ui.value
-        if (current.modelEffortLoading || (!force && current.modelEffort != null)) return
-        val endpointSnapshot = container.settingsRepository.snapshot()
+        val origin = _ui.value
+        if (origin.modelEffortLoading || (!force && origin.modelEffort != null) ||
+            !taskConnectionMatches(origin)
+        ) return
         _ui.update { it.copy(modelEffortLoading = true, modelEffortError = null) }
         viewModelScope.launch {
-            container.api.getModelEffort().onSuccess { effort ->
-                val active = container.settingsRepository.snapshot()
-                if (active.connectionMode == "runtime" &&
-                    active.apiBase == endpointSnapshot.apiBase &&
-                    active.apiKey == endpointSnapshot.apiKey &&
-                    active.useBearer == endpointSnapshot.useBearer
-                ) {
-                    _ui.update { it.copy(modelEffort = effort, modelEffortLoading = false, modelEffortError = null) }
-                }
+            if (!taskConnectionMatches(origin)) return@launch
+            container.api.getModelEffort(origin.settings).onSuccess { effort ->
+                if (!taskConnectionMatches(origin)) return@onSuccess
+                _ui.update { it.copy(modelEffort = effort, modelEffortLoading = false, modelEffortError = null) }
             }.onFailure { error ->
-                val active = container.settingsRepository.snapshot()
-                if (active.connectionMode == "runtime" &&
-                    active.apiBase == endpointSnapshot.apiBase &&
-                    active.apiKey == endpointSnapshot.apiKey &&
-                    active.useBearer == endpointSnapshot.useBearer
-                ) {
-                    _ui.update { it.copy(modelEffortLoading = false, modelEffortError = error.message ?: "读取思维强度失败") }
-                }
+                if (!taskConnectionMatches(origin)) return@onFailure
+                _ui.update { it.copy(modelEffortLoading = false, modelEffortError = error.message ?: "读取思维强度失败") }
             }
         }
     }
 
     fun setModelEffort(value: String) {
         if (isStandaloneConnection()) return
+        val origin = _ui.value
         val effort = value.trim().lowercase()
-        if (effort.isBlank() || _ui.value.modelEffortSaving) return
-        val current = _ui.value.modelEffort
+        if (effort.isBlank() || origin.modelEffortSaving || !taskConnectionMatches(origin)) return
+        val current = origin.modelEffort
         if (current != null && !current.options.contains(effort) && effort != "auto") return
-        val endpointSnapshot = container.settingsRepository.snapshot()
         _ui.update { it.copy(modelEffortSaving = true, modelEffortError = null) }
         viewModelScope.launch {
-            container.api.setModelEffort(effort).onSuccess { next ->
-                val active = container.settingsRepository.snapshot()
-                if (active.connectionMode == "runtime" &&
-                    active.apiBase == endpointSnapshot.apiBase &&
-                    active.apiKey == endpointSnapshot.apiKey &&
-                    active.useBearer == endpointSnapshot.useBearer
-                ) {
-                    _ui.update { it.copy(modelEffort = next, modelEffortSaving = false, modelEffortError = null, snackbarMessage = "思维强度已更新") }
+            if (!taskConnectionMatches(origin)) return@launch
+            container.api.setModelEffort(effort, origin.settings).onSuccess { next ->
+                if (!taskConnectionMatches(origin)) return@onSuccess
+                _ui.update {
+                    it.copy(modelEffort = next, modelEffortSaving = false, modelEffortError = null, snackbarMessage = "思维强度已更新")
                 }
             }.onFailure { error ->
-                val active = container.settingsRepository.snapshot()
-                if (active.connectionMode == "runtime" &&
-                    active.apiBase == endpointSnapshot.apiBase &&
-                    active.apiKey == endpointSnapshot.apiKey &&
-                    active.useBearer == endpointSnapshot.useBearer
-                ) {
-                    _ui.update { it.copy(modelEffortSaving = false, modelEffortError = error.message ?: "保存思维强度失败") }
-                }
+                if (!taskConnectionMatches(origin)) return@onFailure
+                _ui.update { it.copy(modelEffortSaving = false, modelEffortError = error.message ?: "保存思维强度失败") }
             }
         }
     }
@@ -3497,14 +3514,20 @@ class AppViewModel(
     }
 
     fun switchModel(model: ModelRef) {
+        if (isStandaloneConnection()) return
+        val origin = _ui.value
         val kind = model.kind.trim().lowercase()
         val key = "$kind|${model.id}"
-        if (kind.isBlank() || model.id.isBlank() || _ui.value.modelSwitchingKey != null) return
-        if (_ui.value.activeModels[kind]?.id == model.id) return
+        if (kind.isBlank() || model.id.isBlank() || origin.modelSwitchingKey != null ||
+            !taskConnectionMatches(origin)
+        ) return
+        if (origin.activeModels[kind]?.id == model.id) return
         _ui.update { it.copy(modelSwitchingKey = key, modelsError = null) }
         viewModelScope.launch {
-            container.api.switchModel(kind = kind, model = model.id, provider = model.provider)
+            if (!taskConnectionMatches(origin)) return@launch
+            container.api.switchModel(kind = kind, model = model.id, provider = model.provider, origin = origin.settings)
                 .onSuccess {
+                    if (!taskConnectionMatches(origin)) return@onSuccess
                     _ui.update { state ->
                         val nextModels = state.models.map { item ->
                             when {
@@ -3524,6 +3547,7 @@ class AppViewModel(
                     loadModels(force = true)
                 }
                 .onFailure { error ->
+                    if (!taskConnectionMatches(origin)) return@onFailure
                     _ui.update {
                         it.copy(
                             modelSwitchingKey = null,
@@ -3556,30 +3580,45 @@ class AppViewModel(
         _ui.update { it.copy(composer = value) }
     }
 
+    private fun invalidateComposerExpansion() {
+        composerExpansionRevision++
+        _ui.update { it.copy(composerExpanding = false, composerExpandError = null) }
+    }
+
     /**
      * Expands the current draft in place. Attachments, quotes, and the chat
      * transcript stay untouched. A failure leaves the original draft.
      */
     fun expandComposer() {
-        val draft = _ui.value.composer
-        if (draft.isBlank() || _ui.value.composerExpanding) return
+        val origin = _ui.value
+        val draft = origin.composer
+        if (draft.isBlank() || origin.composerExpanding ||
+            !origin.acceptsComposerExpansion(origin, container.settingsRepository.snapshot())
+        ) return
+        val revision = ++composerExpansionRevision
         _ui.update { it.copy(composerExpanding = true, composerExpandError = null) }
         viewModelScope.launch {
-            container.api.expandDraft(draft)
-                .onSuccess { expanded ->
-                    _ui.update { state ->
-                        if (state.composer != draft) state.copy(composerExpanding = false)
-                        else state.copy(composer = expanded, composerExpanding = false, composerExpandError = null)
-                    }
+            val selected = container.settingsRepository.snapshot()
+            if (revision != composerExpansionRevision || !_ui.value.acceptsComposerExpansion(origin, selected)) return@launch
+            val result = container.api.expandDraft(draft, origin = origin.settings)
+            val active = container.settingsRepository.snapshot()
+            _ui.update { state ->
+                if (revision != composerExpansionRevision || !state.acceptsComposerExpansion(origin, active)) {
+                    state
+                } else if (state.composer != draft) {
+                    state.copy(composerExpanding = false)
+                } else {
+                    result.fold(
+                        onSuccess = { state.copy(composer = it, composerExpanding = false, composerExpandError = null) },
+                        onFailure = { error ->
+                            state.copy(
+                                composerExpanding = false,
+                                composerExpandError = error.message?.takeIf { it.isNotBlank() } ?: "扩写失败",
+                            )
+                        },
+                    )
                 }
-                .onFailure { error ->
-                    _ui.update { state ->
-                        state.copy(
-                            composerExpanding = false,
-                            composerExpandError = error.message?.takeIf { it.isNotBlank() } ?: "扩写失败",
-                        )
-                    }
-                }
+            }
         }
     }
 
@@ -3937,6 +3976,7 @@ class AppViewModel(
         if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
         container.settingsRepository.update(transform)
         val next = container.settingsRepository.snapshot()
+        if (!prev.sameComposerExpansionScope(next)) invalidateComposerExpansion()
         container.perfDiagnostics.onSettingsChanged(prev, next)
         val connectionModeChanged = prev.connectionMode != next.connectionMode
         val settingsChanged =
@@ -4318,6 +4358,8 @@ class AppViewModel(
         if (reset) {
             historyJob?.cancel()
             historySessionId = target
+            historyExpansionTicket++
+            expandingHistoryIndex = -1
         }
         // A newer reset owns the refresh indicator; only the job holding this
         // ticket may clear it.
@@ -4327,6 +4369,7 @@ class AppViewModel(
         _ui.update {
             it.copy(
                 historyLoading = reset && it.bubbles.isEmpty(),
+                expandingHistoryIndex = if (reset) -1 else it.expandingHistoryIndex,
                 historyRefreshing = refreshing,
                 historyLoadingMore = loadingMore,
                 activityLine = if (reset) {
@@ -4833,34 +4876,34 @@ class AppViewModel(
         )
     }
 
-    private suspend fun applyHistoryPage(sessionId: String, page: MessagePage, offline: Boolean) {
-        if (currentSessionId() != sessionId || historySessionId != sessionId) return
-        val keepLiveTurn = !offline && activeRuns[sessionId]?.isNotEmpty() == true
-        if (!keepLiveTurn) {
-            resetAssistantStream()
-            toolStepIndex.clear()
-            parkedTurns.remove(sessionId)
-        }
+    private suspend fun applyHistoryPage(
+        sessionId: String,
+        page: MessagePage,
+        offline: Boolean,
+        canApply: () -> Boolean = { true },
+    ) {
+        if (currentSessionId() != sessionId || historySessionId != sessionId || !canApply()) return
         val historyBubbles = withContext(Dispatchers.Default) {
             historyToBubbles(page.messages, page.startIndex)
         }
-        if (currentSessionId() != sessionId || historySessionId != sessionId) return
-        // A growing prefix keeps every item key but moves every index. The screen
-        // needs one signal to re-anchor the viewport; appends and replacements
-        // must not scroll anything.
-        val pushedPrefix = historyMessages.isNotEmpty() && page.startIndex < historyStartIndex
-        historyMessages = page.messages
-        historyBodiesFull = !page.contentTruncated && page.messages.none { it.contentTruncated }
-        historyStartIndex = page.startIndex
-        historyMessageCount = page.messageCount
-        // A cache paint can happen before the server answers. It is a real local
-        // count, so a turn may anchor on it; a later server page replaces it.
-        historyCountConfirmed = true
-        val settleUnowned = historyPageEndsWithFinalAssistant(historyMessages)
-        val activity = if (offline) SessionCachePolicy.OFFLINE_LABEL else historyLoadedLine(sessionId)
         // History projection runs off the main thread. Bubble ids are only touched on main.
         withContext(Dispatchers.Main.immediate) {
-            if (currentSessionId() != sessionId || historySessionId != sessionId) return@withContext
+            if (currentSessionId() != sessionId || historySessionId != sessionId || !canApply()) return@withContext
+            val keepLiveTurn = !offline && activeRuns[sessionId]?.isNotEmpty() == true
+            if (!keepLiveTurn) {
+                resetAssistantStream()
+                toolStepIndex.clear()
+                parkedTurns.remove(sessionId)
+            }
+            // The viewport re-anchors only when a growing prefix moves row indices.
+            val pushedPrefix = historyMessages.isNotEmpty() && page.startIndex < historyStartIndex
+            historyMessages = page.messages
+            historyBodiesFull = !page.contentTruncated && page.messages.none { it.contentTruncated }
+            historyStartIndex = page.startIndex
+            historyMessageCount = page.messageCount
+            // Cached pages also have a real count and can anchor a pending turn.
+            historyCountConfirmed = true
+            val settleUnowned = historyPageEndsWithFinalAssistant(historyMessages)
             if (
                 historySettlesUnownedTurn(
                     settleUnowned,
@@ -4880,7 +4923,7 @@ class AppViewModel(
                 turnUserOrdinal = null
             }
             val shownActivity = if (offline) {
-                activity
+                SessionCachePolicy.OFFLINE_LABEL
             } else if (activeRuns[sessionId]?.isNotEmpty() == true) {
                 "正在回复"
             } else {
@@ -5064,30 +5107,41 @@ class AppViewModel(
      * the complete body is written back into the cache.
      */
     fun expandTruncatedMessage(bubble: ChatBubble) {
+        val origin = _ui.value
         val index = bubble.historyIndex
         if (!bubble.contentTruncated || index < 0 || expandingHistoryIndex == index) return
         val local = index - historyStartIndex
         if (local !in historyMessages.indices || !historyMessages[local].contentTruncated) return
         val expected = historyMessages[local]
         val sessionId = historySessionId ?: return
+        if (!taskConnectionMatches(origin) || currentSessionId() != sessionId) return
+        val connection = origin.settings
         val total = currentHistoryPage().messageCount
         // History offset skips the newest N messages. Walk back from the session
         // end in page-sized steps until this row is inside the fetched page.
         val pageEnd = total - ((total - 1 - index) / SessionCachePolicy.LATEST_PAGE) * SessionCachePolicy.LATEST_PAGE
         val offset = (total - pageEnd).coerceAtLeast(0)
         val limit = (pageEnd - (pageEnd - SessionCachePolicy.LATEST_PAGE).coerceAtLeast(0)).coerceIn(1, SessionCachePolicy.LATEST_PAGE)
+        val ticket = ++historyExpansionTicket
+        fun active() = ticket == historyExpansionTicket && taskConnectionMatches(origin) &&
+            container.settingsRepository.snapshot().wsUrl == connection.wsUrl &&
+            currentSessionId() == sessionId && historySessionId == sessionId
+
         expandingHistoryIndex = index
         _ui.update { it.copy(expandingHistoryIndex = index, activityLine = "正在加载全文") }
         viewModelScope.launch {
             try {
-                val connection = container.settingsRepository.snapshot()
-                val fetch = container.api.sessionHistory(
+                if (!active()) return@launch
+                val result = container.api.sessionHistory(
                     sessionId,
                     limit = limit,
                     offset = offset,
                     includeFull = true,
-                ).getOrElse { error ->
-                    _ui.update { it.copy(activityLine = "全文加载失败 · ${error.message}") }
+                    origin = connection,
+                )
+                if (!active()) return@launch
+                val fetch = result.getOrElse {
+                    _ui.update { it.copy(activityLine = "全文加载失败，请重试") }
                     return@launch
                 }
                 val history = fetch.history ?: run {
@@ -5098,7 +5152,6 @@ class AppViewModel(
                     _ui.update { it.copy(activityLine = "服务端未返回完整正文") }
                     return@launch
                 }
-                if (currentSessionId() != sessionId || historySessionId != sessionId) return@launch
                 val remoteCount = history.messageCount ?: currentHistoryPage().messageCount
                 if (remoteCount != total) {
                     _ui.update { it.copy(activityLine = "会话已更新，请重新展开") }
@@ -5115,7 +5168,9 @@ class AppViewModel(
                 }
                 val slot = index - historyStartIndex
                 if (slot !in historyMessages.indices || historyMessages[slot] != expected) return@launch
-                val updated = historyMessages.toMutableList()
+                val sourceRows = historyMessages
+                val sourceStart = historyStartIndex
+                val updated = sourceRows.toMutableList()
                 val clientCapped = full.content.orEmpty().length > MAX_UI_MESSAGE_CHARS
                 updated[slot] = full.copy(contentTruncated = clientCapped)
                 val page = currentHistoryPage().copy(
@@ -5123,10 +5178,11 @@ class AppViewModel(
                     messageCount = remoteCount,
                     contentTruncated = updated.any { it.contentTruncated },
                 )
-                historyMessages = page.messages
+                fun canApply() = active() && historyMessages === sourceRows && historyStartIndex == sourceStart
                 val stored = runCatching {
                     container.sessionCache.loadPage(connection.apiBase, sessionId, connection.apiKey)
                 }.getOrNull()
+                if (!canApply()) return@launch
                 persistHistoryPage(
                     connection.apiBase,
                     connection.apiKey,
@@ -5138,11 +5194,12 @@ class AppViewModel(
                     page,
                     stored = stored,
                 )
-                if (currentSessionId() != sessionId || historySessionId != sessionId) return@launch
-                applyHistoryPage(sessionId, page, offline = false)
-                _ui.update { it.copy(activityLine = "已展开全文") }
+                applyHistoryPage(sessionId, page, offline = false, canApply = ::canApply)
+                if (active() && historyMessages === page.messages) {
+                    _ui.update { it.copy(activityLine = "已展开全文") }
+                }
             } finally {
-                if (expandingHistoryIndex == index) {
+                if (active()) {
                     expandingHistoryIndex = -1
                     _ui.update { state ->
                         if (state.expandingHistoryIndex == index) state.copy(expandingHistoryIndex = -1) else state
@@ -6662,27 +6719,7 @@ class AppViewModel(
             )
         }
         navigate(AppDestination.Cron)
-        viewModelScope.launch {
-            val origin = _ui.value
-            val result = container.api.cronExecutions(task)
-            if (!taskConnectionMatches(origin)) return@launch
-            val executions = result.getOrNull()?.executions.orEmpty().sortedByDescending { it.scheduledAt }
-            val selected = executions.firstOrNull { it.id == execution }
-            _ui.update {
-                if (it.cronHistoryTaskId != task) return@update it
-                it.copy(
-                    cronHistory = executions,
-                    cronHistoryLoading = false,
-                    cronExecution = selected,
-                    cronExecutionLoading = false,
-                    cronExecutionError = when {
-                        result.isFailure -> result.exceptionOrNull()?.message ?: "没能读取定时执行"
-                        selected == null -> "这次定时执行已不可用"
-                        else -> null
-                    },
-                )
-            }
-        }
+        requestCronHistory(task)
     }
 
     /** Opens one task's execution history, newest first. */
@@ -6701,10 +6738,29 @@ class AppViewModel(
                 cronExecutionError = null,
             )
         }
-        viewModelScope.launch { loadCronHistory(task) }
+        requestCronHistory(task)
+    }
+
+    fun selectCronExecution(taskId: String, executionId: String) {
+        _ui.update { current ->
+            if (current.destination != AppDestination.Cron || current.cronHistoryTaskId != taskId ||
+                current.cronHistoryLoading || executionId.isBlank()
+            ) return@update current
+            val run = current.cronHistory.singleOrNull {
+                it.id == executionId && (it.taskId.isBlank() || it.taskId == taskId)
+            } ?: return@update current
+            current.copy(cronExecutionId = run.id, cronExecution = run, cronExecutionError = null)
+        }
+    }
+
+    fun closeCronExecution() {
+        _ui.update {
+            it.copy(cronExecutionId = null, cronExecution = null, cronExecutionLoading = false, cronExecutionError = null)
+        }
     }
 
     fun closeCronTaskHistory() {
+        ++cronHistoryRequest
         _ui.update {
             it.copy(
                 cronHistoryTaskId = null,
@@ -6721,15 +6777,23 @@ class AppViewModel(
 
     fun refreshCronHistory() {
         val task = _ui.value.cronHistoryTaskId ?: return
-        _ui.update { it.copy(cronHistoryLoading = true, cronHistoryError = null) }
-        viewModelScope.launch { loadCronHistory(task) }
+        _ui.update {
+            it.copy(
+                cronHistoryLoading = true, cronHistoryError = null,
+                cronExecutionLoading = it.cronExecutionId != null, cronExecutionError = null,
+            )
+        }
+        requestCronHistory(task)
     }
 
-    private suspend fun loadCronHistory(taskId: String) {
+    private fun requestCronHistory(taskId: String) {
+        val request = ++cronHistoryRequest
         val origin = _ui.value
-        val result = container.api.cronExecutions(taskId)
-        if (!taskConnectionMatches(origin)) return
-        _ui.update { applyCronHistory(it, taskId, result) }
+        viewModelScope.launch {
+            val result = container.api.cronExecutions(taskId)
+            if (request != cronHistoryRequest || !taskConnectionMatches(origin)) return@launch
+            _ui.update { applyCronHistory(it, taskId, result) }
+        }
     }
 
     fun createCronJob(
@@ -7003,9 +7067,11 @@ class AppViewModel(
 
     private fun setSelectedSession(origin: AppUiState, id: String): Boolean {
         if (!taskConnectionMatches(origin)) return false
+        val selected = container.settingsRepository.snapshot()
         container.settingsRepository.update { current ->
             current.selectSessionFrom(origin, _ui.value, id)
         }
+        if (!selected.sameComposerExpansionScope(container.settingsRepository.snapshot())) invalidateComposerExpansion()
         return taskConnectionMatches(origin)
     }
 
