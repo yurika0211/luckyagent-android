@@ -7,10 +7,29 @@ plugins {
 }
 
 val flutterTrial = providers.gradleProperty("flutterTaskDetail").orNull == "true"
+val flutterArchitectures = if (flutterTrial) {
+    val supportedAbis = mapOf(
+        "armeabi-v7a" to "android-arm",
+        "arm64-v8a" to "android-arm64",
+        "x86_64" to "android-x64",
+    )
+    val selectedAbi = providers.gradleProperty("flutterAbi").orNull
+    if (selectedAbi == null) {
+        supportedAbis
+    } else {
+        val target = requireNotNull(supportedAbis[selectedAbi]) {
+            "Unsupported flutterAbi '$selectedAbi'. Use ${supportedAbis.keys.joinToString()}."
+        }
+        mapOf(selectedAbi to target)
+    }
+} else {
+    emptyMap()
+}
 
 android {
     namespace = "com.luckyagent.android"
     compileSdk = 35
+    if (flutterTrial) ndkVersion = "28.2.13676358"
 
     defaultConfig {
         // UI tests use a disposable package so Gradle cleanup cannot remove a user's debug app.
@@ -18,10 +37,7 @@ android {
             "com.luckyagent.android.uitest" else "com.luckyagent.android"
         if (flutterTrial) {
             applicationId = "$applicationId.m1"
-            providers.gradleProperty("flutterAbi").orNull?.let { abi ->
-                require(abi in setOf("arm64-v8a", "armeabi-v7a", "x86_64"))
-                ndk.abiFilters.add(abi)
-            }
+            ndk.abiFilters.addAll(flutterArchitectures.keys)
         }
         buildConfigField("boolean", "FLUTTER_TASK_DETAIL", flutterTrial.toString())
         minSdk = 26
@@ -74,7 +90,8 @@ if (flutterTrial) {
     val engine = sdk.resolve("bin/cache/engine.stamp").readText().trim()
     val flutter = sdk.resolve(if (System.getProperty("os.name").startsWith("Windows")) "bin/flutter.bat" else "bin/flutter")
     val dart = rootProject.file("flutter_task_detail")
-    val arches = listOf("android-arm", "android-arm64", "android-x64")
+    val arches = flutterArchitectures.values
+    val abiArtifacts = flutterArchitectures.keys.map { it.replace('-', '_') }
     val packages = tasks.register<Exec>("flutterDetailPackages") {
         workingDir(dart)
         commandLine(flutter, "--no-version-check", "pub", "get")
@@ -99,7 +116,7 @@ if (flutterTrial) {
                 into("assets")
             }
             from(output) {
-                include("*/app.so")
+                include(flutterArchitectures.keys.map { "$it/app.so" })
                 rename("app.so", "libapp.so")
                 into("jni")
             }
@@ -108,7 +125,7 @@ if (flutterTrial) {
         android.sourceSets[mode].assets.srcDir(layout.buildDirectory.dir("flutterBundle/$mode/assets"))
         android.sourceSets[mode].jniLibs.srcDir(layout.buildDirectory.dir("flutterBundle/$mode/jni"))
         tasks.matching { it.name == "pre${variant}Build" }.configureEach { dependsOn(bundle) }
-        for (artifact in listOf("flutter_embedding", "armeabi_v7a", "arm64_v8a", "x86_64")) {
+        for (artifact in listOf("flutter_embedding") + abiArtifacts) {
             dependencies.add("${mode}Implementation", "io.flutter:${artifact}_$mode:1.0.0-$engine")
         }
     }
