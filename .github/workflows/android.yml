@@ -86,7 +86,7 @@ jobs:
     # Release only when a version tag is pushed (v*).
     # PR / main / manual dispatch stay on debug CI only.
     # Signing is optional via repo secrets.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')
 
     steps:
       - name: Checkout
@@ -209,3 +209,117 @@ jobs:
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  resolve-flutter:
+    name: Pin Flutter source
+    if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.branch.outputs.sha }}
+    steps:
+      - id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/flutter" --jq .object.sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Flutter source for $GITHUB_REF_NAME: $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  build-flutter:
+    name: Build Flutter trial APK
+    needs: resolve-flutter
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            app/build.gradle.kts
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-flutter.outputs.sha }}
+          path: trial
+          persist-credentials: false
+
+      - name: Match native release version
+        run: python3 scripts/flutter_release.py prepare
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android and Flutter SDKs
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          sdk="$RUNNER_TEMP/flutter"
+          git clone --depth 1 --branch 3.50.3 https://github.com/flutter/flutter.git "$sdk"
+          test "$(git -C "$sdk" rev-parse HEAD)" = 493b58a7f990b9f69491a0116208c713946ece77
+          echo "FLUTTER_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+          "$sdk/bin/flutter" precache --android
+
+      - name: Check embedded Flutter module
+        working-directory: trial/flutter_task_detail
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Assemble unsigned trial for all supported ABIs
+        working-directory: trial
+        run: ./gradlew -PflutterTaskDetail=true :app:assembleRelease --stacktrace --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-unsigned-${{ needs.resolve-flutter.outputs.sha }}
+          path: trial/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  publish-flutter:
+    name: Verify, sign and attach Flutter trial APK
+    needs: [resolve-flutter, build-flutter, build-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # Only the tag's release scripts run here. Never check out the trial branch.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            app/build.gradle.kts
+          sparse-checkout-cone-mode: false
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: build-tools;35.0.0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: flutter-unsigned-${{ needs.resolve-flutter.outputs.sha }}
+          path: incoming
+
+      - name: Publish only trial assets
+        env:
+          FLUTTER_SHA: ${{ needs.resolve-flutter.outputs.sha }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/flutter_release.py publish
