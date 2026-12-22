@@ -6,12 +6,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LinkOff
@@ -49,9 +52,13 @@ import com.luckyagent.android.ui.components.CardTitleRow
 import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.LoadFailedState
+import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.tabularDigits
 
 private data class GatewayOption(
     val name: String,
@@ -121,22 +128,23 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
             },
         )
 
+        val horizontalInsets = LocalContentHorizontalInsets.current
         if (state.gatewaysLoading) {
-            Text("正在读取渠道", color = colors.textSecondary, modifier = Modifier.padding(horizontal = 16.dp))
+            Text("正在读取渠道", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp))
         }
-        state.gatewaysError?.let { ErrorLine(it) }
-        state.gatewayActionError?.let { ErrorLine(it) }
+        state.gatewaysError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
+        state.gatewayActionError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
         Text(
             "启动使用电脑上已有的配置。Telegram 可以在这里填令牌；缺配置时会说明要去电脑上补哪一项。",
             color = colors.textTertiary,
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp, vertical = 4.dp),
         )
 
         when {
             !state.gatewaysLoaded && state.gatewaysLoading && state.gateways.isEmpty() -> {
                 Column(
-                    Modifier.fillMaxSize().padding(24.dp),
+                    Modifier.fillMaxSize().windowInsetsPadding(horizontalInsets).navigationBarsPadding().padding(24.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -150,12 +158,12 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
                 }
             }
             !state.gatewaysLoaded && state.gatewaysError != null && state.gateways.isEmpty() -> {
-                LoadFailedState("渠道", vm::refreshGateways, Modifier.padding(16.dp))
+                LoadFailedState("渠道", vm::refreshGateways, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
             }
             else -> {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 420.dp),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = rememberScreenContentPadding(horizontal = 16.dp, top = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
@@ -168,7 +176,7 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(
                                 "已配置渠道（${configuredCards.size}）",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.tabularDigits(),
                                 color = colors.textTertiary,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -233,6 +241,7 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
                     telegramDialogOpen = false
                 }
             },
+            shape = RoundedCornerShape(CloverRadii.Sheet),
             title = { Text("启动 Telegram") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -370,6 +379,6 @@ private fun Stat(label: String, value: String) {
     val colors = CloverTheme.colors
     Column {
         Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
-        Text(value, style = MaterialTheme.typography.titleSmall, color = colors.text)
+        Text(value, style = MaterialTheme.typography.titleSmall.tabularDigits(), color = colors.text)
     }
 }

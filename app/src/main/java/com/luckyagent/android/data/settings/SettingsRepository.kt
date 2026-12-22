@@ -62,7 +62,7 @@ data class ClientSettings(
     val recapOpacity: Int = 100,
     /** App text scale, persisted locally and applied to the Material typography. */
     val fontScale: Float = 1.0f,
-    /** `serif` uses the Android Noto Serif CJK fallback; `sans` uses Noto Sans CJK. */
+    /** `serif` uses Noto Serif CJK, `mono` uses Monospace, `sans` uses Noto Sans CJK. */
     val fontFamily: String = "sans",
     /** `system`, `light`, or `dark`. */
     val themeMode: String = "system",
@@ -134,10 +134,7 @@ class SettingsRepository internal constructor(
             drawerOpacity = prefs.getInt(KEY_DRAWER_OPACITY, 90).coerceIn(0, 100),
             recapOpacity = prefs.getInt(KEY_RECAP_OPACITY, 100).coerceIn(0, 100),
             fontScale = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.85f, 1.35f),
-            fontFamily = prefs.getString(KEY_FONT_FAMILY, "sans")
-                ?.lowercase()
-                ?.takeIf { it == "serif" || it == "sans" }
-                ?: "sans",
+            fontFamily = normalizeFontFamily(prefs.getString(KEY_FONT_FAMILY, "sans")),
             themeMode = readThemeModeFromPrefs(prefs),
             connectionMode = prefs.getString(KEY_CONNECTION_MODE, "runtime")
                 ?.takeIf { it == "standalone" } ?: "runtime",
@@ -161,9 +158,7 @@ class SettingsRepository internal constructor(
                 sessionId = it.sessionId.trim().ifEmpty { "android-main" },
                 wsUrl = it.wsUrl.trim(),
                 fontScale = it.fontScale.coerceIn(0.85f, 1.35f),
-                fontFamily = it.fontFamily.trim().lowercase().let { family ->
-                    if (family == "serif") "serif" else "sans"
-                },
+                fontFamily = normalizeFontFamily(it.fontFamily),
                 themeMode = normalizeThemeMode(it.themeMode),
                 connectionMode = if (it.connectionMode == "standalone") "standalone" else "runtime",
                 standaloneApiBase = it.standaloneApiBase.trim().trimEnd('/'),
@@ -447,6 +442,9 @@ class SettingsRepository internal constructor(
         }
     }
 }
+
+internal fun normalizeFontFamily(raw: String?): String =
+    raw?.trim()?.lowercase()?.let { if (it in setOf("serif", "mono")) it else "sans" } ?: "sans"
 
 internal fun readThemeModeFromPrefs(prefs: SharedPreferences): String =
     normalizeThemeMode(prefs.getString(SettingsRepository.KEY_THEME_MODE, "system"))
