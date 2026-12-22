@@ -62,7 +62,8 @@ void main() {
     expect(find.text('消息预览'), findsOneWidget);
     expect(find.text('安卓'), findsOneWidget);
     await tester.tap(find.text('公式'));
-    await tester.tap(find.text('操作说明'));
+    final linkTop = tester.getTopLeft(find.text('操作说明'));
+    await tester.tapAt(linkTop + const Offset(12, 8));
     await tester.tap(find.text('继续'));
     await tester.ensureVisible(find.text('下载'));
     await tester.tap(find.text('下载'));

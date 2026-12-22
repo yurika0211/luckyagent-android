@@ -21,3 +21,18 @@
 - Flutter 定时执行详情可从执行历史和通知进入。按返回先回执行历史，再回定时列表。
 - 后台详情可查看关联会话 ID 与元数据。渠道、技能和插件可在 Flutter 查看诊断，配置页可查看非敏感标量当前值。
 - 含凭据的诊断、平台私有路径、超过展示限额的原文及复杂配置值，按需打开 Android 安全窗口查看。轨迹页支持参数与结果的格式化和复制。
+
+## 验收记录
+
+- `flutter analyze --no-pub` 通过，63 项 Flutter 测试通过。
+- `:app:assembleDebug :app:testDebugUnitTest` 试点构建和 695 项 Android 单测通过，APK 使用 x86_64。
+- Android API 37 模拟器实测手动配对、手机导航、平板侧栏和原生回退。在两个本地模拟电脑之间切换。切换后读取会话，在 245 条历史中定位第 110 条，并打开完整工具过程与结果。
+- 模拟服务收到了模型切换、推理强度和互动卡片选项。Flutter 消息预览显示了下载完成状态。用通知参数冷启动，定位定时任务的单次执行，验证返回执行历史及定时列表。
+- Chrome 实宽 320 像素验证配对和消息预览，900 像素验证平板侧栏。按住说话、诊断与后台元数据还有针对性的组件或单元测试覆盖。真实服务、物理设备和发布流程纳入 Android 验收里程碑。
+
+| 场景 | Android 原生 | Flutter 试点 |
+| --- | --- | --- |
+| 首次连接 | ![原生首次连接](images/flutter-m7/pairing-native.png) | ![Flutter 首次连接](images/flutter-m7/pairing-flutter.png) |
+| 手机导航 | ![原生全局菜单](images/flutter-m7/navigation-native.png) | ![Flutter 全局菜单](images/flutter-m7/navigation-flutter.png) |
+
+[会话内历史搜索](images/flutter-m7/history-search.png) · [模型与推理强度](images/flutter-m7/model.png) · [互动卡片和下载](images/flutter-m7/interactive-card.png) · [定时执行](images/flutter-m7/cron.png) · [平板侧栏](images/flutter-m7/tablet.png)

@@ -1,5 +1,7 @@
 # M2 · 在 Android 中逐页试用 Flutter
 
+M7 的首次连接、导航和管理详情见 [Android Flutter 界面收尾](flutter-m7.md)。
+
 > M6 试点的最新交互见 [聊天富媒体、审批和任务详情](flutter-m6.md)。以下保留早期试点记录。
 
 > 本文记录当时的试点范围。基础设置和会话管理的最新交互见 [M5 编辑功能](flutter-editing.md)。
