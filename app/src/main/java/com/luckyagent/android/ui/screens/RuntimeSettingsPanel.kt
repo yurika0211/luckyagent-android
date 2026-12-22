@@ -44,8 +44,9 @@ import kotlinx.serialization.json.Json
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
+fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel, onEdit: () -> Unit) {
     val schema = state.runtimeConfigSchema
+    val busy = state.runtimeConfigLoading || state.runtimeConfigSaving
     var clearSecrets by remember { mutableStateOf(emptySet<String>()) }
     CloverCard {
         Text("运行时配置", fontWeight = FontWeight.SemiBold)
@@ -55,10 +56,10 @@ fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(onClick = { vm.loadRuntimeConfig(force = true) }) { Text("刷新") }
-            OutlinedButton(onClick = { vm.reloadRuntimeConfig() }) { Text("从文件重载") }
-            Button(onClick = { vm.previewRuntimeConfig() }, enabled = !state.runtimeConfigSaving) { Text("校验预览") }
-            Button(onClick = { vm.saveRuntimeConfig(clearSecrets.toList()) }, enabled = !state.runtimeConfigSaving) { Text("保存") }
+            OutlinedButton(onClick = { vm.loadRuntimeConfig(force = true) }, enabled = !busy) { Text("刷新") }
+            OutlinedButton(onClick = { vm.reloadRuntimeConfig() }, enabled = !busy) { Text("从文件重载") }
+            Button(onClick = { vm.previewRuntimeConfig() }, enabled = !busy) { Text("校验预览") }
+            Button(onClick = { vm.saveRuntimeConfig(clearSecrets.toList()) }, enabled = !busy) { Text("保存") }
         }
         state.runtimeConfigError?.let { Text(it, color = CloverError) }
         if (state.runtimeConfigLoading) CircularProgressIndicator()
@@ -67,7 +68,12 @@ fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
                 val fields = paths.mapNotNull { path -> currentSchema.fields.firstOrNull { it.path == path } }
                 if (fields.isNotEmpty()) {
                     Text(if (group == "hot") "即时生效" else if (group == "restart") "重启后生效" else "其他", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-                    fields.forEach { field -> RuntimeConfigField(field, state.runtimeConfigDraft, vm, clearSecrets.contains(field.path)) { cleared -> clearSecrets = if (cleared) clearSecrets + field.path else clearSecrets - field.path } }
+                    fields.forEach { field ->
+                        RuntimeConfigField(field, state.runtimeConfigDraft, vm, clearSecrets.contains(field.path), !busy, onEdit) { cleared ->
+                            onEdit()
+                            clearSecrets = if (cleared) clearSecrets + field.path else clearSecrets - field.path
+                        }
+                    }
                 }
             }
         }
@@ -78,19 +84,21 @@ fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
 }
 
 @Composable
-private fun RuntimeConfigField(field: RuntimeConfigSchemaField, root: JsonObject?, vm: AppViewModel, cleared: Boolean, onClearChanged: (Boolean) -> Unit) {
+private fun RuntimeConfigField(field: RuntimeConfigSchemaField, root: JsonObject?, vm: AppViewModel, cleared: Boolean, enabled: Boolean, onEdit: () -> Unit, onClearChanged: (Boolean) -> Unit) {
     val current = root?.getPath(field.path)
     val initial = (current as? JsonPrimitive)?.contentOrNull ?: current?.toString().orEmpty()
     var text by remember(field.path, initial) { mutableStateOf(initial) }
     if (field.type == "boolean") {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(field.path + if (field.secret) "（密钥）" else "")
-            Checkbox(checked = current?.jsonPrimitive?.booleanOrNull ?: false, onCheckedChange = { vm.updateRuntimeConfigDraft(field.path, JsonPrimitive(it)) })
+            Checkbox(enabled = enabled, checked = current?.jsonPrimitive?.booleanOrNull ?: false, onCheckedChange = { vm.updateRuntimeConfigDraft(field.path, JsonPrimitive(it)) })
         }
     } else {
         OutlinedTextField(
+            enabled = enabled,
             value = text,
             onValueChange = { value ->
+                onEdit()
                 text = value
                 val element = when (field.type) {
                     "integer" -> value.toIntOrNull()?.let { JsonPrimitive(it) }
@@ -105,7 +113,7 @@ private fun RuntimeConfigField(field: RuntimeConfigSchemaField, root: JsonObject
             singleLine = field.type != "object" && field.type != "array",
         )
         if (field.secret) {
-            TextButton(onClick = { onClearChanged(!cleared) }) { Text(if (cleared) "已标记清空" else "清空密钥") }
+            TextButton(enabled = enabled, onClick = { onClearChanged(!cleared) }) { Text(if (cleared) "已标记清空" else "清空密钥") }
         }
     }
 }

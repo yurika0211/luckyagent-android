@@ -8,6 +8,12 @@ import com.luckyagent.android.ui.outboundStatusLabel
 import com.luckyagent.android.ui.retrySourceForAssistant
 import com.luckyagent.android.ui.util.dateRows
 import com.luckyagent.android.ui.util.messageDay
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+private val markdownPreview = Regex(
+    """(?mi)^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|~{3}|\x60{3}|\||\$\$)|!?\[[^\]]+\]\(|\*\*|__|\x60|<(?:div|img|svg|table|p|pre|blockquote|details)\b|\$[^\r\n$]+\$""",
+)
 
 private fun AppUiState.activeChatCard() = visibleWorkCard(
     focusedWorkCardId, focusedWorkCardBackground, tasks, backgroundTasks,
@@ -27,10 +33,21 @@ private fun AppUiState.chatPanelLinks(): Map<SessionCardKind, String> {
     )
 }
 
-// Keep the most recent rows within a bounded per-frame payload. Older or rich
-// content always has an explicit entry point to the complete native timeline.
-internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap {
-    val timeline = buildTimeline(state.bubbles)
+// Start at the live tail, an older page boundary, or a selected search result.
+// The full timeline remains in Kotlin while each snapshot stays bounded.
+internal fun chatHistorySnapshot(
+    state: AppUiState,
+    timeline: List<ChatTimelineItem> = buildTimeline(state.bubbles),
+    before: String? = null,
+    anchor: String? = null,
+): Map<String, Any> = buildMap {
+    val position = anchor?.let { key -> timeline.indexOfFirst { it.key == key } } ?: -1
+    val boundary = before?.let { key -> timeline.indexOfFirst { it.key == key } } ?: -1
+    val end = when {
+        position >= 0 -> position + 1
+        boundary >= 0 -> boundary
+        else -> timeline.size
+    }
     val dates = dateRows(
         timeline.map { it.key },
         timeline.map { messageDay((it as? ChatTimelineItem.Message)?.bubble?.createdAt) },
@@ -40,21 +57,20 @@ internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap
     }
     val rows = mutableListOf<Map<String, Any>>()
     var remaining = 96 * 1024
-    for (item in timeline.asReversed()) {
+    for (index in end - 1 downTo 0) {
         if (rows.size >= 160 || remaining <= 0) break
+        val item = timeline[index]
         val row = buildMap<String, Any> {
             put("key", item.key)
             when (item) {
                 is ChatTimelineItem.Process -> {
                     put("role", "process")
                     put("body", if (item.steps.isEmpty()) "处理过程" else "处理过程 · ${item.steps.size} 步")
-                    put("native", true)
                 }
                 is ChatTimelineItem.Message -> {
                     val bubble = item.bubble
                     val content = bubble.content.take(24 * 1024)
-                    val rich = bubble.openUi != null || bubble.attachments.isNotEmpty() ||
-                        bubble.contentTruncated || content.length < bubble.content.length
+                    val clipped = bubble.contentTruncated || content.length < bubble.content.length
                     dates[item.key]?.let { put("date", it) }
                     put("summary", messageRunSummary(bubble))
                     if (bubble === latest && !bubble.streaming) {
@@ -64,7 +80,25 @@ internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap
                     put("role", bubble.role)
                     put("id", bubble.id)
                     put("body", content)
-                    put("native", rich)
+                    put("full", clipped)
+                    put("native", clipped)
+                    put("markdown", content.contains(markdownPreview))
+                    bubble.openUi?.takeIf { it.nodes.isNotEmpty() }?.let { tree ->
+                        val title = tree.nodes.firstNotNullOfOrNull {
+                            (it.props["title"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                        }
+                        put("openUi", title?.take(120) ?: "互动卡片")
+                    }
+                    if (bubble.attachments.isNotEmpty()) {
+                        put("mediaCount", bubble.attachments.size)
+                        put("media", bubble.attachments.take(8).mapIndexed { index, media ->
+                            mapOf(
+                                "kind" to attachmentKind(media.descriptor),
+                                "name" to media.descriptor.fileName.orEmpty().take(120),
+                                "thumbnail" to chatHistoryThumbnailId(bubble.id, index),
+                            )
+                        })
+                    }
                     put("live", bubble.streaming)
                     put("interrupted", bubble.interrupted)
                     bubble.quote?.let { put("quote", it.content.take(300)) }
@@ -72,13 +106,18 @@ internal fun chatHistorySnapshot(state: AppUiState): Map<String, Any> = buildMap
                 }
             }
         }
-        val cost = row.values.sumOf { (it as? String)?.length ?: 0 }
+        val mediaCost = (row["media"] as? List<*>)?.size?.times(160) ?: 0
+        val cost = row.values.sumOf { (it as? String)?.length ?: 0 } + mediaCost
         if (cost > remaining) break
         remaining -= cost
         rows.add(row)
     }
     put("rows", rows.asReversed())
-    put("clipped", rows.size < timeline.size)
+    put("clipped", rows.size < end)
+    put("olderKey", rows.lastOrNull()?.get("key") ?: "")
+    put("newer", end < timeline.size)
+    put("window", before.orEmpty())
+    put("searchHit", anchor.orEmpty())
     put("more", state.historyHasMore)
     put("loading", state.historyLoading || state.historyRefreshing || state.historyLoadingMore)
     put("responding", state.isResponding)
@@ -138,7 +177,7 @@ internal fun handleHistoryAction(state: AppUiState, vm: AppViewModel, name: Stri
                         vm.selectBackgroundTask(card.id)
                         vm.navigate(AppDestination.Background)
                     } else {
-                        vm.selectTask(card.id, fromCompletedCard = !card.loading && card.status == "completed")
+                        vm.selectTask(card.id)
                         vm.navigate(AppDestination.Tasks)
                     }
                 }

@@ -1,13 +1,21 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'chat_media.dart';
+import 'chat_markdown.dart';
 import 'workspace_ui.dart';
 
 class ChatHistory extends StatefulWidget {
-  const ChatHistory({super.key, required this.data, required this.action});
+  const ChatHistory({
+    super.key,
+    required this.data,
+    required this.action,
+    this.thumbnails = const {},
+  });
 
   final Map data;
   final PageAction action;
+  final Map thumbnails;
 
   @override
   State<ChatHistory> createState() => _ChatHistoryState();
@@ -17,8 +25,15 @@ class _ChatHistoryState extends State<ChatHistory> {
   final controller = ScrollController();
   bool away = false;
   String? lastRead;
+  double? searchReturnOffset;
+  int scrollRevision = 0;
 
   List<Map> get rows => (widget.data['rows'] as List).cast<Map>();
+  bool get searching => isSearching(widget.data);
+
+  bool isSearching(Map data) =>
+      data['searching'] == true ||
+      (data['searchHit'] as String? ?? '').isNotEmpty;
 
   @override
   void initState() {
@@ -30,7 +45,36 @@ class _ChatHistoryState extends State<ChatHistory> {
   @override
   void didUpdateWidget(ChatHistory oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final data = widget.data;
+    final wasSearching = isSearching(oldWidget.data);
+    if (searching && !wasSearching && controller.hasClients) {
+      searchReturnOffset ??= controller.offset;
+    }
+    final searchClosed = wasSearching && !searching;
+    if (searchClosed ||
+        oldWidget.data['window'] != data['window'] ||
+        oldWidget.data['searchHit'] != data['searchHit']) {
+      repositionAfterLayout(restore: searchClosed);
+    }
     scheduleRead();
+  }
+
+  void repositionAfterLayout({required bool restore}) {
+    final revision = ++scrollRevision;
+    final searchMode = searching;
+    final offset = restore ? searchReturnOffset ?? 0 : 0.0;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || revision != scrollRevision || !controller.hasClients) {
+        return;
+      }
+      if (searching != searchMode) return;
+      final position = controller.position;
+      controller.jumpTo(offset.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ));
+      if (restore) searchReturnOffset = null;
+    });
   }
 
   void scheduleRead() {
@@ -39,8 +83,9 @@ class _ChatHistoryState extends State<ChatHistory> {
           !controller.hasClients ||
           controller.offset > 1 ||
           rows.isEmpty ||
-          widget.data['loading'] == true)
-        return;
+          widget.data['loading'] == true ||
+          widget.data['newer'] == true ||
+          searching) return;
       final key = rows.last['key'] as String;
       if (lastRead == key || key == widget.data['cursor']) return;
       lastRead = key;
@@ -189,10 +234,10 @@ class _ChatHistoryState extends State<ChatHistory> {
                   onLongPress: link['id'] == '' || link['hidden'] == true
                       ? null
                       : () => hide(
-                          labels[link['kind']]!,
-                          'historyLinkHide:${link['kind']}',
-                          link['id'],
-                        ),
+                            labels[link['kind']]!,
+                            'historyLinkHide:${link['kind']}',
+                            link['id'],
+                          ),
                   onPressed: () => widget.action(
                     'historyLinkOpen:${link['kind']}',
                     link['id'],
@@ -236,8 +281,9 @@ class _ChatHistoryState extends State<ChatHistory> {
     final body = row['body'] as String;
     final live = row['live'] == true;
     final theme = Theme.of(context);
-    final actionable = !live && body.isNotEmpty;
-    final native = row['native'] == true || row['interrupted'] == true;
+    final media = (row['media'] as List? ?? const []).cast<Map>();
+    final actionable = !live && (body.isNotEmpty || media.isNotEmpty);
+    final full = row['full'] == true || row['native'] == true;
     final summary = row['summary'] as String? ?? '';
     final expandedActions = row['actions'] == true;
     Widget button(
@@ -246,15 +292,16 @@ class _ChatHistoryState extends State<ChatHistory> {
       IconData icon, {
       double size = 19,
       Color color = const Color(0xff565a4b),
-    }) => SizedBox.square(
-      dimension: 36,
-      child: IconButton(
-        tooltip: label,
-        padding: EdgeInsets.zero,
-        icon: Icon(icon, size: size, color: color),
-        onPressed: () => widget.action(action, row['id']),
-      ),
-    );
+    }) =>
+        SizedBox.square(
+          dimension: 36,
+          child: IconButton(
+            tooltip: label,
+            padding: EdgeInsets.zero,
+            icon: Icon(icon, size: size, color: color),
+            onPressed: () => widget.action(action, row['id']),
+          ),
+        );
     final above = index > 0 && messages[index - 1]['role'] == 'user';
     final below =
         index + 1 < messages.length && messages[index + 1]['role'] == 'user';
@@ -279,7 +326,7 @@ class _ChatHistoryState extends State<ChatHistory> {
         if (unread) const Center(child: StateNotice('以下为未读消息')),
         if (process)
           TextButton.icon(
-            onPressed: () => widget.action('native'),
+            onPressed: () => widget.action('historyProcess', row['key']),
             icon: const Icon(Icons.expand_more),
             label: Text(body),
           )
@@ -315,7 +362,14 @@ class _ChatHistoryState extends State<ChatHistory> {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                  if (body.isNotEmpty)
+                  if (body.isNotEmpty && row['markdown'] == true && !live)
+                    ChatMarkdown(body,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          height: 1.5,
+                          color: Color(0xff161811),
+                        ))
+                  else if (body.isNotEmpty)
                     Text(
                       body,
                       style: const TextStyle(
@@ -324,6 +378,17 @@ class _ChatHistoryState extends State<ChatHistory> {
                         color: Color(0xff161811),
                         letterSpacing: 0,
                       ),
+                    ),
+                  if (media.isNotEmpty ||
+                      row['markdown'] == true ||
+                      row['openUi'] != null)
+                    ChatMessageMedia(
+                      items: media,
+                      openUi: row['openUi'] as String?,
+                      thumbnails: widget.thumbnails,
+                      count: row['mediaCount'] as int? ?? media.length,
+                      markdown: row['markdown'] == true,
+                      onPreview: () => widget.action('historyMedia', row['id']),
                     ),
                   if (row['delivery'] != null)
                     Text(row['delivery'], style: theme.textTheme.labelSmall),
@@ -334,7 +399,7 @@ class _ChatHistoryState extends State<ChatHistory> {
               ),
             ),
           ),
-          if ((latest && actionable) || native)
+          if ((latest && actionable) || full)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Wrap(
@@ -364,10 +429,10 @@ class _ChatHistoryState extends State<ChatHistory> {
                       ),
                     ],
                   ],
-                  if (native)
+                  if (full)
                     TextButton(
-                      onPressed: () => widget.action('native'),
-                      child: const Text('在原版查看'),
+                      onPressed: () => widget.action('historyFull', row['id']),
+                      child: const Text('查看全文'),
                     ),
                 ],
               ),
@@ -407,13 +472,14 @@ class _ChatHistoryState extends State<ChatHistory> {
         if (data['notice'] != null) StateNotice(data['notice']),
         if (loading)
           const StateNotice('正在读取对话…')
-        else
+        else if (!searching)
           Wrap(
             children: [
-              if (data['clipped'] == true)
+              if (data['clipped'] == true && data['olderKey'] != '')
                 TextButton(
-                  onPressed: () => widget.action('native'),
-                  child: const Text('在原版查看更早消息'),
+                  onPressed: () =>
+                      widget.action('historyOlder', data['olderKey'] ?? ''),
+                  child: const Text('查看更早消息'),
                 )
               else if (data['more'] == true)
                 TextButton(
@@ -431,8 +497,9 @@ class _ChatHistoryState extends State<ChatHistory> {
   Widget build(BuildContext context) {
     final data = widget.data;
     final messages = rows;
-    final pending =
-        data['responding'] == true &&
+    final pending = data['responding'] == true &&
+        data['newer'] != true &&
+        !searching &&
         !messages.any((message) => message['live'] == true);
     final lastAssistant = messages.lastIndexWhere(
       (row) => row['role'] == 'assistant' && row['body'] != '',
@@ -467,7 +534,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                 Positioned.fill(
                   child: RefreshIndicator(
                     onRefresh: () async {
-                      if (data['loading'] != true)
+                      if (!searching && data['loading'] != true)
                         widget.action('historyRefresh');
                     },
                     child: Align(
@@ -484,16 +551,42 @@ class _ChatHistoryState extends State<ChatHistory> {
                         ),
                         itemCount: messages.length + 2,
                         itemBuilder: (context, index) {
-                          if (index == 0)
+                          if (index == 0) {
+                            if (data['newer'] == true && !searching) {
+                              return Wrap(
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          widget.action('historyNewer'),
+                                      child: const Text('查看较新消息'),
+                                    ),
+                                    TextButton(
+                                      onPressed: () =>
+                                          widget.action('historyTail'),
+                                      child: const Text('回到最新'),
+                                    ),
+                                  ]);
+                            }
                             return pending
                                 ? const StateNotice('正在回复…')
                                 : const SizedBox.shrink();
+                          }
                           if (index > messages.length) return older();
                           final i = messages.length - index;
                           final row = messages[i];
                           return KeyedSubtree(
                             key: ValueKey(row['key']),
-                            child: Padding(
+                            child: Container(
+                              decoration: data['searchHit'] == row['key']
+                                  ? BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primaryContainer
+                                          .withValues(alpha: .32),
+                                      borderRadius: BorderRadius.circular(9),
+                                    )
+                                  : null,
                               padding: EdgeInsets.only(
                                 top: i == 0 ? 2 : 12,
                                 bottom: 2,

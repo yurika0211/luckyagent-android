@@ -1,12 +1,15 @@
 # M1 · Android 内嵌 Flutter 任务详情
 
+> M6 试点的最新交互见 [聊天富媒体、审批和任务详情](flutter-m6.md)。以下保留早期试点记录。
+
 原生包继续使用 Compose。内部试点包的应用 ID 增加 `.m1`，可与原生包并装，需要单独配对。试点包内的 Flutter 和原生界面共用一次配对。电脑仍使用现有的 `lh serve`。
 
 ## 构建
 
-准备 Android SDK 35、JDK 17 或 21、Flutter stable 和 Android 引擎缓存。开发验证使用 Flutter 3.50.3。把 `FLUTTER_ROOT` 设为 Flutter SDK 根目录，确保 `flutter` 在 PATH 中。
+准备 Android SDK 35、JDK 17 或 21、Flutter stable 和 Android 引擎缓存。试点构建使用 Android NDK `28.2.13676358`，由 Android Gradle 插件在打包时剥离原生库的调试符号。开发验证使用 Flutter 3.50.3。把 `FLUTTER_ROOT` 设为 Flutter SDK 根目录，确保 `flutter` 在 PATH 中。
 
 ```sh
+sdkmanager "ndk;28.2.13676358"
 flutter precache --android
 cd flutter_task_detail
 flutter pub get
@@ -16,9 +19,9 @@ cd ..
 ./gradlew -PflutterTaskDetail=true -PflutterAbi=arm64-v8a :app:testDebugUnitTest :app:assembleDebug
 ```
 
-在 x86_64 模拟器上使用 `-PflutterAbi=x86_64`。省略 ABI 参数会打包三种架构。调试引擎包含大量符号，未安装 NDK 时包体尤其大。APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。默认构建与试点构建共用这个输出路径，安装前确认试点调试包 ID 为 `com.luckyagent.android.m1.debug`。
+`-PflutterAbi` 同时选择 Flutter AOT 编译目标、Flutter 引擎依赖和 APK 中的原生库架构。Android 真机可按设备架构使用 `arm64-v8a` 或 `armeabi-v7a`，x86_64 模拟器使用 `x86_64`。省略参数会构建包含三种架构的试点 APK。APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。默认构建与试点构建共用这个输出路径，安装前确认试点调试包 ID 为 `com.luckyagent.android.m1.debug`。
 
-默认执行 `./gradlew :app:testDebugUnitTest :app:assembleDebug` 无需 Flutter。发布流程仍使用原生构建。
+默认执行 `./gradlew :app:testDebugUnitTest :app:assembleDebug` 无需 Flutter。原生发布沿用默认构建。构建 ARM64 试点发布包时执行 `./gradlew -PflutterTaskDetail=true -PflutterAbi=arm64-v8a :app:assembleRelease`。APK 输出在 `app/build/outputs/apk/release/`，默认是未签名包。安装或覆盖升级前使用同一测试证书签名，并用 `apksigner verify` 验签。
 
 ## 试用与回退
 

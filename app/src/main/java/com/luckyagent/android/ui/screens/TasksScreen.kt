@@ -164,14 +164,17 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
         if (BuildConfig.FLUTTER_TASK_DETAIL && snapshot != null) {
             key(visit) {
                 FlutterTaskHost(
-                    snapshot = snapshot,
-                    onOpenResult = { vm.openTrialResult(visit) },
+                    snapshot = if (state.taskDetailCancelling) {
+                        snapshot + mapOf("canCancel" to false, "cancelling" to true)
+                    } else snapshot,
+                    onOpenResult = { vm.handleTaskTrialAction(state, "taskResult", "") },
+                    onAction = { name, value -> vm.handleTaskTrialAction(state, name, value) },
                     onFallback = { vm.fallbackTaskTrial(visit) },
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
             }
         } else if (detail != null) {
-            TaskDetailContent(detail, vm)
+            TaskDetailContent(detail, vm, state.taskDetailCancelling)
         }
     }
 }
@@ -406,7 +409,7 @@ private fun TaskSummaryCard(
 }
 
 @Composable
-private fun TaskDetailContent(detail: TaskDetail, vm: AppViewModel) {
+private fun TaskDetailContent(detail: TaskDetail, vm: AppViewModel, cancelling: Boolean) {
     val root = detail.root
     val summary = root.summary
     LazyColumn(
@@ -461,7 +464,7 @@ private fun TaskDetailContent(detail: TaskDetail, vm: AppViewModel) {
                     TaskMetric("Failed", summary.failedChildren.toString(), CloverError)
                 }
                 if (!summary.status.isTerminalTaskStatus()) {
-                    Button(onClick = { vm.cancelTask(summary) }) {
+                    Button(onClick = { vm.cancelTask(summary) }, enabled = !cancelling) {
                         Icon(Icons.Outlined.Close, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("取消")
@@ -591,7 +594,7 @@ private fun AgentMessagesCard(messages: List<AgentMessage>) {
     }
 }
 
-private fun agentMessageSummary(message: AgentMessage): String? {
+internal fun agentMessageSummary(message: AgentMessage): String? {
     val preferred = listOf("error", "output", "position", "vote", "content", "message", "summary", "state")
     for (key in preferred) {
         val value = message.payload[key]?.let(::jsonLabel)?.trim()
@@ -679,7 +682,7 @@ internal fun TaskFlowStrip(
     }
 }
 
-private fun jsonLabel(value: kotlinx.serialization.json.JsonElement): String =
+internal fun jsonLabel(value: kotlinx.serialization.json.JsonElement): String =
     (value as? JsonPrimitive)?.content ?: value.toString()
 
 @Composable

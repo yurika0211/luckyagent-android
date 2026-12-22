@@ -109,7 +109,7 @@ import com.luckyagent.android.data.work.AgentTaskWork
 import com.luckyagent.android.data.work.CronWatchWork
 import com.luckyagent.android.data.work.newestPending
 import com.luckyagent.android.BuildConfig
-import com.luckyagent.android.ui.screens.isTrialRoot
+import com.luckyagent.android.ui.screens.findDetailNode
 import com.luckyagent.android.ui.util.MessageQuote
 import com.luckyagent.android.ui.util.TokenFormat
 import com.luckyagent.android.ui.util.bubbleCopyText
@@ -187,12 +187,33 @@ internal fun applyCronHistory(
     result: Result<CronExecutionsResponse>,
 ): AppUiState {
     if (state.cronHistoryTaskId != taskId) return state
+    if (result.getOrNull()?.task?.id?.let { it.isNotBlank() && it != taskId } == true) return state.copy(
+        cronHistoryLoading = false,
+        cronExecutionLoading = false,
+        cronHistoryError = "返回的任务与当前任务不一致",
+        cronExecutionError = state.cronExecutionId?.let { "返回的任务与当前任务不一致" },
+    )
     val executions = result.getOrNull()?.executions
+        ?.filter { it.taskId.isBlank() || it.taskId == taskId }
+        ?.sortedByDescending { it.scheduledAt }
+    val selected = state.cronExecutionId?.let { id ->
+        if (executions == null) state.cronExecution
+        else executions.singleOrNull { it.id == id }
+    }
     return state.copy(
-        cronHistory = executions?.sortedByDescending { it.scheduledAt } ?: state.cronHistory,
+        cronHistory = executions ?: state.cronHistory,
         cronHistoryLoading = false,
         cronHistoryError = result.exceptionOrNull()?.message
             ?.let { message -> "没能读取执行历史：$message" },
+        cronExecution = selected,
+        cronExecutionLoading = false,
+        cronExecutionError = state.cronExecutionId?.let {
+            when {
+                result.isFailure -> result.exceptionOrNull()?.message ?: "没能读取定时执行"
+                selected == null -> "这次定时执行已不可用"
+                else -> null
+            }
+        },
     )
 }
 
@@ -201,6 +222,11 @@ enum class TrajectoryFilter { All, Success, Failure }
 enum class TaskFilter { All, Active, Completed, Failed, Cancelled }
 
 enum class BackgroundFilter { All, Ready, Running, Blocked, Done }
+
+internal fun ClientSettings.selectSessionFrom(origin: AppUiState, current: AppUiState, id: String): ClientSettings =
+    if (origin.taskConnection == current.taskConnection && sameTaskConnection(origin.settings)) {
+        copy(sessionId = id)
+    } else this
 
 /** Normalizes model output into the one-line commit-style title shown in the session list. */
 internal fun normalizeAutoSessionTitle(raw: String): String? {
@@ -458,6 +484,7 @@ data class AppUiState(
     val taskConnection: Long = 0,
     val taskVisit: Long = 0,
     val taskRequest: Long = 0,
+    val taskDetailCancelling: Boolean = false,
     val taskTrialAllowed: Boolean = false,
     val taskTrialSnapshot: Map<String, Any>? = null,
     val selectedTaskId: String? = null,
@@ -531,6 +558,7 @@ data class AppUiState(
     val runtimeConfigSaving: Boolean = false,
     val runtimeConfigError: String? = null,
     val runtimeConfigPreview: RuntimeConfigPatchResponse? = null,
+    val configRevision: Long = 0,
     val runtimeConfigEtag: String? = null,
     val contextInspect: ContextInspectResponse? = null,
     val contextInspectLoading: Boolean = false,
@@ -563,6 +591,8 @@ class AppViewModel(
     private var taskPollingJob: Job? = null
     private var backgroundPollingJob: Job? = null
     private var cronPollingJob: Job? = null
+    private var cronRequest = 0L
+    private var cronHistoryRequest = 0L
     private var proactivePollingJob: Job? = null
     private var hostResourceJob: Job? = null
     private var runRecoveryJob: Job? = null
@@ -571,10 +601,14 @@ class AppViewModel(
     private val cronFingerprints = mutableMapOf<String, String>()
     private var progressWatchReady = false
     private var approvalPollingJob: Job? = null
+    private var approvalFetch = 0L
+    private var approvalRevision = 0L
+    private val settlingApprovals = ApprovalSettlements(android.os.SystemClock::elapsedRealtime)
     private var historyJob: Job? = null
     private var historyLoadError: String? = null
     /** Identifies the latest pull-to-refresh, so an older job cannot clear its indicator. */
     private var historyRefreshTicket = 0
+    private var composerExpansionRevision = 0L
     private var contextInspectJob: Job? = null
     private var historySessionId: String? = null
     private var historyMessages: List<ProviderMessage> = emptyList()
@@ -591,6 +625,7 @@ class AppViewModel(
         set(value) { _ui.update { it.copy(historyReady = value) } }
     /** Server index whose full body is currently being fetched. -1 when idle. */
     private var expandingHistoryIndex = -1
+    private var historyExpansionTicket = 0L
     private var assistantBufferId: String? = null
     private var assistantBufferIndex: Int? = null
     /** A tree that arrived before its answer bubble existed. */
@@ -645,6 +680,7 @@ class AppViewModel(
     private var updateDownloadJob: Job? = null
     private var attachmentNoticeJob: Job? = null
     private var attachmentDownloadJob: Job? = null
+    internal val chatPickerRequests = ChatPickerRequests()
     private var pluginsLoadJob: Job? = null
     private var pluginsMutationJob: Job? = null
     /** In-flight slash command; cancelled when the phone leaves the computer connection. */
@@ -671,37 +707,53 @@ class AppViewModel(
                 val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
                     before.settings.standaloneApiBase != s.standaloneApiBase ||
                     before.settings.standaloneApiKey != s.standaloneApiKey
+                val expansionScopeChanged = !before.settings.sameComposerExpansionScope(s)
+                if (expansionScopeChanged) composerExpansionRevision++
+                if (changedScope || before.settings.sessionId != s.sessionId) {
+                    historyExpansionTicket++
+                    expandingHistoryIndex = -1
+                }
+                if (changedScope) {
+                    settlingApprovals.reset()
+                    attachmentDownloadJob?.cancel()
+                    attachmentNoticeJob?.cancel()
+                }
                 if (BuildConfig.FLUTTER_TASK_DETAIL && changedScope) persistComposerDraft()
                 _ui.update { current ->
                     endpointChanged = current.settings.apiBase != s.apiBase ||
                         current.settings.apiKey != s.apiKey ||
                         current.settings.useBearer != s.useBearer
-                    val next = if (current.settings.sameTaskConnection(s)) current else current.resetTaskConnection()
+                    val modelConnectionChanged = !current.settings.sameTaskConnection(s)
+                    val next = if (modelConnectionChanged) current.resetTaskConnection() else current
                     val sessionChanged = current.settings.sessionId != s.sessionId
                     next.copy(
                         settings = s,
+                        expandingHistoryIndex = if (changedScope || sessionChanged) -1 else next.expandingHistoryIndex,
+                        composerExpanding = !expansionScopeChanged && next.composerExpanding,
+                        composerExpandError = if (expansionScopeChanged) null else next.composerExpandError,
+                        pendingApprovals = if (changedScope) emptyList() else next.pendingApprovals,
+                        approvalsLoading = !changedScope && next.approvalsLoading,
+                        approvalsError = if (changedScope) null else next.approvalsError,
+                        attachmentDownloadKey = if (changedScope) null else next.attachmentDownloadKey,
+                        attachmentNotice = if (changedScope) null else next.attachmentNotice,
+                        attachmentDownloads = if (changedScope) emptyMap() else next.attachmentDownloads,
+                        attachmentDownload = if (changedScope) AttachmentDownloadUi() else next.attachmentDownload,
                         trajectory = if (sessionChanged) null else next.trajectory,
                         trajectoryLoading = !sessionChanged && next.trajectoryLoading,
                         trajectoryError = if (sessionChanged) null else next.trajectoryError,
                         trajectoryJson = if (sessionChanged) null else next.trajectoryJson,
                         computerLink = if (endpointChanged) ComputerLink.Unknown else current.computerLink,
                         pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
-                        models = if (endpointChanged) emptyList() else current.models,
-                        activeModels = if (endpointChanged) emptyMap() else current.activeModels,
-                        modelsLoaded = if (endpointChanged) false else current.modelsLoaded,
-                        modelsLoading = if (endpointChanged) false else current.modelsLoading,
-                        modelsError = if (endpointChanged) null else current.modelsError,
-                        modelEffort = if (endpointChanged) null else current.modelEffort,
-                        modelEffortLoading = if (endpointChanged) false else current.modelEffortLoading,
-                        modelEffortSaving = if (endpointChanged) false else current.modelEffortSaving,
-                        modelEffortError = if (endpointChanged) null else current.modelEffortError,
-                        runtimeConfig = if (endpointChanged) null else current.runtimeConfig,
-                        runtimeConfigSchema = if (endpointChanged) null else current.runtimeConfigSchema,
-                        runtimeConfigDraft = if (endpointChanged) null else current.runtimeConfigDraft,
-                        runtimeConfigEtag = if (endpointChanged) null else current.runtimeConfigEtag,
-                        runtimeConfigLoading = if (endpointChanged) false else current.runtimeConfigLoading,
-                        runtimeConfigSaving = if (endpointChanged) false else current.runtimeConfigSaving,
-                        runtimeConfigError = if (endpointChanged) null else current.runtimeConfigError,
+                        models = if (modelConnectionChanged) emptyList() else current.models,
+                        activeModels = if (modelConnectionChanged) emptyMap() else current.activeModels,
+                        modelsLoaded = !modelConnectionChanged && current.modelsLoaded,
+                        modelsLoading = !modelConnectionChanged && current.modelsLoading,
+                        modelsError = if (modelConnectionChanged) null else current.modelsError,
+                        modelSwitchingKey = if (modelConnectionChanged) null else current.modelSwitchingKey,
+                        modelEffort = if (modelConnectionChanged) null else current.modelEffort,
+                        modelEffortLoading = !modelConnectionChanged && current.modelEffortLoading,
+                        modelEffortSaving = !modelConnectionChanged && current.modelEffortSaving,
+                        modelEffortError = if (modelConnectionChanged) null else current.modelEffortError,
                     )
                 }
                 if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
@@ -780,7 +832,15 @@ class AppViewModel(
         pluginsLoadJob?.cancel()
         pluginsMutationJob?.cancel()
         _ui.update { it.copy(pluginManager = PluginManagerUiState()) }
-        if (_ui.value.destination == AppDestination.Plugins) refreshPlugins()
+        cronFingerprints.clear()
+        when (_ui.value.destination) {
+            AppDestination.Plugins -> refreshPlugins()
+            AppDestination.Skills -> refreshSkills()
+            AppDestination.Gateways -> refreshGateways()
+            AppDestination.Cron -> refreshCron()
+            AppDestination.RuntimeConfig -> loadRuntimeConfig()
+            else -> Unit
+        }
         val target = settings.sessionId.ifBlank { "android-main" }
         historyJob?.cancel()
         contextInspectJob?.cancel()
@@ -828,12 +888,15 @@ class AppViewModel(
         refreshContextInspect(target)
     }
 
-    private fun handleApprovalEvent(data: kotlinx.serialization.json.JsonElement?) {
+    private fun handleApprovalEvent(event: WsEvent) {
+        if (!container.wsClient.matchesApprovalSource(event, _ui.value.settings)) return
+        val data = event.envelope.data
         val obj = data as? kotlinx.serialization.json.JsonObject ?: return
         fun text(key: String): String? = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)
             ?.content
             ?.takeIf { it.isNotBlank() }
         val id = text("request_id") ?: return
+        if (settlingApprovals.isPending(id)) return
         val kind = text("kind") ?: "approval"
         val prompt = text("prompt") ?: text("reason") ?: text("summary")
         val tool = text("tool")
@@ -858,7 +921,7 @@ class AppViewModel(
             provider = text("provider") ?: "runtime",
             id = id,
             method = kind,
-            sessionId = text("session_id") ?: currentSessionId(),
+            sessionId = text("session_id") ?: event.sessionId,
             reason = prompt,
             summary = text("summary") ?: prompt,
             params = buildJsonObject {
@@ -870,6 +933,7 @@ class AppViewModel(
             },
             options = options,
         )
+        approvalRevision++
         _ui.update { state ->
             state.copy(
                 pendingApprovals = listOf(approval) + state.pendingApprovals.filterNot { it.id == id },
@@ -894,27 +958,49 @@ class AppViewModel(
         }
     }
 
+    private fun approvalConnectionMatches(origin: AppUiState): Boolean =
+        taskConnectionMatches(origin) && origin.settings.wsUrl == _ui.value.settings.wsUrl &&
+            origin.settings.wsUrl == container.settingsRepository.snapshot().wsUrl &&
+            !isStandaloneConnection()
+
+    private fun handleApprovalResolved(event: WsEvent) {
+        if (!container.wsClient.matchesApprovalSource(event, _ui.value.settings)) return
+        val id = extractField(event.envelope.data, "request_id")
+        if (!id.isNullOrBlank()) {
+            settlingApprovals.awaitConfirmation(id)
+            approvalRevision++
+            _ui.update { state -> state.copy(pendingApprovals = state.pendingApprovals.filterNot { it.id == id }) }
+        }
+        refreshApprovals()
+    }
+
     private suspend fun refreshApprovalsInternal() {
-        if (isStandaloneConnection()) return
-        val showLoading = _ui.value.pendingApprovals.isEmpty()
+        val origin = _ui.value
+        if (!approvalConnectionMatches(origin)) return
+        val fetch = ++approvalFetch
+        val revision = approvalRevision
+        val generation = settlingApprovals.generation
+        val showLoading = origin.pendingApprovals.isEmpty()
         if (showLoading) _ui.update { it.copy(approvalsLoading = true, approvalsError = null) }
-        container.api.listApprovals()
+        container.api.listApprovals(origin.settings)
             .onSuccess { approvals ->
-                if (isStandaloneConnection()) return@onSuccess
+                if (fetch != approvalFetch || generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@onSuccess
                 _ui.update {
                     it.copy(
-                        pendingApprovals = approvals,
+                        pendingApprovals = if (revision != approvalRevision) it.pendingApprovals else approvals.filterNot { item ->
+                            settlingApprovals.isPending(item.id)
+                        },
                         approvalsLoading = false,
-                        approvalsError = null,
+                        approvalsError = if (revision == approvalRevision) null else it.approvalsError,
                     )
                 }
             }
             .onFailure { error ->
-                if (isStandaloneConnection()) return@onFailure
+                if (fetch != approvalFetch || generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@onFailure
                 _ui.update {
                     it.copy(
                         approvalsLoading = false,
-                        approvalsError = error.message ?: "无法读取待审批请求",
+                        approvalsError = if (revision == approvalRevision) error.message ?: "无法读取待审批请求" else it.approvalsError,
                     )
                 }
             }
@@ -925,29 +1011,43 @@ class AppViewModel(
     }
 
     fun resolveApproval(approval: PendingApproval, decision: String, input: String = "") {
+        val origin = _ui.value
+        if (!approvalConnectionMatches(origin) ||
+            origin.pendingApprovals.singleOrNull { it.id == approval.id } != approval ||
+            approval.options.count { it.id.isNotBlank() && it.id == decision } != 1
+        ) return
+        val generation = settlingApprovals.generation
+        if (!settlingApprovals.begin(approval.id)) return
+        approvalRevision++
+        _ui.update { it.copy(approvalsError = null, pendingApprovals = it.pendingApprovals.filterNot { item -> item.id == approval.id }) }
         viewModelScope.launch {
-            _ui.update { it.copy(approvalsError = null, pendingApprovals = it.pendingApprovals.filterNot { item -> item.id == approval.id }) }
-            val sent = container.wsClient.sendApprovalResponse(
-                sessionId = approval.sessionId?.takeIf { it.isNotBlank() } ?: currentSessionId(),
-                requestId = approval.id,
-                provider = approval.provider,
-                decision = decision,
-                input = input,
-            )
-            if (sent) {
-                refreshApprovalsInternal()
-                return@launch
-            }
-            container.api.resolveApproval(approval, decision, input)
-                .onSuccess { refreshApprovalsInternal() }
-                .onFailure { error ->
+            var deferredConfirmation = false
+            try {
+                if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@launch
+                val sent = container.wsClient.sendApprovalResponse(
+                    sessionId = approval.sessionId?.takeIf { it.isNotBlank() } ?: origin.settings.sessionId.ifBlank { "android-main" },
+                    requestId = approval.id,
+                    provider = approval.provider,
+                    decision = decision,
+                    input = input,
+                    origin = origin.settings,
+                )
+                val failure = if (sent) null else container.api.resolveApproval(approval, decision, input, origin.settings).exceptionOrNull()
+                if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@launch
+                if (failure == null) {
+                    settlingApprovals.awaitConfirmation(approval.id)
+                    deferredConfirmation = true
+                    refreshApprovalsInternal()
+                } else {
+                    approvalRevision++
                     _ui.update {
-                        it.copy(
-                            pendingApprovals = listOf(approval) + it.pendingApprovals.filterNot { item -> item.id == approval.id },
-                            approvalsError = error.message ?: "审批处理失败",
-                        )
+                        if (it.pendingApprovals.any { item -> item.id == approval.id }) it
+                        else it.copy(pendingApprovals = listOf(approval) + it.pendingApprovals, approvalsError = "审批处理失败")
                     }
                 }
+            } finally {
+                if (generation == settlingApprovals.generation && !deferredConfirmation) settlingApprovals.complete(approval.id)
+            }
         }
     }
 
@@ -1016,8 +1116,8 @@ class AppViewModel(
                         }
                         "tool_call", "tool" -> if (foreground) handleToolCall(env.data)
                         "tool_result" -> if (foreground) handleToolResult(env.data)
-                        "approval", "approval_required" -> handleApprovalEvent(env.data)
-                        "approval_resolved" -> refreshApprovals()
+                        "approval", "approval_required" -> handleApprovalEvent(event)
+                        "approval_resolved" -> handleApprovalResolved(event)
                         "cancel", "cancelled" -> {
                             val requestId = terminalRequestId(event)
                             val visibleTurn = hasVisibleTurn(event.sessionId)
@@ -1107,7 +1207,7 @@ class AppViewModel(
                             val state = extractField(env.data, "state")
                             val message = extractField(env.data, "message") ?: extractText(env.data)
                             when (state?.lowercase()) {
-                                "approval_resolved" -> refreshApprovals()
+                                "approval_resolved" -> handleApprovalResolved(event)
                                 "thinking" -> if (foreground) updatePhase("thinking", "Thinking through the request")
                                 "executing" -> if (foreground) updatePhase("executing", "Working on your request")
                                 "lucky" -> if (event.sessionId == currentSessionId() && !message.isNullOrBlank()) {
@@ -3249,14 +3349,15 @@ class AppViewModel(
 
     fun loadModels(force: Boolean = false) {
         if (isStandaloneConnection()) return
-        val current = _ui.value
-        if (current.modelsLoading || (!force && current.modelsLoaded)) return
+        val origin = _ui.value
+        if (origin.modelsLoading || (!force && origin.modelsLoaded) || !taskConnectionMatches(origin)) return
         _ui.update { it.copy(modelsLoading = true, modelsError = null) }
         viewModelScope.launch {
             // Opening the sheet and tapping retry both ask the server to query
             // the current chat key. A plain list is the local catalog.
-            container.api.listModels(refresh = true).onSuccess { payload ->
-                if (isStandaloneConnection()) return@onSuccess
+            if (!taskConnectionMatches(origin)) return@launch
+            container.api.listModels(refresh = true, origin = origin.settings).onSuccess { payload ->
+                if (!taskConnectionMatches(origin)) return@onSuccess
                 val models = payload.models
                 val active = models
                     .filter { it.current }
@@ -3272,7 +3373,7 @@ class AppViewModel(
                 }
                 loadModelEffort(force = true)
             }.onFailure { error ->
-                if (isStandaloneConnection()) return@onFailure
+                if (!taskConnectionMatches(origin)) return@onFailure
                 _ui.update {
                     it.copy(
                         modelsLoaded = true,
@@ -3286,79 +3387,59 @@ class AppViewModel(
 
     fun loadModelEffort(force: Boolean = false) {
         if (isStandaloneConnection()) return
-        val current = _ui.value
-        if (current.modelEffortLoading || (!force && current.modelEffort != null)) return
-        val endpointSnapshot = container.settingsRepository.snapshot()
+        val origin = _ui.value
+        if (origin.modelEffortLoading || (!force && origin.modelEffort != null) ||
+            !taskConnectionMatches(origin)
+        ) return
         _ui.update { it.copy(modelEffortLoading = true, modelEffortError = null) }
         viewModelScope.launch {
-            container.api.getModelEffort().onSuccess { effort ->
-                val active = container.settingsRepository.snapshot()
-                if (active.connectionMode == "runtime" &&
-                    active.apiBase == endpointSnapshot.apiBase &&
-                    active.apiKey == endpointSnapshot.apiKey &&
-                    active.useBearer == endpointSnapshot.useBearer
-                ) {
-                    _ui.update { it.copy(modelEffort = effort, modelEffortLoading = false, modelEffortError = null) }
-                }
+            if (!taskConnectionMatches(origin)) return@launch
+            container.api.getModelEffort(origin.settings).onSuccess { effort ->
+                if (!taskConnectionMatches(origin)) return@onSuccess
+                _ui.update { it.copy(modelEffort = effort, modelEffortLoading = false, modelEffortError = null) }
             }.onFailure { error ->
-                val active = container.settingsRepository.snapshot()
-                if (active.connectionMode == "runtime" &&
-                    active.apiBase == endpointSnapshot.apiBase &&
-                    active.apiKey == endpointSnapshot.apiKey &&
-                    active.useBearer == endpointSnapshot.useBearer
-                ) {
-                    _ui.update { it.copy(modelEffortLoading = false, modelEffortError = error.message ?: "读取思维强度失败") }
-                }
+                if (!taskConnectionMatches(origin)) return@onFailure
+                _ui.update { it.copy(modelEffortLoading = false, modelEffortError = error.message ?: "读取思维强度失败") }
             }
         }
     }
 
     fun setModelEffort(value: String) {
         if (isStandaloneConnection()) return
+        val origin = _ui.value
         val effort = value.trim().lowercase()
-        if (effort.isBlank() || _ui.value.modelEffortSaving) return
-        val current = _ui.value.modelEffort
+        if (effort.isBlank() || origin.modelEffortSaving || !taskConnectionMatches(origin)) return
+        val current = origin.modelEffort
         if (current != null && !current.options.contains(effort) && effort != "auto") return
-        val endpointSnapshot = container.settingsRepository.snapshot()
         _ui.update { it.copy(modelEffortSaving = true, modelEffortError = null) }
         viewModelScope.launch {
-            container.api.setModelEffort(effort).onSuccess { next ->
-                val active = container.settingsRepository.snapshot()
-                if (active.connectionMode == "runtime" &&
-                    active.apiBase == endpointSnapshot.apiBase &&
-                    active.apiKey == endpointSnapshot.apiKey &&
-                    active.useBearer == endpointSnapshot.useBearer
-                ) {
-                    _ui.update { it.copy(modelEffort = next, modelEffortSaving = false, modelEffortError = null, snackbarMessage = "思维强度已更新") }
+            if (!taskConnectionMatches(origin)) return@launch
+            container.api.setModelEffort(effort, origin.settings).onSuccess { next ->
+                if (!taskConnectionMatches(origin)) return@onSuccess
+                _ui.update {
+                    it.copy(modelEffort = next, modelEffortSaving = false, modelEffortError = null, snackbarMessage = "思维强度已更新")
                 }
             }.onFailure { error ->
-                val active = container.settingsRepository.snapshot()
-                if (active.connectionMode == "runtime" &&
-                    active.apiBase == endpointSnapshot.apiBase &&
-                    active.apiKey == endpointSnapshot.apiKey &&
-                    active.useBearer == endpointSnapshot.useBearer
-                ) {
-                    _ui.update { it.copy(modelEffortSaving = false, modelEffortError = error.message ?: "保存思维强度失败") }
-                }
+                if (!taskConnectionMatches(origin)) return@onFailure
+                _ui.update { it.copy(modelEffortSaving = false, modelEffortError = error.message ?: "保存思维强度失败") }
             }
         }
     }
 
     fun loadRuntimeConfig(force: Boolean = false) {
         val current = _ui.value
-        if (current.runtimeConfigLoading || (!force && current.runtimeConfig != null && current.runtimeConfigSchema != null)) return
-        val endpointSnapshot = container.settingsRepository.snapshot()
+        if (current.runtimeConfigSaving || current.runtimeConfigLoading || (!force && current.runtimeConfig != null && current.runtimeConfigSchema != null)) return
+        if (!taskConnectionMatches(current)) return
         _ui.update { it.copy(runtimeConfigLoading = true, runtimeConfigError = null) }
         viewModelScope.launch {
             coroutineScope {
                 val config = async { container.api.getRuntimeConfig() }
                 val schema = async { container.api.getRuntimeConfigSchema() }
                 val c = config.await(); val s = schema.await()
-                val activeEndpoint = container.settingsRepository.snapshot()
-                if (activeEndpoint.apiBase != endpointSnapshot.apiBase || activeEndpoint.apiKey != endpointSnapshot.apiKey || activeEndpoint.useBearer != endpointSnapshot.useBearer) return@coroutineScope
+                if (!taskConnectionMatches(current)) return@coroutineScope
                 if (c.isSuccess && s.isSuccess) {
                     val snapshot = c.getOrThrow()
-                    _ui.update { it.copy(runtimeConfig = snapshot, runtimeConfigEtag = snapshot.etag, runtimeConfigSchema = s.getOrThrow(), runtimeConfigDraft = snapshot.config, runtimeConfigLoading = false, runtimeConfigError = null) }
+                    _ui.update { it.copy(runtimeConfig = snapshot, configRevision = it.configRevision + 1, runtimeConfigPreview = null, runtimeConfigEtag = snapshot.etag, runtimeConfigSchema = s.getOrThrow(), runtimeConfigDraft = snapshot.config, runtimeConfigLoading = false, runtimeConfigError = null) }
                 } else {
                     _ui.update { it.copy(runtimeConfigLoading = false, runtimeConfigError = c.exceptionOrNull()?.message ?: s.exceptionOrNull()?.message ?: "加载配置失败") }
                 }
@@ -3383,44 +3464,70 @@ class AppViewModel(
 
     fun saveRuntimeConfig(clearSecrets: List<String> = emptyList()) = submitRuntimeConfig(dryRun = false, clearSecrets = clearSecrets)
 
-    private fun submitRuntimeConfig(dryRun: Boolean, clearSecrets: List<String> = emptyList()) {
-        val patch = _ui.value.runtimeConfigDraft ?: return
-        val endpointSnapshot = container.settingsRepository.snapshot()
-        val etagSnapshot = _ui.value.runtimeConfigEtag
-        _ui.update { it.copy(runtimeConfigSaving = true, runtimeConfigError = null) }
+    internal fun submitRuntimeConfig(
+        dryRun: Boolean,
+        clearSecrets: List<String> = emptyList(),
+        edits: JsonObject? = null,
+    ) {
+        val origin = _ui.value
+        val patch = edits ?: origin.runtimeConfigDraft ?: return
+        if (origin.runtimeConfigLoading || origin.runtimeConfigSaving || !taskConnectionMatches(origin)) return
+        _ui.update { it.copy(
+            runtimeConfigSaving = edits == null, runtimeConfigLoading = edits != null,
+            runtimeConfigError = null, runtimeConfigPreview = null,
+        ) }
         viewModelScope.launch {
-            container.api.patchRuntimeConfig(patch, clearSecrets, etagSnapshot, dryRun).onSuccess { result ->
-                val activeEndpoint = container.settingsRepository.snapshot()
-                if (activeEndpoint.apiBase != endpointSnapshot.apiBase || activeEndpoint.apiKey != endpointSnapshot.apiKey || activeEndpoint.useBearer != endpointSnapshot.useBearer) return@onSuccess
-                _ui.update { state ->
-                    if (dryRun) state.copy(runtimeConfigPreview = result, runtimeConfigSaving = false)
-                    else state.copy(runtimeConfig = result.config?.let { RuntimeConfigSnapshot(it, result.version) } ?: state.runtimeConfig, runtimeConfigEtag = result.version.ifBlank { state.runtimeConfigEtag }, runtimeConfigDraft = result.config ?: state.runtimeConfigDraft, runtimeConfigPreview = result, runtimeConfigSaving = false, runtimeConfigError = null, snackbarMessage = "配置已保存")
-                }
-            }.onFailure { error ->
-                val activeEndpoint = container.settingsRepository.snapshot()
-                if (activeEndpoint.apiBase == endpointSnapshot.apiBase && activeEndpoint.apiKey == endpointSnapshot.apiKey && activeEndpoint.useBearer == endpointSnapshot.useBearer) {
-                    _ui.update { it.copy(runtimeConfigSaving = false, runtimeConfigError = error.message ?: "保存配置失败（可能已被其他客户端修改）") }
+            val response = container.api.patchRuntimeConfig(patch, clearSecrets, origin.runtimeConfigEtag, dryRun)
+            if (!taskConnectionMatches(origin)) return@launch
+            val result = response.getOrNull()
+            _ui.update { current ->
+                val idle = current.copy(runtimeConfigSaving = false, runtimeConfigLoading = false)
+                when {
+                    result == null || (!dryRun && result.dryRun) -> idle.copy(
+                        runtimeConfigError = if (edits == null) response.exceptionOrNull()?.message ?: "保存配置失败"
+                            else "配置提交失败，请核对修改或刷新后重试",
+                    )
+                    dryRun -> idle.copy(runtimeConfigPreview = result)
+                    else -> idle.copy(
+                        runtimeConfig = result.config?.let { RuntimeConfigSnapshot(it, result.version) } ?: current.runtimeConfig,
+                        runtimeConfigEtag = result.version.ifBlank { current.runtimeConfigEtag },
+                        runtimeConfigDraft = result.config ?: current.runtimeConfigDraft,
+                        runtimeConfigPreview = result, configRevision = current.configRevision + 1,
+                        snackbarMessage = "配置已保存",
+                    )
                 }
             }
+            if (!dryRun && result != null && !result.dryRun && result.config == null) loadRuntimeConfig(force = true)
         }
     }
 
     fun reloadRuntimeConfig() {
+        val origin = _ui.value
+        if (origin.runtimeConfigLoading || origin.runtimeConfigSaving || !taskConnectionMatches(origin)) return
+        _ui.update { it.copy(runtimeConfigLoading = true, runtimeConfigError = null, runtimeConfigPreview = null) }
         viewModelScope.launch {
-            container.api.reloadRuntimeConfig().onSuccess { loadRuntimeConfig(force = true) }
-                .onFailure { error -> _ui.update { it.copy(runtimeConfigError = error.message ?: "重载配置失败") } }
+            val response = container.api.reloadRuntimeConfig()
+            if (!taskConnectionMatches(origin)) return@launch
+            _ui.update { it.copy(runtimeConfigLoading = false, runtimeConfigError = if (response.isFailure) "重载配置失败" else null) }
+            if (response.isSuccess) loadRuntimeConfig(force = true)
         }
     }
 
     fun switchModel(model: ModelRef) {
+        if (isStandaloneConnection()) return
+        val origin = _ui.value
         val kind = model.kind.trim().lowercase()
         val key = "$kind|${model.id}"
-        if (kind.isBlank() || model.id.isBlank() || _ui.value.modelSwitchingKey != null) return
-        if (_ui.value.activeModels[kind]?.id == model.id) return
+        if (kind.isBlank() || model.id.isBlank() || origin.modelSwitchingKey != null ||
+            !taskConnectionMatches(origin)
+        ) return
+        if (origin.activeModels[kind]?.id == model.id) return
         _ui.update { it.copy(modelSwitchingKey = key, modelsError = null) }
         viewModelScope.launch {
-            container.api.switchModel(kind = kind, model = model.id, provider = model.provider)
+            if (!taskConnectionMatches(origin)) return@launch
+            container.api.switchModel(kind = kind, model = model.id, provider = model.provider, origin = origin.settings)
                 .onSuccess {
+                    if (!taskConnectionMatches(origin)) return@onSuccess
                     _ui.update { state ->
                         val nextModels = state.models.map { item ->
                             when {
@@ -3440,6 +3547,7 @@ class AppViewModel(
                     loadModels(force = true)
                 }
                 .onFailure { error ->
+                    if (!taskConnectionMatches(origin)) return@onFailure
                     _ui.update {
                         it.copy(
                             modelSwitchingKey = null,
@@ -3472,30 +3580,45 @@ class AppViewModel(
         _ui.update { it.copy(composer = value) }
     }
 
+    private fun invalidateComposerExpansion() {
+        composerExpansionRevision++
+        _ui.update { it.copy(composerExpanding = false, composerExpandError = null) }
+    }
+
     /**
      * Expands the current draft in place. Attachments, quotes, and the chat
      * transcript stay untouched. A failure leaves the original draft.
      */
     fun expandComposer() {
-        val draft = _ui.value.composer
-        if (draft.isBlank() || _ui.value.composerExpanding) return
+        val origin = _ui.value
+        val draft = origin.composer
+        if (draft.isBlank() || origin.composerExpanding ||
+            !origin.acceptsComposerExpansion(origin, container.settingsRepository.snapshot())
+        ) return
+        val revision = ++composerExpansionRevision
         _ui.update { it.copy(composerExpanding = true, composerExpandError = null) }
         viewModelScope.launch {
-            container.api.expandDraft(draft)
-                .onSuccess { expanded ->
-                    _ui.update { state ->
-                        if (state.composer != draft) state.copy(composerExpanding = false)
-                        else state.copy(composer = expanded, composerExpanding = false, composerExpandError = null)
-                    }
+            val selected = container.settingsRepository.snapshot()
+            if (revision != composerExpansionRevision || !_ui.value.acceptsComposerExpansion(origin, selected)) return@launch
+            val result = container.api.expandDraft(draft, origin = origin.settings)
+            val active = container.settingsRepository.snapshot()
+            _ui.update { state ->
+                if (revision != composerExpansionRevision || !state.acceptsComposerExpansion(origin, active)) {
+                    state
+                } else if (state.composer != draft) {
+                    state.copy(composerExpanding = false)
+                } else {
+                    result.fold(
+                        onSuccess = { state.copy(composer = it, composerExpanding = false, composerExpandError = null) },
+                        onFailure = { error ->
+                            state.copy(
+                                composerExpanding = false,
+                                composerExpandError = error.message?.takeIf { it.isNotBlank() } ?: "扩写失败",
+                            )
+                        },
+                    )
                 }
-                .onFailure { error ->
-                    _ui.update { state ->
-                        state.copy(
-                            composerExpanding = false,
-                            composerExpandError = error.message?.takeIf { it.isNotBlank() } ?: "扩写失败",
-                        )
-                    }
-                }
+            }
         }
     }
 
@@ -3554,6 +3677,7 @@ class AppViewModel(
     }
 
     fun removePendingMedia(id: String) {
+        mediaUploadJobs.remove(id)?.cancel()
         _ui.update { it.copy(pendingMedia = it.pendingMedia.filterNot { media -> media.id == id }) }
     }
 
@@ -3579,9 +3703,10 @@ class AppViewModel(
         generation: Int,
     ) {
         mediaUploadJobs[id]?.cancel()
+        val origin = _ui.value
         mediaUploadJobs[id] = viewModelScope.launch {
             try {
-                uploadPreparedMedia(resolver, id, uri, fileName, mimeType, generation)
+                uploadPreparedMedia(resolver, id, uri, fileName, mimeType, generation, origin)
             } finally {
                 if (mediaUploadJobs[id] == coroutineContext[Job]) mediaUploadJobs.remove(id)
             }
@@ -3600,6 +3725,7 @@ class AppViewModel(
         fileName: String,
         mimeType: String,
         generation: Int,
+        origin: AppUiState,
     ) {
         val current = _ui.value.pendingMedia.firstOrNull { it.id == id } ?: return
         if (current.uploadGeneration != generation) return
@@ -3619,7 +3745,8 @@ class AppViewModel(
             onSuccess = { ready ->
                 try {
                     mediaUploadSemaphore.withPermit {
-                        container.api.uploadAttachment(resolver, ready.uri, ready.fileName)
+                        if (!sameUploadConnection(origin)) return
+                        container.api.uploadAttachment(resolver, ready.uri, ready.fileName, origin.settings)
                     }
                 } finally {
                     ready.cleanup?.delete()
@@ -3627,6 +3754,7 @@ class AppViewModel(
             },
             onFailure = { Result.failure(it) },
         )
+        if (!sameUploadConnection(origin)) return
         upload.onSuccess { descriptor ->
             _ui.update { state ->
                 state.copy(pendingMedia = state.pendingMedia.map {
@@ -3642,6 +3770,10 @@ class AppViewModel(
             }
         }
     }
+
+    private fun sameUploadConnection(origin: AppUiState): Boolean =
+        _ui.value.taskConnection == origin.taskConnection &&
+            container.settingsRepository.snapshot().sameTaskConnection(origin.settings)
 
     private fun chatImageCacheDir(): java.io.File {
         val dir = java.io.File(container.appContext.cacheDir, "chat-images")
@@ -3844,6 +3976,7 @@ class AppViewModel(
         if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
         container.settingsRepository.update(transform)
         val next = container.settingsRepository.snapshot()
+        if (!prev.sameComposerExpansionScope(next)) invalidateComposerExpansion()
         container.perfDiagnostics.onSettingsChanged(prev, next)
         val connectionModeChanged = prev.connectionMode != next.connectionMode
         val settingsChanged =
@@ -4060,8 +4193,10 @@ class AppViewModel(
 
     fun refreshSessions() {
         if (isStandaloneConnection()) return
+        val origin = _ui.value
         viewModelScope.launch {
-            val connection = container.settingsRepository.snapshot()
+            if (!taskConnectionMatches(origin)) return@launch
+            val connection = origin.settings
             val apiBase = connection.apiBase
             val apiKey = connection.apiKey
             val cached = runCatching { dedupeSessions(container.sessionCache.listSessions(apiBase, apiKey)) }
@@ -4069,7 +4204,7 @@ class AppViewModel(
             // Reading the cache is a suspension point: the phone may have switched
             // to standalone while it ran, where computer sessions do not belong.
             if (isStandaloneConnection()) return@launch
-            if (!currentCacheConnectionMatches(apiBase, apiKey)) return@launch
+            if (!taskConnectionMatches(origin) || !currentCacheConnectionMatches(apiBase, apiKey)) return@launch
             _ui.update { state ->
                 state.copy(
                     sessionsLoading = true,
@@ -4078,15 +4213,15 @@ class AppViewModel(
                 )
             }
             val q = _ui.value.sessionQuery
-            val result = container.api.listSessions(q)
+            val result = container.api.listSessions(q, connection)
             if (isStandaloneConnection()) return@launch
-            if (!currentCacheConnectionMatches(apiBase, apiKey)) return@launch
+            if (!taskConnectionMatches(origin) || !currentCacheConnectionMatches(apiBase, apiKey)) return@launch
             if (result.isSuccess) {
                 val remote = dedupeSessions(result.getOrDefault(emptyList()))
                 if (q.isBlank()) {
                     runCatching { container.sessionCache.saveSessionList(apiBase, remote, apiKey = apiKey) }
                 }
-                if (!currentCacheConnectionMatches(apiBase, apiKey)) return@launch
+                if (!taskConnectionMatches(origin) || !currentCacheConnectionMatches(apiBase, apiKey)) return@launch
                 _ui.update {
                     it.copy(
                         sessionsLoading = false,
@@ -4101,15 +4236,16 @@ class AppViewModel(
                 if (q.isBlank()) reconcileOpenHistory(apiBase, apiKey, remote)
                 // Search/pagination can omit the open conversation. Refresh its
                 // preview independently without scanning or replacing history.
+                if (!taskConnectionMatches(origin)) return@launch
                 val selected = currentSessionId()
                 if (remote.none { it.id == selected }) {
                     val history = container.api.sessionHistory(selected, limit = 1).getOrNull()?.history
-                    if (history != null && currentCacheConnectionMatches(apiBase, apiKey) && currentSessionId() == selected) {
+                    if (history != null && taskConnectionMatches(origin) && currentCacheConnectionMatches(apiBase, apiKey) && currentSessionId() == selected) {
                         _ui.update { it.copy(sessionRecap = SessionRecapPreview(selected, apiBase, history.recap)) }
                     }
                 }
             } else if (cached.isNotEmpty() && q.isBlank()) {
-                if (!currentCacheConnectionMatches(apiBase, apiKey)) return@launch
+                if (!taskConnectionMatches(origin) || !currentCacheConnectionMatches(apiBase, apiKey)) return@launch
                 _ui.update {
                     it.copy(
                         sessionsLoading = false,
@@ -4120,7 +4256,7 @@ class AppViewModel(
                     )
                 }
             } else {
-                if (!currentCacheConnectionMatches(apiBase, apiKey)) return@launch
+                if (!taskConnectionMatches(origin) || !currentCacheConnectionMatches(apiBase, apiKey)) return@launch
                 // Keep the previous list so errors don't look like an empty workspace.
                 val keepCachedList = q.isBlank() && _ui.value.sessions.isNotEmpty()
                 _ui.update {
@@ -4137,13 +4273,15 @@ class AppViewModel(
 
     fun selectSession(id: String, keepWorkCard: Boolean = false) {
         if (isStandaloneConnection()) return
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val target = id.ifBlank { "android-main" }
         val leaving = currentSessionId()
         if (leaving != target) {
             persistComposerDraft()
             parkCurrentTurn(leaving)
         }
-        val connection = container.settingsRepository.snapshot()
+        val connection = origin.settings
         historyJob?.cancel()
         contextInspectJob?.cancel()
         historySessionId = target
@@ -4156,7 +4294,7 @@ class AppViewModel(
         viewModelScope.launch {
             runCatching { container.sessionCache.touchOpened(connection.apiBase, target, apiKey = connection.apiKey) }
         }
-        container.settingsRepository.update { it.copy(sessionId = target) }
+        if (!setSelectedSession(origin, target)) return
         if (leaving != target && !keepWorkCard) clearFocusedWorkCard()
         resetAssistantStream()
         toolStepIndex.clear()
@@ -4220,6 +4358,8 @@ class AppViewModel(
         if (reset) {
             historyJob?.cancel()
             historySessionId = target
+            historyExpansionTicket++
+            expandingHistoryIndex = -1
         }
         // A newer reset owns the refresh indicator; only the job holding this
         // ticket may clear it.
@@ -4229,6 +4369,7 @@ class AppViewModel(
         _ui.update {
             it.copy(
                 historyLoading = reset && it.bubbles.isEmpty(),
+                expandingHistoryIndex = if (reset) -1 else it.expandingHistoryIndex,
                 historyRefreshing = refreshing,
                 historyLoadingMore = loadingMore,
                 activityLine = if (reset) {
@@ -4735,34 +4876,34 @@ class AppViewModel(
         )
     }
 
-    private suspend fun applyHistoryPage(sessionId: String, page: MessagePage, offline: Boolean) {
-        if (currentSessionId() != sessionId || historySessionId != sessionId) return
-        val keepLiveTurn = !offline && activeRuns[sessionId]?.isNotEmpty() == true
-        if (!keepLiveTurn) {
-            resetAssistantStream()
-            toolStepIndex.clear()
-            parkedTurns.remove(sessionId)
-        }
+    private suspend fun applyHistoryPage(
+        sessionId: String,
+        page: MessagePage,
+        offline: Boolean,
+        canApply: () -> Boolean = { true },
+    ) {
+        if (currentSessionId() != sessionId || historySessionId != sessionId || !canApply()) return
         val historyBubbles = withContext(Dispatchers.Default) {
             historyToBubbles(page.messages, page.startIndex)
         }
-        if (currentSessionId() != sessionId || historySessionId != sessionId) return
-        // A growing prefix keeps every item key but moves every index. The screen
-        // needs one signal to re-anchor the viewport; appends and replacements
-        // must not scroll anything.
-        val pushedPrefix = historyMessages.isNotEmpty() && page.startIndex < historyStartIndex
-        historyMessages = page.messages
-        historyBodiesFull = !page.contentTruncated && page.messages.none { it.contentTruncated }
-        historyStartIndex = page.startIndex
-        historyMessageCount = page.messageCount
-        // A cache paint can happen before the server answers. It is a real local
-        // count, so a turn may anchor on it; a later server page replaces it.
-        historyCountConfirmed = true
-        val settleUnowned = historyPageEndsWithFinalAssistant(historyMessages)
-        val activity = if (offline) SessionCachePolicy.OFFLINE_LABEL else historyLoadedLine(sessionId)
         // History projection runs off the main thread. Bubble ids are only touched on main.
         withContext(Dispatchers.Main.immediate) {
-            if (currentSessionId() != sessionId || historySessionId != sessionId) return@withContext
+            if (currentSessionId() != sessionId || historySessionId != sessionId || !canApply()) return@withContext
+            val keepLiveTurn = !offline && activeRuns[sessionId]?.isNotEmpty() == true
+            if (!keepLiveTurn) {
+                resetAssistantStream()
+                toolStepIndex.clear()
+                parkedTurns.remove(sessionId)
+            }
+            // The viewport re-anchors only when a growing prefix moves row indices.
+            val pushedPrefix = historyMessages.isNotEmpty() && page.startIndex < historyStartIndex
+            historyMessages = page.messages
+            historyBodiesFull = !page.contentTruncated && page.messages.none { it.contentTruncated }
+            historyStartIndex = page.startIndex
+            historyMessageCount = page.messageCount
+            // Cached pages also have a real count and can anchor a pending turn.
+            historyCountConfirmed = true
+            val settleUnowned = historyPageEndsWithFinalAssistant(historyMessages)
             if (
                 historySettlesUnownedTurn(
                     settleUnowned,
@@ -4782,7 +4923,7 @@ class AppViewModel(
                 turnUserOrdinal = null
             }
             val shownActivity = if (offline) {
-                activity
+                SessionCachePolicy.OFFLINE_LABEL
             } else if (activeRuns[sessionId]?.isNotEmpty() == true) {
                 "正在回复"
             } else {
@@ -4966,30 +5107,41 @@ class AppViewModel(
      * the complete body is written back into the cache.
      */
     fun expandTruncatedMessage(bubble: ChatBubble) {
+        val origin = _ui.value
         val index = bubble.historyIndex
         if (!bubble.contentTruncated || index < 0 || expandingHistoryIndex == index) return
         val local = index - historyStartIndex
         if (local !in historyMessages.indices || !historyMessages[local].contentTruncated) return
         val expected = historyMessages[local]
         val sessionId = historySessionId ?: return
+        if (!taskConnectionMatches(origin) || currentSessionId() != sessionId) return
+        val connection = origin.settings
         val total = currentHistoryPage().messageCount
         // History offset skips the newest N messages. Walk back from the session
         // end in page-sized steps until this row is inside the fetched page.
         val pageEnd = total - ((total - 1 - index) / SessionCachePolicy.LATEST_PAGE) * SessionCachePolicy.LATEST_PAGE
         val offset = (total - pageEnd).coerceAtLeast(0)
         val limit = (pageEnd - (pageEnd - SessionCachePolicy.LATEST_PAGE).coerceAtLeast(0)).coerceIn(1, SessionCachePolicy.LATEST_PAGE)
+        val ticket = ++historyExpansionTicket
+        fun active() = ticket == historyExpansionTicket && taskConnectionMatches(origin) &&
+            container.settingsRepository.snapshot().wsUrl == connection.wsUrl &&
+            currentSessionId() == sessionId && historySessionId == sessionId
+
         expandingHistoryIndex = index
         _ui.update { it.copy(expandingHistoryIndex = index, activityLine = "正在加载全文") }
         viewModelScope.launch {
             try {
-                val connection = container.settingsRepository.snapshot()
-                val fetch = container.api.sessionHistory(
+                if (!active()) return@launch
+                val result = container.api.sessionHistory(
                     sessionId,
                     limit = limit,
                     offset = offset,
                     includeFull = true,
-                ).getOrElse { error ->
-                    _ui.update { it.copy(activityLine = "全文加载失败 · ${error.message}") }
+                    origin = connection,
+                )
+                if (!active()) return@launch
+                val fetch = result.getOrElse {
+                    _ui.update { it.copy(activityLine = "全文加载失败，请重试") }
                     return@launch
                 }
                 val history = fetch.history ?: run {
@@ -5000,7 +5152,6 @@ class AppViewModel(
                     _ui.update { it.copy(activityLine = "服务端未返回完整正文") }
                     return@launch
                 }
-                if (currentSessionId() != sessionId || historySessionId != sessionId) return@launch
                 val remoteCount = history.messageCount ?: currentHistoryPage().messageCount
                 if (remoteCount != total) {
                     _ui.update { it.copy(activityLine = "会话已更新，请重新展开") }
@@ -5017,7 +5168,9 @@ class AppViewModel(
                 }
                 val slot = index - historyStartIndex
                 if (slot !in historyMessages.indices || historyMessages[slot] != expected) return@launch
-                val updated = historyMessages.toMutableList()
+                val sourceRows = historyMessages
+                val sourceStart = historyStartIndex
+                val updated = sourceRows.toMutableList()
                 val clientCapped = full.content.orEmpty().length > MAX_UI_MESSAGE_CHARS
                 updated[slot] = full.copy(contentTruncated = clientCapped)
                 val page = currentHistoryPage().copy(
@@ -5025,10 +5178,11 @@ class AppViewModel(
                     messageCount = remoteCount,
                     contentTruncated = updated.any { it.contentTruncated },
                 )
-                historyMessages = page.messages
+                fun canApply() = active() && historyMessages === sourceRows && historyStartIndex == sourceStart
                 val stored = runCatching {
                     container.sessionCache.loadPage(connection.apiBase, sessionId, connection.apiKey)
                 }.getOrNull()
+                if (!canApply()) return@launch
                 persistHistoryPage(
                     connection.apiBase,
                     connection.apiKey,
@@ -5040,11 +5194,12 @@ class AppViewModel(
                     page,
                     stored = stored,
                 )
-                if (currentSessionId() != sessionId || historySessionId != sessionId) return@launch
-                applyHistoryPage(sessionId, page, offline = false)
-                _ui.update { it.copy(activityLine = "已展开全文") }
+                applyHistoryPage(sessionId, page, offline = false, canApply = ::canApply)
+                if (active() && historyMessages === page.messages) {
+                    _ui.update { it.copy(activityLine = "已展开全文") }
+                }
             } finally {
-                if (expandingHistoryIndex == index) {
+                if (active()) {
                     expandingHistoryIndex = -1
                     _ui.update { state ->
                         if (state.expandingHistoryIndex == index) state.copy(expandingHistoryIndex = -1) else state
@@ -5147,6 +5302,8 @@ class AppViewModel(
     }
 
     fun downloadAttachment(context: Context, media: ChatMedia) {
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val key = attachmentDownloadKey(media)
         if (_ui.value.attachmentDownloads[key]?.phase == AttachmentDownloadPhase.Running) return
         if (_ui.value.attachmentDownload.phase == AttachmentDownloadPhase.Running) return
@@ -5164,7 +5321,8 @@ class AppViewModel(
         val startedAt = android.os.SystemClock.elapsedRealtime()
         _ui.update { attachmentRunningUpdate(it, key) }
         attachmentDownloadJob = viewModelScope.launch {
-            container.api.downloadAttachment(appContext, downloadDescriptor) { copied, total ->
+            container.api.downloadAttachment(appContext, downloadDescriptor, origin.settings) progress@{ copied, total ->
+                if (!taskConnectionMatches(origin)) return@progress
                 val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
                 val progress = AttachmentDownloadUi(
                     phase = AttachmentDownloadPhase.Running,
@@ -5181,6 +5339,7 @@ class AppViewModel(
                 }
             }
                 .onSuccess { saved ->
+                    if (!taskConnectionMatches(origin) || _ui.value.attachmentDownloadKey != key) return@onSuccess
                     _ui.update { state ->
                         if (state.attachmentDownloadKey != key) state
                         else {
@@ -5205,6 +5364,7 @@ class AppViewModel(
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
+                    if (!taskConnectionMatches(origin) || _ui.value.attachmentDownloadKey != key) return@onFailure
                     val message = error.message ?: "未知错误"
                     _ui.update { state ->
                         if (state.attachmentDownloadKey != key) state
@@ -5305,15 +5465,24 @@ class AppViewModel(
 
     /** Sends a finished voice note as a chat message. It does not stay in the composer. */
     fun sendVoiceMessage(resolver: ContentResolver, uri: Uri, fileName: String, mimeType: String) {
-        if (_ui.value.settings.connectionMode == "standalone") return
+        val origin = _ui.value
+        if (origin.settings.connectionMode == "standalone") return
+        val sessionId = currentSessionId()
+        fun canSend() = taskConnectionMatches(origin) && currentSessionId() == sessionId &&
+            origin.settings.wsUrl == container.settingsRepository.snapshot().wsUrl
         viewModelScope.launch {
             val uploaded = mediaUploadSemaphore.withPermit {
-                container.api.uploadAttachment(resolver, uri, fileName)
+                if (!canSend()) return@launch
+                container.api.uploadAttachment(resolver, uri, fileName, origin.settings)
+            }
+            if (!canSend()) {
+                if (taskConnectionMatches(origin)) showSnackbar("会话已切换，这段录音未发送")
+                return@launch
             }
             uploaded.onSuccess { descriptor ->
                 val media = ChatMedia(descriptor, uri.toString())
                 enqueueOutboundMessage(
-                    sessionId = currentSessionId(),
+                    sessionId = sessionId,
                     displayText = "",
                     message = "请查看附件",
                     descriptors = listOf(descriptor),
@@ -5321,8 +5490,8 @@ class AppViewModel(
                     showUserBubble = true,
                     clearComposer = false,
                 )
-            }.onFailure { error ->
-                _ui.update { it.copy(activityLine = error.message ?: "录音发送失败") }
+            }.onFailure {
+                _ui.update { it.copy(activityLine = "录音发送失败，请重试") }
             }
         }
     }
@@ -5396,13 +5565,14 @@ class AppViewModel(
         val quote = draft?.takeIf { it.quoteMessageId.isNotBlank() }?.let {
             MessageQuote(it.quoteMessageId, it.quoteRole, it.quoteContent)
         }
-        val media = draft?.media.orEmpty().map { item ->
+        val media = draft?.media.orEmpty().mapIndexed { index, item ->
             PendingMedia(
-                id = "draft-${item.uri.hashCode()}",
+                id = "draft-${item.uri.hashCode()}-$index",
                 uri = item.uri,
                 fileName = item.fileName,
                 mimeType = item.mimeType,
                 sendOriginal = item.sendOriginal,
+                error = if (item.fileUrl == null) "附件尚未上传，请重试" else null,
                 descriptor = item.fileUrl?.let {
                     com.luckyagent.android.data.api.MediaAttachment(
                         type = "document",
@@ -6240,8 +6410,8 @@ class AppViewModel(
         val request = ++taskListRequest
         _ui.update { it.copy(tasksLoading = true, tasksError = null) }
         val (unified, legacy) = coroutineScope {
-            val unifiedRequest = async { container.api.listTaskRecords() }
-            val legacyRequest = async { container.api.listLegacyTasks() }
+            val unifiedRequest = async { container.api.listTaskRecords(connection = start.settings) }
+            val legacyRequest = async { container.api.listLegacyTasks(connection = start.settings) }
             unifiedRequest.await() to legacyRequest.await()
         }
         if (taskListRequest != request || !taskConnectionMatches(start)) return
@@ -6350,7 +6520,7 @@ class AppViewModel(
         _ui.update { it.copy(taskPolling = false) }
     }
 
-    private fun taskConnectionMatches(start: AppUiState) =
+    internal fun taskConnectionMatches(start: AppUiState) =
         start.taskConnection == _ui.value.taskConnection &&
             start.settings.sameTaskConnection(container.settingsRepository.snapshot())
 
@@ -6367,18 +6537,30 @@ class AppViewModel(
         _ui.update { if (it.taskVisit == visit) it.copy(taskTrialAllowed = false, taskTrialSnapshot = null) else it }
     }
 
-    fun openTrialResult(visit: Long) {
+    internal fun handleTaskTrialAction(start: AppUiState, name: String, path: String) {
         val state = _ui.value
-        if (state.destination != AppDestination.Tasks || state.taskVisit != visit ||
-            state.taskTrialSnapshot == null || !taskConnectionMatches(state)
+        if (state.destination != AppDestination.Tasks || state.taskVisit != start.taskVisit ||
+            state.taskTrialSnapshot == null || state.taskTrialSnapshot != start.taskTrialSnapshot ||
+            !taskConnectionMatches(start) || state.settings.sessionId != start.settings.sessionId
         ) return
-        val summary = state.selectedTask?.root?.summary ?: return
-        if (summary.id == state.selectedTaskId) summary.executionSession()?.let { openSession(it) }
+        val detail = state.selectedTask ?: return
+        val root = detail.root
+        if (root.summary.id != state.selectedTaskId) return
+        when (name) {
+            "taskResult" -> {
+                val node = if (path.isEmpty()) root else root.findDetailNode(path) ?: return
+                openTaskSession(node.summary)
+            }
+            "taskCancel" -> if (path.isEmpty()) cancelTask(root.summary)
+            "taskChat" -> if (detail.origin == TaskOrigin.Legacy && detail.events.isEmpty() && path.isEmpty()) {
+                navigate(AppDestination.Chat)
+            }
+        }
     }
 
-    fun selectTask(id: String, fromCompletedCard: Boolean = false) {
+    fun selectTask(id: String, tryDetail: Boolean = taskTrialEnabled()) {
         if (id.isBlank()) return
-        val trial = fromCompletedCard && taskTrialEnabled() && _ui.value.tasks.any { it.isTrialRoot(id) }
+        val trial = BuildConfig.FLUTTER_TASK_DETAIL && tryDetail
         _ui.update {
             it.withoutTask().copy(
                 selectedTaskId = id,
@@ -6409,7 +6591,7 @@ class AppViewModel(
         if (populateList && start.tasks.none { it.id == id }) refreshTasksNow(forSelection = true)
         if (!active()) return
         val summary = _ui.value.tasks.firstOrNull { it.id == id }
-            ?: container.api.getTaskRecord(id).getOrNull()?.toTaskSummary()
+            ?: container.api.getTaskRecord(id, connection = start.settings).getOrNull()?.toTaskSummary()
         if (!active()) return
         if (summary == null || summary.id != id) {
             _ui.update { it.finishTaskLoad(start, null, "没找到这个任务。回到聊天后重试这一条。") }
@@ -6417,28 +6599,28 @@ class AppViewModel(
         }
         var partial = false
         val detailResult = if (summary.origin == TaskOrigin.Legacy) {
-            container.api.getLegacyTask(id).map { legacy ->
+            container.api.getLegacyTask(id, connection = start.settings).map { legacy ->
                 TaskDetail(
                     root = legacy.toTaskNode(),
                     result = legacy.result,
-                    messages = container.api.listAgentMessages(id).onFailure { partial = true }.getOrDefault(emptyList()),
+                    messages = container.api.listAgentMessages(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList()),
                     origin = TaskOrigin.Legacy,
                 )
             }
         } else {
-            val tree = container.api.getTaskTree(id)
+            val tree = container.api.getTaskTree(id, connection = start.settings)
             if (tree.isFailure) {
                 tree.map { node -> TaskDetail(root = node.toTaskNode(), origin = TaskOrigin.Unified) }
             } else {
-                val events = container.api.getTaskEvents(id).onFailure { partial = true }.getOrDefault(emptyList())
+                val events = container.api.getTaskEvents(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
                 if (!active()) return
-                val result = container.api.getTaskResult(id).onFailure { partial = true }.getOrNull()
+                val result = container.api.getTaskResult(id, connection = start.settings).onFailure { partial = true }.getOrNull()
                 if (!active()) return
-                val blackboard = container.api.listBlackboard(id).onFailure { partial = true }.getOrDefault(emptyList())
+                val blackboard = container.api.listBlackboard(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
                 if (!active()) return
-                val messages = container.api.listAgentMessages(id).onFailure { partial = true }.getOrDefault(emptyList())
+                val messages = container.api.listAgentMessages(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
                 if (!active()) return
-                val plannerTrace = container.api.getTaskTrace(id).onFailure {
+                val plannerTrace = container.api.getTaskTrace(id, connection = start.settings).onFailure {
                     if (it.message?.startsWith("task trace 404:") != true) partial = true
                 }.getOrNull()
                 tree.map { node ->
@@ -6457,7 +6639,7 @@ class AppViewModel(
         if (!active()) return
         val detail = detailResult.getOrNull()?.takeIf { it.root.summary.id == id }
         val error = if (detail == null) "任务详情读取失败，请刷新重试。" else null
-        _ui.update { it.finishTaskLoad(start, detail, error, summary.isTrialRoot(id), partial) }
+        _ui.update { it.finishTaskLoad(start, detail, error, eligible = true, partial = partial) }
     }
 
     /** Cancels the task behind the pinned chat card. Detail pages stay closed. */
@@ -6476,24 +6658,32 @@ class AppViewModel(
 
     private fun cancelTask(task: TaskSummary, surface: CancelSurface) {
         if (task.status.isTerminalTaskStatus()) return
+        val start = _ui.value
+        val detail = surface == CancelSurface.Detail
+        if (detail && (start.selectedTaskId != task.id || start.taskDetailCancelling)) return
+        if (detail) _ui.update { it.copy(taskDetailCancelling = true, taskDetailError = null) }
+        fun stillSelected() = taskConnectionMatches(start) && _ui.value.taskVisit == start.taskVisit &&
+            _ui.value.selectedTaskId == task.id
         viewModelScope.launch {
-            _ui.update { it.copy(taskDetailError = null) }
-            val result = container.api.cancelTask(task.id, task.origin)
-            if (result.isSuccess) {
-                refreshTasksNow()
-                if (surface == CancelSurface.Card) {
-                    _ui.update { it.copy(snackbarMessage = "已取消") }
+            try {
+                val result = container.api.cancelTask(task.id, task.origin, connection = start.settings)
+                if (!taskConnectionMatches(start)) return@launch
+                if (result.isSuccess) {
+                    refreshTasksNow()
+                    if (!taskConnectionMatches(start)) return@launch
+                    if (!detail) _ui.update { it.copy(snackbarMessage = "已取消") }
+                } else if (!detail) {
+                    _ui.update { it.copy(snackbarMessage = "没能取消。重试这一条。") }
+                } else if (stillSelected()) {
+                    _ui.update {
+                        it.copy(taskDetailError = result.exceptionOrNull()?.message ?: "没能取消。重试这一条。")
+                    }
                 }
-            } else {
-                val message = if (surface == CancelSurface.Card) "没能取消。重试这一条。" else result.exceptionOrNull()?.message ?: "没能取消。重试这一条。"
-                _ui.update {
-                    if (surface == CancelSurface.Card) it.copy(snackbarMessage = message)
-                    else it.copy(taskDetailError = message)
-                }
+            } finally {
+                if (detail && stillSelected()) _ui.update { it.copy(taskDetailCancelling = false) }
             }
         }
     }
-
     fun updateBackgroundQuery(value: String) {
         _ui.update { it.copy(backgroundQuery = value) }
     }
@@ -6529,25 +6719,7 @@ class AppViewModel(
             )
         }
         navigate(AppDestination.Cron)
-        viewModelScope.launch {
-            val result = container.api.cronExecutions(task)
-            val executions = result.getOrNull()?.executions.orEmpty().sortedByDescending { it.scheduledAt }
-            val selected = executions.firstOrNull { it.id == execution }
-            _ui.update {
-                if (it.cronHistoryTaskId != task) return@update it
-                it.copy(
-                    cronHistory = executions,
-                    cronHistoryLoading = false,
-                    cronExecution = selected,
-                    cronExecutionLoading = false,
-                    cronExecutionError = when {
-                        result.isFailure -> result.exceptionOrNull()?.message ?: "没能读取定时执行"
-                        selected == null -> "这次定时执行已不可用"
-                        else -> null
-                    },
-                )
-            }
-        }
+        requestCronHistory(task)
     }
 
     /** Opens one task's execution history, newest first. */
@@ -6566,10 +6738,29 @@ class AppViewModel(
                 cronExecutionError = null,
             )
         }
-        viewModelScope.launch { loadCronHistory(task) }
+        requestCronHistory(task)
+    }
+
+    fun selectCronExecution(taskId: String, executionId: String) {
+        _ui.update { current ->
+            if (current.destination != AppDestination.Cron || current.cronHistoryTaskId != taskId ||
+                current.cronHistoryLoading || executionId.isBlank()
+            ) return@update current
+            val run = current.cronHistory.singleOrNull {
+                it.id == executionId && (it.taskId.isBlank() || it.taskId == taskId)
+            } ?: return@update current
+            current.copy(cronExecutionId = run.id, cronExecution = run, cronExecutionError = null)
+        }
+    }
+
+    fun closeCronExecution() {
+        _ui.update {
+            it.copy(cronExecutionId = null, cronExecution = null, cronExecutionLoading = false, cronExecutionError = null)
+        }
     }
 
     fun closeCronTaskHistory() {
+        ++cronHistoryRequest
         _ui.update {
             it.copy(
                 cronHistoryTaskId = null,
@@ -6586,13 +6777,23 @@ class AppViewModel(
 
     fun refreshCronHistory() {
         val task = _ui.value.cronHistoryTaskId ?: return
-        _ui.update { it.copy(cronHistoryLoading = true, cronHistoryError = null) }
-        viewModelScope.launch { loadCronHistory(task) }
+        _ui.update {
+            it.copy(
+                cronHistoryLoading = true, cronHistoryError = null,
+                cronExecutionLoading = it.cronExecutionId != null, cronExecutionError = null,
+            )
+        }
+        requestCronHistory(task)
     }
 
-    private suspend fun loadCronHistory(taskId: String) {
-        val result = container.api.cronExecutions(taskId)
-        _ui.update { applyCronHistory(it, taskId, result) }
+    private fun requestCronHistory(taskId: String) {
+        val request = ++cronHistoryRequest
+        val origin = _ui.value
+        viewModelScope.launch {
+            val result = container.api.cronExecutions(taskId)
+            if (request != cronHistoryRequest || !taskConnectionMatches(origin)) return@launch
+            _ui.update { applyCronHistory(it, taskId, result) }
+        }
     }
 
     fun createCronJob(
@@ -6601,7 +6802,10 @@ class AppViewModel(
         command: String,
         description: String,
     ) {
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         viewModelScope.launch {
+            ++cronRequest
             _ui.update { it.copy(cronLoading = true, cronError = null) }
             val sessionId = currentSessionId().trim()
             val result = if (sessionId.isBlank()) {
@@ -6617,6 +6821,7 @@ class AppViewModel(
                     ),
                 )
             }
+            if (!taskConnectionMatches(origin)) return@launch
             if (result.isSuccess) refreshCronNow()
             else _ui.update { it.copy(cronLoading = false, cronError = result.exceptionOrNull()?.message ?: "创建定时任务失败") }
         }
@@ -6631,9 +6836,13 @@ class AppViewModel(
     }
 
     fun deleteCronJob(id: String) {
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         viewModelScope.launch {
+            ++cronRequest
             _ui.update { it.copy(cronLoading = true, cronError = null) }
             val result = container.api.deleteCronJob(id)
+            if (!taskConnectionMatches(origin)) return@launch
             if (result.isSuccess) refreshCronNow()
             else _ui.update { it.copy(cronLoading = false, cronError = result.exceptionOrNull()?.message ?: "删除定时任务失败") }
         }
@@ -6642,15 +6851,23 @@ class AppViewModel(
     private fun mutateCronJob(id: String, action: String) {
         viewModelScope.launch {
             _ui.update { it.copy(cronLoading = true, cronError = null) }
+            ++cronRequest
+            val origin = _ui.value
             val result = container.api.updateCronJob(id, action)
+            if (!taskConnectionMatches(origin)) return@launch
             if (result.isSuccess) refreshCronNow()
             else _ui.update { it.copy(cronLoading = false, cronError = result.exceptionOrNull()?.message ?: "更新定时任务失败") }
         }
     }
 
-    private suspend fun refreshCronNow() {
-        _ui.update { it.copy(cronLoading = true, cronError = null) }
+    private suspend fun refreshCronNow(silent: Boolean = false) {
+        // A periodic refresh must not interrupt an open confirmation or race a mutation.
+        if (silent && _ui.value.cronLoading) return
+        val request = ++cronRequest
+        if (!silent) _ui.update { it.copy(cronLoading = true, cronError = null) }
+        val origin = _ui.value
         val result = container.api.listCronJobs()
+        if (request != cronRequest || !taskConnectionMatches(origin) || (silent && _ui.value.cronLoading)) return
         val payload = result.getOrNull()
         val jobs = payload?.jobs ?: _ui.value.cronJobs
         noteCronProgress(jobs)
@@ -6681,8 +6898,8 @@ class AppViewModel(
         if (cronPollingJob?.isActive == true) return
         cronPollingJob = viewModelScope.launch {
             while (isActive && appInForeground && _ui.value.destination == AppDestination.Cron) {
-                refreshCronNow()
                 delay(BACKGROUND_POLL_INTERVAL_MS)
+                if (appInForeground && _ui.value.destination == AppDestination.Cron) refreshCronNow(silent = true)
             }
         }
     }
@@ -6761,7 +6978,7 @@ class AppViewModel(
         val start = _ui.value
         val request = ++backgroundDetailRequest
         if (showLoading) _ui.update { it.copy(backgroundDetailLoading = true, backgroundDetailError = null) }
-        val result = container.api.getAutonomyTask(id)
+        val result = container.api.getAutonomyTask(id, connection = start.settings)
         if (request != backgroundDetailRequest || !taskConnectionMatches(start)) return
         _ui.update { current ->
             if (current.selectedBackgroundTaskId != id) current else current.copy(
@@ -6829,36 +7046,53 @@ class AppViewModel(
             用户：${user.take(MAX_AUTO_TITLE_SOURCE_CHARS)}
             助手：${reply.take(MAX_AUTO_TITLE_SOURCE_CHARS)}
         """.trimIndent()
+        val origin = _ui.value
         viewModelScope.launch {
+            if (!taskConnectionMatches(origin)) return@launch
             val title = withTimeoutOrNull(AUTO_TITLE_TIMEOUT_MS) {
-                container.api.expandDraft(prompt, timeoutMs = AUTO_TITLE_TIMEOUT_MS)
+                container.api.expandDraft(prompt, timeoutMs = AUTO_TITLE_TIMEOUT_MS, origin = origin.settings)
                     .getOrNull()
                     ?.let(::normalizeAutoSessionTitle)
             } ?: return@launch
-            if (title.isNullOrBlank()) return@launch
+            if (!taskConnectionMatches(origin) || title.isNullOrBlank() || sessionId in autoTitleBlocked) return@launch
             val current = _ui.value.sessions.firstOrNull { it.id == sessionId }?.title
             if (!current.isNullOrBlank() && !isPlaceholderSessionTitle(current)) return@launch
-            container.api.renameSession(sessionId, title)
-                .onSuccess { refreshSessions() }
+            container.api.renameSession(sessionId, title, origin.settings)
+                .onSuccess { if (taskConnectionMatches(origin)) refreshSessions() }
         }
     }
 
     private fun isPlaceholderSessionTitle(title: String?): Boolean =
         title.isNullOrBlank() || title.trim() == DEFAULT_SESSION_TITLE
 
+    private fun setSelectedSession(origin: AppUiState, id: String): Boolean {
+        if (!taskConnectionMatches(origin)) return false
+        val selected = container.settingsRepository.snapshot()
+        container.settingsRepository.update { current ->
+            current.selectSessionFrom(origin, _ui.value, id)
+        }
+        if (!selected.sameComposerExpansionScope(container.settingsRepository.snapshot())) invalidateComposerExpansion()
+        return taskConnectionMatches(origin)
+    }
+
     fun createSession(title: String = DEFAULT_SESSION_TITLE, project: String? = null) {
         val trimmedTitle = title.trim()
         if (trimmedTitle.isEmpty()) return
         val trimmedProject = project?.trim()?.takeIf { it.isNotEmpty() }
+        val origin = _ui.value
         viewModelScope.launch {
-            val result = container.api.createSession(trimmedTitle)
+            if (!taskConnectionMatches(origin)) return@launch
+            val result = container.api.createSession(trimmedTitle, origin.settings)
+            if (!taskConnectionMatches(origin)) return@launch
             result.onSuccess { session ->
                 var projectFailed = false
                 if (trimmedProject != null) {
                     projectFailed = container.api.patchSession(
                         session.id,
                         SessionPatchRequest(project = trimmedProject),
+                        origin.settings,
                     ).isFailure
+                    if (!taskConnectionMatches(origin)) return@launch
                 }
                 historyJob?.cancel()
                 contextInspectJob?.cancel()
@@ -6873,7 +7107,7 @@ class AppViewModel(
                 autoTitleBlocked.remove(session.id)
                 if (isPlaceholderSessionTitle(session.title ?: title)) autoTitleCandidates += session.id
                 if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
-                container.settingsRepository.update { it.copy(sessionId = session.id) }
+                if (!setSelectedSession(origin, session.id)) return@launch
                 foregroundRequestIds.remove(session.id)
                 resetAssistantStream()
                 toolStepIndex.clear()
@@ -6910,8 +7144,11 @@ class AppViewModel(
         if (id.isBlank() || trimmed.isEmpty()) return
         autoTitleCandidates.remove(id)
         autoTitleBlocked += id
+        val origin = _ui.value
         viewModelScope.launch {
-            val result = container.api.renameSession(id, trimmed)
+            if (!taskConnectionMatches(origin)) return@launch
+            val result = container.api.renameSession(id, trimmed, origin.settings)
+            if (!taskConnectionMatches(origin)) return@launch
             result.onSuccess {
                 _ui.update { it.copy(activityLine = "已重命名") }
                 refreshSessions()
@@ -6923,8 +7160,12 @@ class AppViewModel(
 
     fun setSessionPinned(id: String, pinned: Boolean) {
         if (id.isBlank()) return
+        val origin = _ui.value
         viewModelScope.launch {
-            container.api.patchSession(id, SessionPatchRequest(pinned = pinned))
+            if (!taskConnectionMatches(origin)) return@launch
+            val result = container.api.patchSession(id, SessionPatchRequest(pinned = pinned), origin.settings)
+            if (!taskConnectionMatches(origin)) return@launch
+            result
                 .onSuccess {
                     _ui.update { state ->
                         state.copy(
@@ -6945,8 +7186,12 @@ class AppViewModel(
     fun setSessionProject(id: String, project: String) {
         if (id.isBlank()) return
         val trimmed = project.trim()
+        val origin = _ui.value
         viewModelScope.launch {
-            container.api.patchSession(id, SessionPatchRequest(project = trimmed))
+            if (!taskConnectionMatches(origin)) return@launch
+            val result = container.api.patchSession(id, SessionPatchRequest(project = trimmed), origin.settings)
+            if (!taskConnectionMatches(origin)) return@launch
+            result
                 .onSuccess {
                     _ui.update { state ->
                         state.copy(
@@ -6966,17 +7211,23 @@ class AppViewModel(
 
     fun deleteSession(id: String) {
         if (id.isBlank()) return
+        val origin = _ui.value
         viewModelScope.launch {
-            container.api.deleteSession(id)
+            if (!taskConnectionMatches(origin)) return@launch
+            val result = container.api.deleteSession(id, origin.settings)
+            if (!taskConnectionMatches(origin)) return@launch
+            result
                 .onSuccess {
-                    val connection = container.settingsRepository.snapshot()
+                    val connection = origin.settings
                     runCatching { container.sessionCache.removeSession(connection.apiBase, id, connection.apiKey) }
+                    if (!taskConnectionMatches(origin)) return@launch
                     val remaining = _ui.value.sessions.filter { it.id != id }
                     val current = container.settingsRepository.snapshot().sessionId
                     if (current == id) {
                         val next = remaining.firstOrNull()?.id.orEmpty()
                         if (next.isNotEmpty()) {
                             selectSession(next)
+                            if (!taskConnectionMatches(origin)) return@launch
                         } else {
                             historyJob?.cancel()
                             historySessionId = ""
@@ -6986,7 +7237,7 @@ class AppViewModel(
                             historyStartIndex = 0
                             historyMessageCount = 0
                             historyCountConfirmed = false
-                            container.settingsRepository.update { it.copy(sessionId = "") }
+                            if (!setSelectedSession(origin, "")) return@launch
                             _ui.update {
                                 it.copy(
                                     bubbles = emptyList(),
@@ -7103,7 +7354,9 @@ class AppViewModel(
     fun refreshSkills() {
         viewModelScope.launch {
             _ui.update { it.copy(skillsLoading = true, skillsError = null) }
+            val origin = _ui.value
             val result = container.api.listSkills()
+            if (!taskConnectionMatches(origin)) return@launch
             _ui.update {
                 if (result.isSuccess) {
                     val payload = result.getOrNull() ?: SkillsResponse()
@@ -7128,8 +7381,10 @@ class AppViewModel(
 
     fun refreshGateways() {
         viewModelScope.launch {
-            _ui.update { it.copy(gatewaysLoading = true, gatewaysError = null) }
+            _ui.update { it.copy(gatewaysLoading = true, gatewaysError = null, gatewayActionError = null) }
+            val origin = _ui.value
             val result = container.api.listGateways()
+            if (!taskConnectionMatches(origin)) return@launch
             _ui.update {
                 if (result.isSuccess) {
                     val list = result.getOrDefault(emptyList())
@@ -7157,7 +7412,9 @@ class AppViewModel(
         if (name.isBlank() || _ui.value.gatewayAction != null) return
         _ui.update { it.copy(gatewayAction = name, gatewayActionError = null, gatewaysError = null) }
         viewModelScope.launch {
+            val origin = _ui.value
             val result = container.api.startGateway(name, token)
+            if (!taskConnectionMatches(origin)) return@launch
             if (result.isSuccess) {
                 _ui.update {
                     it.copy(
@@ -7185,7 +7442,9 @@ class AppViewModel(
         if (name.isBlank() || _ui.value.gatewayAction != null) return
         _ui.update { it.copy(gatewayAction = name, gatewayActionError = null, gatewaysError = null) }
         viewModelScope.launch {
+            val origin = _ui.value
             val result = container.api.stopGateway(name)
+            if (!taskConnectionMatches(origin)) return@launch
             if (result.isSuccess) {
                 _ui.update {
                     it.copy(
@@ -7284,6 +7543,7 @@ class AppViewModel(
     }
 
     override fun onCleared() {
+        chatPickerRequests.dispose()
         stopHostResourceWatch()
         stopTaskPolling()
         stopBackgroundPolling()

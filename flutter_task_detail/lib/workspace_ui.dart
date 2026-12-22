@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'appearance.dart';
 
 typedef PageAction = void Function(String name, [String value]);
 
@@ -9,11 +10,15 @@ class SectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
         margin: const EdgeInsets.symmetric(vertical: 6),
-        color: Colors.white,
+        color: Theme.of(context).colorScheme.surface.withValues(
+            alpha: CloverAppearance.of(context).wallpaper
+                ? CloverAppearance.of(context).cardOpacity
+                : 1),
         elevation: 0,
         shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xffe4e8de))),
+            side: BorderSide(
+                color: Theme.of(context).colorScheme.outlineVariant)),
         clipBehavior: Clip.antiAlias,
         child: Padding(
             padding: const EdgeInsets.all(14),
@@ -49,6 +54,81 @@ class StateNotice extends StatelessWidget {
         child: Text(text,
             style: TextStyle(
                 color: error ? colors.error : colors.onSurfaceVariant)));
+  }
+}
+
+class WorkspaceDetailPage extends StatelessWidget {
+  const WorkspaceDetailPage({
+    super.key,
+    required this.detail,
+    required this.onClose,
+    required this.onOriginal,
+    this.loading = false,
+  });
+
+  final Map detail;
+  final VoidCallback onClose, onOriginal;
+  final bool loading;
+
+  @override
+  Widget build(BuildContext context) => ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (loading) const LinearProgressIndicator(),
+          SectionCard(
+            children: [
+              SectionTitle(detail['title'] as String),
+              WorkspaceDetailFields(detail: detail, onOriginal: onOriginal),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(onPressed: onClose, child: const Text('返回')),
+              ),
+            ],
+          ),
+        ],
+      );
+}
+
+class WorkspaceDetailFields extends StatelessWidget {
+  const WorkspaceDetailFields({
+    super.key,
+    required this.detail,
+    required this.onOriginal,
+  });
+
+  final Map detail;
+  final VoidCallback onOriginal;
+
+  @override
+  Widget build(BuildContext context) {
+    final fields = (detail['fields'] as List? ?? const []).cast<Map>();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final field in fields)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(field['label'],
+                    style: Theme.of(context).textTheme.labelMedium),
+                SelectableText(field['value']),
+              ],
+            ),
+          ),
+        if (detail['protected'] == true)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: onOriginal,
+              child: const Text('在安全窗口查看原文'),
+            ),
+          )
+        else if (fields.isEmpty)
+          const StateNotice('暂无详情'),
+      ],
+    );
   }
 }
 
@@ -140,7 +220,7 @@ class _SearchFieldState extends State<SearchField> {
           hintText: widget.hint,
           prefixIcon: const Icon(Icons.search),
           filled: true,
-          fillColor: Colors.white,
+          fillColor: Theme.of(context).colorScheme.surface,
           isDense: true,
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
           suffixIcon: ValueListenableBuilder(

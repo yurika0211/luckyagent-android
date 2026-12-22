@@ -295,8 +295,7 @@ class LuckyAgentWsClient internal constructor(
         return sent
     }
 
-    private fun snapshotConfig(sessionId: String): ConnectionConfig {
-        val snap = settingsRepository.snapshot()
+    private fun snapshotConfig(sessionId: String, snap: ClientSettings = settingsRepository.snapshot()): ConnectionConfig {
         return ConnectionConfig(
             apiBase = snap.apiBase.trim().trimEnd('/'),
             wsUrl = snap.wsUrl.trim(),
@@ -592,8 +591,15 @@ class LuckyAgentWsClient internal constructor(
         return WsChatHandle(connection.id, connection.config.sessionId, outboundId, ownsLease = trackLease)
     }
 
-    fun sendApprovalResponse(sessionId: String, requestId: String, provider: String, decision: String, input: String = ""): Boolean {
-        val connection = connectionFor(sessionId) ?: return false
+    fun sendApprovalResponse(
+        sessionId: String,
+        requestId: String,
+        provider: String,
+        decision: String,
+        input: String = "",
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Boolean {
+        val connection = connectionFor(sessionId, origin) ?: return false
         val payload = json.encodeToString(
             ApprovalResponseOutbound.serializer(),
             ApprovalResponseOutbound(
@@ -672,10 +678,15 @@ class LuckyAgentWsClient internal constructor(
         }
     }
 
-    private fun connectionFor(sessionId: String?): ManagedConnection? {
+    internal fun matchesApprovalSource(event: WsEvent, origin: ClientSettings): Boolean {
+        val connection = connections[event.connectionId] ?: return false
+        return !isSupersededConnection(event) && connection.config == snapshotConfig(event.sessionId, origin)
+    }
+
+    private fun connectionFor(sessionId: String?, origin: ClientSettings = settingsRepository.snapshot()): ManagedConnection? {
         val current = currentConnectionId.get()?.let { connections[it] }
         val wanted = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: current?.config?.sessionId ?: return null
-        val config = snapshotConfig(wanted)
+        val config = snapshotConfig(wanted, origin)
         fun usable(connection: ManagedConnection) = connection.config == config &&
             !connection.userClosed.get() && connection.readiness.value == SocketState.Connected
         if (current != null && usable(current)) return current

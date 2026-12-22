@@ -10,11 +10,15 @@ import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -33,14 +37,34 @@ internal fun FlutterTaskHost(
     onOpenResult: () -> Unit,
     onFallback: () -> Unit,
     modifier: Modifier,
+    overlayBackEnabled: Boolean = true,
     onAction: (String, String) -> Unit = { _, _ -> },
 ) {
     val overlay = remember { mutableStateOf<(() -> Unit)?>(null) }
-    BackHandler(enabled = overlay.value != null) { overlay.value?.invoke() }
+    BackHandler(enabled = overlayBackEnabled && overlay.value != null) { overlay.value?.invoke() }
     val action = rememberUpdatedState(onAction)
     val open = rememberUpdatedState(onOpenResult)
     val fallback = rememberUpdatedState(onFallback)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val appearance = LocalFlutterPresentation.current
+    val colors = MaterialTheme.colorScheme
+    val dark = isSystemInDarkTheme()
+    val styled = remember(snapshot, appearance, colors, dark) {
+        if (appearance == null) snapshot else snapshot + ("appearance" to (appearance.snapshot() + mapOf(
+            "dark" to dark,
+            "primary" to colors.primary.flutterColor(),
+            "onPrimary" to colors.onPrimary.flutterColor(),
+            "primaryContainer" to colors.primaryContainer.flutterColor(),
+            "onPrimaryContainer" to colors.onPrimaryContainer.flutterColor(),
+            "background" to colors.background.flutterColor(),
+            "surface" to colors.surface.flutterColor(),
+            "onSurface" to colors.onSurface.flutterColor(),
+            "surfaceVariant" to colors.surfaceVariant.flutterColor(),
+            "onSurfaceVariant" to colors.onSurfaceVariant.flutterColor(),
+            "outline" to colors.outline.flutterColor(),
+            "error" to colors.error.flutterColor(),
+        )))
+    }
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -50,10 +74,12 @@ internal fun FlutterTaskHost(
                 { overlay.value = it },
             )
         },
-        update = { it.update(snapshot) },
+        update = { it.update(styled) },
         onRelease = { it.release() },
     )
 }
+
+private fun Color.flutterColor(): Long = toArgb().toLong() and 0xffffffffL
 
 private val activeVisits = FlutterVisits()
 
@@ -134,7 +160,8 @@ private class TaskFrame(
         lease = activeVisits.acquire()
         val runtime = FlutterEngine(context.applicationContext, null, false)
         engine = runtime
-        val flutter = FlutterView(context, FlutterTextureView(context))
+        val texture = FlutterTextureView(context).apply { isOpaque = false }
+        val flutter = FlutterView(context, texture)
         view = flutter
         flutter.addOnFirstFrameRenderedListener(this)
         flutter.attachToFlutterEngine(runtime)

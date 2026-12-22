@@ -808,7 +808,7 @@ fun ChatScreen(
     val context = LocalContext.current
     val trial = remember { ChatTrial(context.applicationContext) }
     var showAttachmentOptions by remember { mutableStateOf(false) }
-    var pendingCameraTarget by remember { mutableStateOf<CaptureTarget?>(null) }
+    val pickerRequests = vm.chatPickerRequests
     var pendingVoiceTarget by remember { mutableStateOf<CaptureTarget?>(null) }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceLocked by remember { mutableStateOf(false) }
@@ -820,12 +820,16 @@ fun ChatScreen(
     var recordingElapsedSec by remember { mutableStateOf(0) }
     var captureHint by remember { mutableStateOf<String?>(null) }
     val voiceRecorder = remember { VoiceRecorder() }
+    var recordingId by remember { mutableIntStateOf(0) }
+    var voiceOrigin by remember { mutableStateOf<AppUiState?>(null) }
 
     fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     val visualPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
-        if (uris.isNotEmpty()) {
+        val origin = pickerRequests.visualOrigin
+        pickerRequests.visualOrigin = null
+        if (origin != null && vm.chatCurrent(origin) && uris.isNotEmpty()) {
             uris.forEach { uri ->
                 runCatching {
                     context.contentResolver.takePersistableUriPermission(
@@ -838,7 +842,9 @@ fun ChatScreen(
         }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
+        val origin = pickerRequests.fileOrigin
+        pickerRequests.fileOrigin = null
+        if (origin != null && vm.chatCurrent(origin) && uris.isNotEmpty()) {
             uris.forEach { uri ->
                 runCatching {
                     context.contentResolver.takePersistableUriPermission(
@@ -851,9 +857,15 @@ fun ChatScreen(
         }
     }
     val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-        val target = pendingCameraTarget
-        pendingCameraTarget = null
+        val target = pickerRequests.cameraTarget
+        pickerRequests.cameraTarget = null
+        val origin = pickerRequests.cameraOrigin
+        pickerRequests.cameraOrigin = null
         if (target == null) return@rememberLauncherForActivityResult
+        if (origin == null || !vm.chatCurrent(origin)) {
+            target.file.delete()
+            return@rememberLauncherForActivityResult
+        }
         if (success && target.file.exists() && target.file.length() > 0L) {
             vm.addPickedMedia(context.contentResolver, listOf(target.uri))
             captureHint = null
@@ -865,15 +877,17 @@ fun ChatScreen(
 
     fun launchCameraCapture() {
         if (isRecordingVoice) {
+            pickerRequests.cameraOrigin = null
             captureHint = "请先结束录音"
             return
         }
         val target = CaptureMediaStore.newPhotoTarget(context)
-        pendingCameraTarget = target
+        pickerRequests.cameraTarget = target
         runCatching { takePictureLauncher.launch(target.uri) }.onFailure {
-            pendingCameraTarget = null
+            pickerRequests.cameraTarget = null
+            pickerRequests.cameraOrigin = null
             target.file.delete()
-            captureHint = it.message ?: "无法打开相机"
+            captureHint = "无法打开相机"
         }
     }
 
@@ -883,6 +897,8 @@ fun ChatScreen(
         runCatching {
             voiceRecorder.start(context, target.file)
             pendingVoiceTarget = target
+            voiceOrigin = state
+            recordingId++
             isRecordingVoice = true
             // A tap or permission dialog has no pending hold-release gesture.
             if (locked) voiceLocked = true
@@ -895,13 +911,15 @@ fun ChatScreen(
             isRecordingVoice = false
             recordingStartedAtMs = null
             voiceLocked = false
-            captureHint = it.message ?: "无法开始录音"
+            captureHint = "无法开始录音"
         }
     }
 
     fun stopVoiceCapture(cancel: Boolean) {
         if (!isRecordingVoice && pendingVoiceTarget == null) return
         val target = pendingVoiceTarget
+        val origin = voiceOrigin
+        voiceOrigin = null
         pendingVoiceTarget = null
         isRecordingVoice = false
         voiceLocked = false
@@ -911,10 +929,11 @@ fun ChatScreen(
         lockProgress = 0f
         recordingStartedAtMs = null
         recordingElapsedSec = 0
-        if (cancel) {
+        val current = origin != null && vm.chatCurrent(origin)
+        if (cancel || !current) {
             voiceRecorder.cancel()
             target?.file?.delete()
-            captureHint = "已取消录音"
+            if (current) captureHint = "已取消录音"
             return
         }
         val file = voiceRecorder.stop()
@@ -954,12 +973,17 @@ fun ChatScreen(
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) launchCameraCapture() else captureHint = "需要相机权限才能拍照"
+        val origin = pickerRequests.cameraOrigin
+        if (granted && origin != null && vm.chatCurrent(origin)) {
+            launchCameraCapture()
+        } else {
+            pickerRequests.cameraOrigin = null
+            if (origin != null && vm.chatCurrent(origin)) captureHint = "需要相机权限才能拍照"
+        }
     }
-    var pendingMicRequest by remember { mutableStateOf<AppUiState?>(null) }
     val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val origin = pendingMicRequest
-        pendingMicRequest = null
+        val origin = pickerRequests.microphoneOrigin
+        pickerRequests.microphoneOrigin = null
         if (origin != null && vm.chatCurrent(origin)) {
             if (granted) startVoiceCapture(locked = true) else {
                 voiceLocked = false
@@ -969,6 +993,8 @@ fun ChatScreen(
     }
 
     fun requestCameraCapture() {
+        if (pickerRequests.cameraOrigin != null || isRecordingVoice) return
+        pickerRequests.cameraOrigin = state
         if (hasPermission(Manifest.permission.CAMERA)) launchCameraCapture()
         else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
@@ -976,10 +1002,35 @@ fun ChatScreen(
     fun requestVoiceCapture(locked: Boolean = true) {
         if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
             startVoiceCapture(locked)
-        } else if (pendingMicRequest == null) {
-            pendingMicRequest = state
+        } else if (pickerRequests.microphoneOrigin == null) {
+            pickerRequests.microphoneOrigin = state
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    fun requestVisualPick() {
+        if (pickerRequests.visualOrigin != null) return
+        pickerRequests.visualOrigin = state
+        runCatching {
+            visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        }.onFailure {
+            pickerRequests.visualOrigin = null
+            captureHint = "无法打开相册"
+        }
+    }
+
+    fun requestFilePick() {
+        if (pickerRequests.fileOrigin != null) return
+        pickerRequests.fileOrigin = state
+        runCatching { filePicker.launch(arrayOf("*/*")) }.onFailure {
+            pickerRequests.fileOrigin = null
+            captureHint = "无法打开文件选择器"
+        }
+    }
+
+    LaunchedEffect(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
+        state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
+        if (voiceOrigin?.let { !vm.chatCurrent(it) } == true) stopVoiceCapture(cancel = true)
     }
 
     var sessionPaneExpanded by rememberSaveable { mutableStateOf(true) }
@@ -1077,6 +1128,21 @@ fun ChatScreen(
             SessionDrawer(
                 trial = trial,
                 isCurrent = { vm.chatCurrent(state) },
+                liveSessions = { vm.ui.value.sessions },
+                onEdit = { edit ->
+                    when (edit) {
+                        is DrawerEdit.Create -> {
+                            vm.createSession(edit.title, edit.project)
+                            if (!usePermanentSessionPane) {
+                                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                            }
+                        }
+                        is DrawerEdit.Rename -> vm.renameSession(edit.id, edit.title)
+                        is DrawerEdit.Project -> vm.setSessionProject(edit.id, edit.project)
+                        is DrawerEdit.Pin -> vm.setSessionPinned(edit.id, edit.pinned)
+                        is DrawerEdit.Delete -> vm.deleteSession(edit.id)
+                    }
+                },
                 state = state,
                 drawerOpen = drawerOpen,
                 listState = sessionListState,
@@ -1144,11 +1210,11 @@ fun ChatScreen(
                     },
                     onVisualPick = {
                         showAttachmentOptions = false
-                        visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        requestVisualPick()
                     },
                     onFilePick = {
                         showAttachmentOptions = false
-                        filePicker.launch(arrayOf("*/*"))
+                        requestFilePick()
                     },
                     onExpandDraft = {
                         showAttachmentOptions = false
@@ -1160,6 +1226,7 @@ fun ChatScreen(
                     holdPhase = holdPhase,
                     lockProgress = lockProgress,
                     recordingElapsedSec = recordingElapsedSec,
+                    recordingId = recordingId,
                     captureHint = captureHint,
                     onHoldTalk = { phase, progress, pastSlop ->
                         holdPhase = phase
@@ -1255,11 +1322,11 @@ fun ChatScreen(
                             },
                             onVisualPick = {
                                 showAttachmentOptions = false
-                                visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                requestVisualPick()
                             },
                             onFilePick = {
                                 showAttachmentOptions = false
-                                filePicker.launch(arrayOf("*/*"))
+                                requestFilePick()
                             },
                             onExpandDraft = {
                                 showAttachmentOptions = false
@@ -1271,6 +1338,7 @@ fun ChatScreen(
                             holdPhase = holdPhase,
                             lockProgress = lockProgress,
                             recordingElapsedSec = recordingElapsedSec,
+                            recordingId = recordingId,
                             captureHint = captureHint,
                             onHoldTalk = { phase, progress, pastSlop ->
                                 holdPhase = phase
@@ -1486,6 +1554,7 @@ private fun ChatConversation(
     holdPhase: HoldTalkPhase,
     lockProgress: Float,
     recordingElapsedSec: Int,
+    recordingId: Int,
     captureHint: String?,
     onHoldTalk: (HoldTalkPhase, Float, Boolean) -> Unit,
     onHoldRelease: (HoldTalkPhase, Boolean) -> Unit,
@@ -1634,12 +1703,36 @@ private fun ChatConversation(
     val latestDisplayRows by key(listState) { rememberUpdatedState(displayRows) }
     UserChatScrollEffect(listState) { followLatest = it && !sessionSearchOpen }
     val scrollScope = rememberCoroutineScope()
+    val openSessionSearch: () -> Unit = {
+        if (!sessionSearchOpen) {
+            searchReturnIndex = listState.firstVisibleItemIndex
+            searchReturnOffset = listState.firstVisibleItemScrollOffset
+            searchReturnRowKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
+            searchReturnFollowLatest = followLatest
+            followLatest = false
+            sessionSearchOpen = true
+        }
+    }
     val closeSessionSearch: () -> Unit = {
         sessionSearchOpen = false
         followLatest = searchReturnFollowLatest
-        if (!followLatest) scrollScope.launch {
+        if (!trial.enabled && !followLatest) scrollScope.launch {
             val (index, offset) = searchReturnPosition(latestDisplayRows)
             listState.scrollToItem(index, offset)
+        }
+    }
+    val stepSessionSearch: (Int) -> Unit = { delta ->
+        if (searchHits.isNotEmpty()) {
+            val current = searchHits.indexOfFirst { it.rowKey == activeHitId }.coerceAtLeast(0)
+            selectedSearchRowKey = searchHits[Math.floorMod(current + delta, searchHits.size)].rowKey
+        }
+    }
+    val openNavigation = LocalOpenNavigationDrawer.current
+    var flutterHoldActive by remember(searchIdentity) { mutableStateOf(false) }
+    LaunchedEffect(visible, trial.enabled, voiceLocked) {
+        if (flutterHoldActive && (!visible || !trial.enabled || voiceLocked)) {
+            flutterHoldActive = false
+            if (!voiceLocked) onCancelVoice()
         }
     }
     // System back closes in-session search first instead of leaving the app.
@@ -1648,6 +1741,108 @@ private fun ChatConversation(
     Column(
         modifier.fillMaxSize(),
     ) {
+        if (trial.enabled) {
+            val search = if (sessionSearchOpen) buildMap<String, Any> {
+                put("query", sessionSearchQuery)
+                put("tab", sessionSearchTab.name)
+                put("label", activeSearchHit?.label.orEmpty())
+                activeHitId?.let { put("key", it) }
+                put("count", searchHits.size)
+                put("position", searchHits.indexOfFirst { it.rowKey == activeHitId } + 1)
+                put("retry", searchHistoryStatus == SearchHistoryStatus.Incomplete)
+                put("status", when {
+                    sessionSearchQuery.isBlank() -> "输入关键词"
+                    searchHistoryStatus == SearchHistoryStatus.Incomplete -> "${searchHits.size} 条，历史搜索未完成"
+                    searchMatches == null -> "搜索中…"
+                    searchHistoryStatus == SearchHistoryStatus.Loading -> "${searchHits.size} 条，继续搜索历史…"
+                    searchHits.isEmpty() -> "没有结果（已搜完）"
+                    else -> "${searchHits.size} 条（已搜完）"
+                })
+            } else emptyMap()
+            FlutterChat(
+                state, vm, trial, visible,
+                recording = if (isRecordingVoice) FlutterChatRecording(recordingId, recordingElapsedSec, voicePaused) else null,
+                captureHint = captureHint,
+                voiceLocked = voiceLocked,
+                voicePhase = holdPhase.name,
+                voiceLockProgress = lockProgress,
+                timeline = timeline,
+                chrome = FlutterChatChrome(showSessionMenu, openNavigation != null, search) { name, value ->
+                    when (name) {
+                        "topSessions" -> if (showSessionMenu) onOpenSessions()
+                        "topNavigation" -> openNavigation?.invoke()
+                        "topNew" -> onNewSession()
+                        "topSettings" -> onOpenSettings()
+                        "topCanvas" -> vm.navigate(AppDestination.Background)
+                        "topConnect" -> if (state.settings.apiBase.isBlank() && value != "force") onOpenSettings()
+                            else vm.connectSocket(force = true)
+                        "topBrowser" -> {
+                            val url = com.luckyagent.android.ui.components.typedBrowserUrl(value)
+                            if (url == null || !com.luckyagent.android.ui.components.openSystemBrowser(context, url)) {
+                                scrollScope.launch { snackbarHostState.showSnackbar(
+                                    if (url == null) "这不是一个网页地址" else "没有可以打开网页的浏览器",
+                                ) }
+                            }
+                        }
+                        "searchOpen" -> openSessionSearch()
+                        "searchClose" -> if (sessionSearchOpen) closeSessionSearch()
+                        "searchQuery" -> if (sessionSearchOpen) {
+                            sessionSearchQuery = value.take(1024)
+                            selectedSearchRowKey = null
+                        }
+                        "searchTab" -> if (sessionSearchOpen) {
+                            com.luckyagent.android.ui.util.SessionSearchTab.entries.firstOrNull { it.name == value }?.let {
+                                sessionSearchTab = it
+                                selectedSearchRowKey = null
+                            }
+                        }
+                        "searchStep" -> if (sessionSearchOpen) {
+                            value.toIntOrNull()?.takeIf { it == -1 || it == 1 }?.let(stepSessionSearch)
+                        }
+                        "searchRetry" -> if (sessionSearchOpen && searchHistoryStatus == SearchHistoryStatus.Incomplete) {
+                            searchHistoryRetry++
+                        }
+                    }
+                },
+                onCapture = { action ->
+                    when (action) {
+                        "camera" -> onCameraCapture()
+                        "photos" -> onVisualPick()
+                        "files" -> onFilePick()
+                        "voice" -> onVoiceCapture()
+                        "voicePause" -> onPauseVoice()
+                        "voiceSend" -> onStopVoice()
+                        "voiceCancel" -> onCancelVoice()
+                    }
+                },
+                onGesture = { action, value ->
+                    when (action) {
+                        "voiceHold" -> if (!voiceLocked) {
+                            FlutterVoiceGesture.from(value)?.let { gesture ->
+                                if (!micGranted) onVoiceCapture()
+                                else {
+                                    flutterHoldActive = true
+                                    onHoldTalk(gesture.phase, gesture.progress, true)
+                                }
+                            }
+                        }
+                        "voiceRelease" -> if (flutterHoldActive) {
+                            flutterHoldActive = false
+                            if (!voiceLocked) FlutterVoiceGesture.from(value)?.let { gesture ->
+                                onHoldRelease(gesture.phase, true)
+                            } ?: onCancelVoice()
+                        }
+                        "voiceHoldCancel" -> if (flutterHoldActive) {
+                            flutterHoldActive = false
+                            if (!voiceLocked) onCancelVoice()
+                        }
+                    }
+                },
+                onSpeak = { messageSpeaker.speak(it) },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
+            return@Column
+        }
         ChatTopBar(
             trial = trial,
             state = state,
@@ -1665,28 +1860,14 @@ private fun ChatConversation(
                 sessionSearchQuery = it
                 selectedSearchRowKey = null
             },
-            onOpenSearch = {
-                if (!sessionSearchOpen) {
-                    searchReturnIndex = listState.firstVisibleItemIndex
-                    searchReturnOffset = listState.firstVisibleItemScrollOffset
-                    searchReturnRowKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
-                    searchReturnFollowLatest = followLatest
-                    followLatest = false
-                    sessionSearchOpen = true
-                }
-            },
+            onOpenSearch = openSessionSearch,
             onCloseSearch = closeSessionSearch,
             searchTab = sessionSearchTab,
             onSearchTab = {
                 sessionSearchTab = it
                 selectedSearchRowKey = null
             },
-            onSearchStep = { delta ->
-                if (searchHits.isNotEmpty()) {
-                    val current = searchHits.indexOfFirst { it.rowKey == activeHitId }.coerceAtLeast(0)
-                    selectedSearchRowKey = searchHits[Math.floorMod(current + delta, searchHits.size)].rowKey
-                }
-            },
+            onSearchStep = stepSessionSearch,
         )
         val proactiveBanner = state.proactiveBanners.firstOrNull()
         if (proactiveBanner != null) {
@@ -1695,17 +1876,6 @@ private fun ChatConversation(
                 onOpen = { vm.openProactiveBanner(proactiveBanner) },
                 onDismiss = { vm.dismissProactiveBanner(proactiveBanner) },
             )
-        }
-        if (trial.enabled && state.supportsFlutterChat() && !sessionSearchOpen &&
-            !showModelSheet && !showThinkingSheet && !showAttachmentOptions && !isRecordingVoice &&
-            captureHint == null
-        ) {
-            FlutterChat(
-                state, vm, trial, visible, onToggleAttachment, onVoiceCapture,
-                onSpeak = { messageSpeaker.speak(it) },
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            )
-            return@Column
         }
         val workCard = remember(
             state.focusedWorkCardId,
@@ -1739,7 +1909,7 @@ private fun ChatConversation(
                         vm.selectBackgroundTask(workCard.id)
                         vm.navigate(AppDestination.Background)
                     } else {
-                        vm.selectTask(workCard.id, fromCompletedCard = !workCard.loading && workCard.status == "completed")
+                        vm.selectTask(workCard.id)
                         vm.navigate(AppDestination.Tasks)
                     }
                 },
@@ -4151,7 +4321,8 @@ private fun ComposerBar(
                     onFilePick = onFilePick,
                     onExpandDraft = onExpandDraft,
                     expandingDraft = expandingDraft,
-                    expandEnabled = state.composer.isNotBlank() && !expandingDraft,
+                    expandEnabled = state.settings.connectionMode != "standalone" &&
+                        state.composer.isNotBlank() && !expandingDraft,
                     showLuckyStart = showsLuckyComposer(state.settings.connectionMode, state.socketState) &&
                         !state.luckyActive,
                     onLuckyStart = {
@@ -6142,7 +6313,7 @@ private fun rememberAttachmentPlayer(
 }
 
 @Composable
-private fun FullscreenImagePreview(
+internal fun FullscreenImagePreview(
     model: Any,
     name: String,
     onDismiss: () -> Unit,
@@ -6191,7 +6362,7 @@ private fun FullscreenImagePreview(
 internal fun canDownload(media: ChatMedia, apiBase: String): Boolean =
     canDownloadAttachment(media.descriptor.fileUrl, media.descriptor.filePath, apiBase)
 
-private fun openSavedFile(context: Context, vm: AppViewModel, media: ChatMedia) {
+internal fun openSavedFile(context: Context, vm: AppViewModel, media: ChatMedia) {
     val saved = vm.downloadUiFor(media)?.savedUri ?: return
     vm.openDownloadedAttachment(context, saved, media.descriptor.mimeType)
 }
@@ -6388,7 +6559,7 @@ private fun formatDuration(milliseconds: Long): String {
     return "%d:%02d".format(seconds / 60L, seconds % 60L)
 }
 
-private fun attachmentKind(descriptor: com.luckyagent.android.data.api.MediaAttachment): String {
+internal fun attachmentKind(descriptor: com.luckyagent.android.data.api.MediaAttachment): String {
     val type = descriptor.type.lowercase()
     val mimeType = descriptor.mimeType.orEmpty().lowercase()
     return when {
@@ -6515,6 +6686,8 @@ private fun SessionWorkingBadge() {
 
 @Composable
 private fun SessionDrawer(
+    liveSessions: () -> List<RuntimeSession>,
+    onEdit: (DrawerEdit) -> Unit,
     trial: ChatTrial,
     isCurrent: () -> Boolean,
     state: AppUiState,
@@ -6559,7 +6732,7 @@ private fun SessionDrawer(
                     Icon(Icons.Outlined.Apps, contentDescription = "这台电脑", tint = CloverText2)
                 }
             }
-            IconButton(onClick = onCreate) {
+            if (!trial.enabled || !drawerOpen) IconButton(onClick = onCreate) {
                 Icon(Icons.Outlined.Add, contentDescription = "新建会话")
             }
             if (showClose) {
@@ -6573,7 +6746,7 @@ private fun SessionDrawer(
             key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
                 state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
                 FlutterSessions(
-                    state, onSelect, onCreate, onCreateInGroup, onQueryChange, onLongPress, onRefresh,
+                    state, onSelect, liveSessions, onEdit, onQueryChange, onRefresh,
                     trial::fallback, Modifier.weight(1f).fillMaxWidth(), isCurrent,
                 )
             }

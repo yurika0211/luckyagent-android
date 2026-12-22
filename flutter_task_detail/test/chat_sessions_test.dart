@@ -54,19 +54,123 @@ void main() {
     expect(find.text('Working'), findsOneWidget);
     expect(find.byTooltip('组内新建会话'), findsNothing);
     await tester.longPress(find.text('同名'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('同名'));
-    expect(events, ['manage/id-project:Worker', 'select/id-project:Worker']);
+    expect(events, ['select/id-project:Worker']);
   });
   testWidgets('空列表新建和提交搜索', (tester) async {
     await tester.pumpWidget(page([]));
     await tester.tap(find.text('新建会话'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, ' 会话 ');
+    await tester.pump();
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(EditableText), '项目');
     await tester.testTextInput.receiveAction(TextInputAction.search);
-    expect(events, ['create/', 'query/项目', 'search/项目']);
+    expect(events, [
+      'create/{"target":"","text":"会话","original":""}',
+      'query/项目',
+      'search/项目',
+    ]);
     await tester.pump();
     await tester.tap(find.byTooltip('清空'));
     await tester.pump();
     expect(events.last, 'search/');
     expect(find.byTooltip('清空'), findsNothing);
   });
+
+  for (final fixed in [false, true]) {
+    testWidgets('组内创建及长按操作 fixed=$fixed', (tester) async {
+      tester.view.physicalSize = const Size(304, 680);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        page([
+          {
+            'name': '组',
+            'key': 'g',
+            'canCreate': !fixed,
+            'newProject': '组',
+            'rows': [
+              {
+                'id': 'abc',
+                'title': '短名',
+                'editTitle': '完整名称',
+                'summary': '',
+                'meta': '',
+                'project': '组',
+                'fixedRole': fixed,
+                'pinned': fixed,
+              },
+            ],
+          },
+        ]),
+      );
+      Future<void> tap(String label) async {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> menu() async {
+        await tester.longPress(find.text('短名'));
+        await tester.pumpAndSettle();
+        expect(find.text('项目分类'), fixed ? findsNothing : findsOneWidget);
+      }
+
+      if (!fixed) {
+        await tester.tap(find.byTooltip('组内新建会话'));
+        await tester.pumpAndSettle();
+        expect(find.text('在「组」新建'), findsOneWidget);
+        await tester.enterText(find.byType(TextField).last, '测试');
+        await tester.pump();
+        await tap('创建');
+        expect(
+          events.removeLast(),
+          'create/{"target":"g","text":"测试","original":"组"}',
+        );
+      }
+      await tap('组');
+      await menu();
+      await tap(fixed ? '取消置顶' : '置顶');
+      expect(
+        events.removeLast(),
+        'pin/{"target":"abc","text":"","original":"$fixed"}',
+      );
+      if (!fixed) {
+        await menu();
+        await tap('项目分类');
+        await tap('清除');
+        expect(
+          events.removeLast(),
+          'project/{"target":"abc","text":"","original":"组"}',
+        );
+      }
+      for (final waitForFrame in [false, true]) {
+        await menu();
+        await tap('修改名称');
+        expect(find.text('完整名称'), findsOneWidget);
+        await tester.enterText(find.byType(TextField).last, '新名');
+        if (waitForFrame) await tester.pump();
+        await tap('保存');
+        expect(
+          events.removeLast(),
+          'rename/{"target":"abc","text":"新名","original":"完整名称"}',
+        );
+      }
+      await menu();
+      await tap('删除会话');
+      await tap('取消');
+      expect(events, isEmpty);
+      await menu();
+      await tap('删除会话');
+      await tap('删除');
+      expect(
+        events.single,
+        'delete/{"target":"abc","text":"","original":"完整名称"}',
+      );
+    });
+  }
 }

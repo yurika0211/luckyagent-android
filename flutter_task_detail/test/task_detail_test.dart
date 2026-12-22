@@ -21,8 +21,8 @@ Map<String, Object> snapshot(int version) => {
       'result': '较长的结果' * 200,
       'error': '',
       'events': [
-        {'title': '执行完成', 'body': '最后一条事件', 'time': '19:04'}
-      ]
+        {'title': '执行完成', 'body': '最后一条事件', 'time': '19:04'},
+      ],
     };
 
 void main() {
@@ -38,8 +38,11 @@ void main() {
     });
   });
   Future<void> push(Object data) async {
-    await messenger.handlePlatformMessage(channel.name,
-        channel.codec.encodeMethodCall(MethodCall('snapshot', data)), null);
+    await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(MethodCall('snapshot', data)),
+      null,
+    );
   }
 
   testWidgets('窄屏显示完整结果和时间线，只回报实际显示的版本', (tester) async {
@@ -62,6 +65,107 @@ void main() {
     await tester.scrollUntilVisible(find.text('最后一条事件'), 320);
     await tester.pumpAndSettle();
     expect(find.text('最后一条事件').hitTestable(), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('运行中详情展开代理协作和嵌套子任务，发出当前版本操作', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(300, 520));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const TaskDetailHost());
+    Map<String, Object> step(
+      String key,
+      String title, {
+      List<Map> children = const [],
+    }) =>
+        {
+          'key': key,
+          'title': title,
+          'source': '代理',
+          'status': '进行中',
+          'progress': .5,
+          'canOpen': children.isEmpty,
+          'result': children.isEmpty ? '子步骤输出' : '',
+          'children': children,
+        };
+    final data = {
+      ...snapshot(1),
+      'page': 'taskDetail',
+      'status': '进行中',
+      'result': '',
+      'canOpen': false,
+      'canCancel': true,
+      'progress': .5,
+      'planner': {'selected': '流水线', 'basis': '按依赖顺序执行'},
+      'blackboard': [
+        {'title': '共享笔记', 'body': '正在汇总'},
+      ],
+      'messages': [
+        {'title': '任务分配', 'meta': '协调 → 执行', 'body': '请检查数据'},
+      ],
+      'children': [
+        step('0', '核对数据', children: [step('0/0', '子步骤')]),
+      ],
+    };
+    await push(data);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消任务'));
+    expect(calls.last.$2, {'version': 1, 'name': 'taskCancel', 'value': ''});
+    await push({...data, 'version': 2, 'canCancel': false, 'cancelling': true});
+    await tester.pumpAndSettle();
+    expect(find.text('正在取消…'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('代理协作'), 160);
+    await Scrollable.ensureVisible(tester.element(find.text('代理协作')),
+        alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('代理协作'));
+    await tester.pumpAndSettle();
+    expect(find.text('请检查数据'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('下级步骤 (1)'), 160,
+        scrollable: find.byType(Scrollable).first);
+    await Scrollable.ensureVisible(tester.element(find.text('下级步骤 (1)')),
+        alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下级步骤 (1)'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('打开结果'), 120,
+        scrollable: find.byType(Scrollable).first);
+    await Scrollable.ensureVisible(tester.element(find.text('打开结果')),
+        alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开结果'));
+    expect(calls.last.$2, {'version': 2, 'name': 'taskResult', 'value': '0/0'});
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('后台详情显示工作信息并打开关联结果', (tester) async {
+    await tester.pumpWidget(const TaskDetailHost());
+    await push({
+      'version': 1,
+      'page': 'backgroundDetail',
+      'id': 'auto',
+      'title': '后台检查',
+      'status': '执行中',
+      'worker': 'worker-1',
+      'attempts': 2,
+      'retries': 1,
+      'continuations': 0,
+      'canOpen': true,
+      'criteria': '保存检查结果',
+      'checkpoint': '已保存',
+      'operations': [
+        {'name': '导出日志', 'id': 'op-1', 'status': '完成'},
+      ],
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('后台检查'), findsOneWidget);
+    expect(find.text('worker-1'), findsOneWidget);
+    expect(find.text('保存检查结果'), findsOneWidget);
+    await tester.tap(find.text('打开结果'));
+    expect(calls.last.$2, {
+      'version': 1,
+      'name': 'backgroundResult',
+      'value': '',
+    });
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -90,8 +194,11 @@ void main() {
     await tester.tap(find.text('隐藏'));
     await tester.pumpAndSettle();
     expect(calls.last, ('overlay', true));
-    await messenger.handlePlatformMessage(channel.name,
-        channel.codec.encodeMethodCall(const MethodCall('back')), null);
+    await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(const MethodCall('back')),
+      null,
+    );
     await tester.pumpAndSettle();
     expect(find.text('确认隐藏'), findsNothing);
     expect(calls.last, ('overlay', false));
