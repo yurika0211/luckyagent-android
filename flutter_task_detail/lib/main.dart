@@ -1,9 +1,12 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 // Keep the embedded module SDK-only.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'appearance.dart';
 import 'task_detail.dart';
 import 'chat_page.dart';
 import 'chat_sessions.dart';
@@ -12,6 +15,7 @@ import 'insight_page.dart';
 import 'preferences_page.dart';
 import 'management_page.dart';
 import 'config_editor.dart';
+import 'shell.dart';
 
 const channel = MethodChannel('luckyagent/task_detail/v1');
 
@@ -120,6 +124,18 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
     }
 
     return switch (data['page']) {
+      'pairing' => PairingPage(data: data, action: action),
+      'navigation' => ShellNavigation(data: data, action: action),
+      'navigationRail' => ShellNavigation(
+          data: data,
+          action: action,
+          rail: true,
+        ),
+      'standaloneComputer' => StandaloneComputerPage(
+          title: data['title'] as String,
+          showNavigation: data['showNavigation'] == true,
+          action: action,
+        ),
       'chat' => ChatPage(data: data, action: action),
       'sessions' => ChatSessions(data: data, action: action),
       'tasks' || 'background' => WorkPage(data: data, action: action),
@@ -147,22 +163,34 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
   @override
   Widget build(BuildContext context) {
     final data = current;
+    final appearance = data?['appearance'] as Map? ?? const {};
+    final theme = cloverTheme(appearance);
+    final scale =
+        (appearance['fontScale'] as num? ?? 1).clamp(.85, 1.35).toDouble();
+    final page = data?['page'];
+    final backdrop = CloverAppearance.fromSnapshot(appearance);
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       navigatorObservers: [overlays],
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xff3f8a37),
-      ).copyWith(
-        colorScheme: data?['page'] == 'chat' || data?['page'] == 'sessions'
-            ? ColorScheme.fromSeed(seedColor: const Color(0xff3f8a37)).copyWith(
-                primary: const Color(0xff3f8a37),
-                outline: const Color(0xffe0e5d2))
-            : null,
-      ),
+      theme: theme,
+      themeAnimationDuration: Duration.zero,
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: media.copyWith(
+            textScaler: CloverTextScaler(media.textScaler, scale),
+          ),
+          child: child!,
+        );
+      },
       home: Scaffold(
-        backgroundColor: data?['page'] == 'sessions'
-            ? const Color(0xffeff2e7)
-            : const Color(0xfff9faf4),
+        backgroundColor: backdrop.wallpaper ||
+                page == 'navigationRail' ||
+                page == 'navigation'
+            ? Colors.transparent
+            : page == 'sessions'
+                ? theme.colorScheme.surfaceContainer
+                : theme.scaffoldBackgroundColor,
         body: data == null ? null : body(data),
       ),
     );
