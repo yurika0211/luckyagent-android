@@ -22,17 +22,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.data.api.executionSession
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.LocalPageSwitch
 import com.luckyagent.android.ui.components.ScreenHeader
 
-// Notification deep links must keep their native detail view.
+// TasksScreen owns its detail visit, including the Compose fallback.
 // Do not replace a config editor while it owns an unsaved draft.
 internal fun AppUiState.requiresNativeWorkspace(): Boolean = when (destination) {
     AppDestination.Tasks -> selectedTaskId != null
-    AppDestination.Background -> selectedBackgroundTask != null
+    AppDestination.Background -> selectedBackgroundTask != null && backgroundDetailSnapshot(this) == null
     AppDestination.Cron -> cronExecutionId != null
     AppDestination.RuntimeConfig -> runtimeConfigSaving || runtimeConfigDraft != runtimeConfig?.config
     else -> false
@@ -40,7 +41,7 @@ internal fun AppUiState.requiresNativeWorkspace(): Boolean = when (destination) 
 
 internal fun AppUiState.workspaceSnapshot(): Map<String, Any>? = when (destination) {
     AppDestination.Tasks -> if (selectedTaskId == null) workSnapshot(this) else null
-    AppDestination.Background -> if (selectedBackgroundTask == null) workSnapshot(this) else null
+    AppDestination.Background -> if (selectedBackgroundTask == null) workSnapshot(this) else backgroundDetailSnapshot(this)
     AppDestination.Memory, AppDestination.Trajectory -> insightSnapshot(this)
     AppDestination.Settings -> preferencesSnapshot(this)
     AppDestination.RuntimeConfig -> if (requiresNativeWorkspace()) null else editorSnapshot(this)
@@ -98,7 +99,8 @@ internal fun WorkspaceScreen(
     }
 
     val snapshot = state.workspaceSnapshot() ?: return
-    key(destination, state.taskConnection, state.settings.sessionId) {
+    val backgroundDetail = snapshot["page"] == "backgroundDetail"
+    key(destination, state.taskConnection, state.settings.sessionId, state.selectedBackgroundTask?.task?.id) {
         val settingsAction = if (destination == AppDestination.Settings) {
             rememberPreferencesAction(state, vm, onScan, onPickQrImage)
         } else null
@@ -113,7 +115,9 @@ internal fun WorkspaceScreen(
         ) rememberManagementAction(state, vm, snapshot) else null
         val (title, refresh) = when (destination) {
             AppDestination.Tasks -> "任务" to vm::refreshTasks
-            AppDestination.Background -> "多 agent 画布" to vm::refreshBackground
+            AppDestination.Background -> if (backgroundDetail) {
+                "后台任务详情" to { state.selectedBackgroundTaskId?.let(vm::selectBackgroundTask); Unit }
+            } else "多 agent 画布" to vm::refreshBackground
             AppDestination.Memory -> "记忆" to vm::refreshMemory
             AppDestination.Trajectory -> "本轮轨迹" to vm::refreshTrajectory
             AppDestination.Cron -> if (state.cronHistoryTaskId == null) "定时" to vm::refreshCron
@@ -128,6 +132,7 @@ internal fun WorkspaceScreen(
             ScreenHeader("", title, onBack = {
                 when {
                     config != null -> config.leave(back)
+                    backgroundDetail -> vm.clearSelectedBackgroundTask()
                     destination == AppDestination.Cron && state.cronHistoryTaskId != null -> vm.closeCronTaskHistory()
                     else -> back()
                 }
@@ -160,7 +165,14 @@ internal fun WorkspaceScreen(
                         current.workspaceSnapshot() != snapshot
                     ) return@action
                     when (destination) {
-                        AppDestination.Tasks, AppDestination.Background -> handleWorkAction(current, vm, name, value)
+                        AppDestination.Tasks, AppDestination.Background -> {
+                            if (!vm.taskConnectionMatches(state)) return@action
+                            if (backgroundDetail) {
+                                if (name == "backgroundResult" && value.isEmpty()) {
+                                    current.selectedBackgroundTask?.task?.executionSession()?.let(vm::openBackgroundSession)
+                                }
+                            } else handleWorkAction(current, vm, name, value)
+                        }
                         AppDestination.Memory, AppDestination.Trajectory -> handleInsightAction(current, vm, name, value)
                         AppDestination.Settings -> settingsAction?.invoke(name, value)
                         AppDestination.RuntimeConfig -> config?.act?.invoke(name, value)

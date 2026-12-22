@@ -1,5 +1,7 @@
 # M2 · 在 Android 中逐页试用 Flutter
 
+> M6 试点的最新交互见 [聊天富媒体、审批和任务详情](flutter-m6.md)。以下保留早期试点记录。
+
 > 本文记录当时的试点范围。基础设置和会话管理的最新交互见 [M5 编辑功能](flutter-editing.md)。
 
 沿用 [M1 的构建方式](flutter-task-detail.md#构建) 和试点应用 ID。默认 Android 包不需要 Flutter SDK，也没有试用按钮。试点包升级保留此前的连接和 M1 开关。

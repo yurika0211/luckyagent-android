@@ -85,7 +85,9 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
       final next = call.arguments as Map;
       final version = next['version'] as int;
       if (current != null && version <= (current!['version'] as int)) return;
-      if (next['page'] == null) TaskSnapshot(next);
+      if (next['page'] == null || next['page'] == 'taskDetail') {
+        TaskSnapshot(next);
+      }
       setState(() => current = next);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !failed && current == next) {
@@ -125,7 +127,14 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
       'config' => ConfigEditor(data: data, action: action),
       'management' => ManagementPage(data: data, action: action),
       'settings' => PreferencesPage(data: data, action: action),
+      'backgroundDetail' => BackgroundDetailBody(data: data, action: action),
+      'taskDetail' => TaskDetailBody(
+          key: ValueKey(data['id']),
+          data: TaskSnapshot(data),
+          action: action,
+          onOpen: () => action('taskResult')),
       null => TaskDetailBody(
+          action: action,
           data: TaskSnapshot(data),
           onOpen: () {
             if (mounted && !failed && current == data)

@@ -1,13 +1,21 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'chat_media.dart';
+import 'chat_markdown.dart';
 import 'workspace_ui.dart';
 
 class ChatHistory extends StatefulWidget {
-  const ChatHistory({super.key, required this.data, required this.action});
+  const ChatHistory({
+    super.key,
+    required this.data,
+    required this.action,
+    this.thumbnails = const {},
+  });
 
   final Map data;
   final PageAction action;
+  final Map thumbnails;
 
   @override
   State<ChatHistory> createState() => _ChatHistoryState();
@@ -39,8 +47,7 @@ class _ChatHistoryState extends State<ChatHistory> {
           !controller.hasClients ||
           controller.offset > 1 ||
           rows.isEmpty ||
-          widget.data['loading'] == true)
-        return;
+          widget.data['loading'] == true) return;
       final key = rows.last['key'] as String;
       if (lastRead == key || key == widget.data['cursor']) return;
       lastRead = key;
@@ -189,10 +196,10 @@ class _ChatHistoryState extends State<ChatHistory> {
                   onLongPress: link['id'] == '' || link['hidden'] == true
                       ? null
                       : () => hide(
-                          labels[link['kind']]!,
-                          'historyLinkHide:${link['kind']}',
-                          link['id'],
-                        ),
+                            labels[link['kind']]!,
+                            'historyLinkHide:${link['kind']}',
+                            link['id'],
+                          ),
                   onPressed: () => widget.action(
                     'historyLinkOpen:${link['kind']}',
                     link['id'],
@@ -236,7 +243,8 @@ class _ChatHistoryState extends State<ChatHistory> {
     final body = row['body'] as String;
     final live = row['live'] == true;
     final theme = Theme.of(context);
-    final actionable = !live && body.isNotEmpty;
+    final media = (row['media'] as List? ?? const []).cast<Map>();
+    final actionable = !live && (body.isNotEmpty || media.isNotEmpty);
     final native = row['native'] == true || row['interrupted'] == true;
     final summary = row['summary'] as String? ?? '';
     final expandedActions = row['actions'] == true;
@@ -246,15 +254,16 @@ class _ChatHistoryState extends State<ChatHistory> {
       IconData icon, {
       double size = 19,
       Color color = const Color(0xff565a4b),
-    }) => SizedBox.square(
-      dimension: 36,
-      child: IconButton(
-        tooltip: label,
-        padding: EdgeInsets.zero,
-        icon: Icon(icon, size: size, color: color),
-        onPressed: () => widget.action(action, row['id']),
-      ),
-    );
+    }) =>
+        SizedBox.square(
+          dimension: 36,
+          child: IconButton(
+            tooltip: label,
+            padding: EdgeInsets.zero,
+            icon: Icon(icon, size: size, color: color),
+            onPressed: () => widget.action(action, row['id']),
+          ),
+        );
     final above = index > 0 && messages[index - 1]['role'] == 'user';
     final below =
         index + 1 < messages.length && messages[index + 1]['role'] == 'user';
@@ -315,7 +324,14 @@ class _ChatHistoryState extends State<ChatHistory> {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                  if (body.isNotEmpty)
+                  if (body.isNotEmpty && row['markdown'] == true && !live)
+                    ChatMarkdown(body,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          height: 1.5,
+                          color: Color(0xff161811),
+                        ))
+                  else if (body.isNotEmpty)
                     Text(
                       body,
                       style: const TextStyle(
@@ -324,6 +340,17 @@ class _ChatHistoryState extends State<ChatHistory> {
                         color: Color(0xff161811),
                         letterSpacing: 0,
                       ),
+                    ),
+                  if (media.isNotEmpty ||
+                      row['markdown'] == true ||
+                      row['openUi'] != null)
+                    ChatMessageMedia(
+                      items: media,
+                      openUi: row['openUi'] as String?,
+                      thumbnails: widget.thumbnails,
+                      count: row['mediaCount'] as int? ?? media.length,
+                      markdown: row['markdown'] == true,
+                      onPreview: () => widget.action('historyMedia', row['id']),
                     ),
                   if (row['delivery'] != null)
                     Text(row['delivery'], style: theme.textTheme.labelSmall),
@@ -431,8 +458,7 @@ class _ChatHistoryState extends State<ChatHistory> {
   Widget build(BuildContext context) {
     final data = widget.data;
     final messages = rows;
-    final pending =
-        data['responding'] == true &&
+    final pending = data['responding'] == true &&
         !messages.any((message) => message['live'] == true);
     final lastAssistant = messages.lastIndexWhere(
       (row) => row['role'] == 'assistant' && row['body'] != '',

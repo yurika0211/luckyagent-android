@@ -544,7 +544,7 @@ private fun BackgroundStatusDot(status: String) {
     Box(Modifier.size(10.dp).clip(CircleShape).background(color))
 }
 
-private fun formatBackgroundTime(raw: String?): String {
+internal fun formatBackgroundTime(raw: String?): String {
     if (raw.isNullOrBlank()) return "—"
     return runCatching {
         Instant.parse(raw).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault()))

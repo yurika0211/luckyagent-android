@@ -109,7 +109,7 @@ import com.luckyagent.android.data.work.AgentTaskWork
 import com.luckyagent.android.data.work.CronWatchWork
 import com.luckyagent.android.data.work.newestPending
 import com.luckyagent.android.BuildConfig
-import com.luckyagent.android.ui.screens.isTrialRoot
+import com.luckyagent.android.ui.screens.findDetailNode
 import com.luckyagent.android.ui.util.MessageQuote
 import com.luckyagent.android.ui.util.TokenFormat
 import com.luckyagent.android.ui.util.bubbleCopyText
@@ -463,6 +463,7 @@ data class AppUiState(
     val taskConnection: Long = 0,
     val taskVisit: Long = 0,
     val taskRequest: Long = 0,
+    val taskDetailCancelling: Boolean = false,
     val taskTrialAllowed: Boolean = false,
     val taskTrialSnapshot: Map<String, Any>? = null,
     val selectedTaskId: String? = null,
@@ -578,6 +579,9 @@ class AppViewModel(
     private val cronFingerprints = mutableMapOf<String, String>()
     private var progressWatchReady = false
     private var approvalPollingJob: Job? = null
+    private var approvalFetch = 0L
+    private var approvalRevision = 0L
+    private val settlingApprovals = ApprovalSettlements(android.os.SystemClock::elapsedRealtime)
     private var historyJob: Job? = null
     private var historyLoadError: String? = null
     /** Identifies the latest pull-to-refresh, so an older job cannot clear its indicator. */
@@ -652,6 +656,7 @@ class AppViewModel(
     private var updateDownloadJob: Job? = null
     private var attachmentNoticeJob: Job? = null
     private var attachmentDownloadJob: Job? = null
+    internal val chatPickerRequests = ChatPickerRequests()
     private var pluginsLoadJob: Job? = null
     private var pluginsMutationJob: Job? = null
     /** In-flight slash command; cancelled when the phone leaves the computer connection. */
@@ -678,6 +683,11 @@ class AppViewModel(
                 val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
                     before.settings.standaloneApiBase != s.standaloneApiBase ||
                     before.settings.standaloneApiKey != s.standaloneApiKey
+                if (changedScope) {
+                    settlingApprovals.reset()
+                    attachmentDownloadJob?.cancel()
+                    attachmentNoticeJob?.cancel()
+                }
                 if (BuildConfig.FLUTTER_TASK_DETAIL && changedScope) persistComposerDraft()
                 _ui.update { current ->
                     endpointChanged = current.settings.apiBase != s.apiBase ||
@@ -687,6 +697,13 @@ class AppViewModel(
                     val sessionChanged = current.settings.sessionId != s.sessionId
                     next.copy(
                         settings = s,
+                        pendingApprovals = if (changedScope) emptyList() else next.pendingApprovals,
+                        approvalsLoading = !changedScope && next.approvalsLoading,
+                        approvalsError = if (changedScope) null else next.approvalsError,
+                        attachmentDownloadKey = if (changedScope) null else next.attachmentDownloadKey,
+                        attachmentNotice = if (changedScope) null else next.attachmentNotice,
+                        attachmentDownloads = if (changedScope) emptyMap() else next.attachmentDownloads,
+                        attachmentDownload = if (changedScope) AttachmentDownloadUi() else next.attachmentDownload,
                         trajectory = if (sessionChanged) null else next.trajectory,
                         trajectoryLoading = !sessionChanged && next.trajectoryLoading,
                         trajectoryError = if (sessionChanged) null else next.trajectoryError,
@@ -836,12 +853,15 @@ class AppViewModel(
         refreshContextInspect(target)
     }
 
-    private fun handleApprovalEvent(data: kotlinx.serialization.json.JsonElement?) {
+    private fun handleApprovalEvent(event: WsEvent) {
+        if (!container.wsClient.matchesApprovalSource(event, _ui.value.settings)) return
+        val data = event.envelope.data
         val obj = data as? kotlinx.serialization.json.JsonObject ?: return
         fun text(key: String): String? = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)
             ?.content
             ?.takeIf { it.isNotBlank() }
         val id = text("request_id") ?: return
+        if (settlingApprovals.isPending(id)) return
         val kind = text("kind") ?: "approval"
         val prompt = text("prompt") ?: text("reason") ?: text("summary")
         val tool = text("tool")
@@ -866,7 +886,7 @@ class AppViewModel(
             provider = text("provider") ?: "runtime",
             id = id,
             method = kind,
-            sessionId = text("session_id") ?: currentSessionId(),
+            sessionId = text("session_id") ?: event.sessionId,
             reason = prompt,
             summary = text("summary") ?: prompt,
             params = buildJsonObject {
@@ -878,6 +898,7 @@ class AppViewModel(
             },
             options = options,
         )
+        approvalRevision++
         _ui.update { state ->
             state.copy(
                 pendingApprovals = listOf(approval) + state.pendingApprovals.filterNot { it.id == id },
@@ -902,27 +923,49 @@ class AppViewModel(
         }
     }
 
+    private fun approvalConnectionMatches(origin: AppUiState): Boolean =
+        taskConnectionMatches(origin) && origin.settings.wsUrl == _ui.value.settings.wsUrl &&
+            origin.settings.wsUrl == container.settingsRepository.snapshot().wsUrl &&
+            !isStandaloneConnection()
+
+    private fun handleApprovalResolved(event: WsEvent) {
+        if (!container.wsClient.matchesApprovalSource(event, _ui.value.settings)) return
+        val id = extractField(event.envelope.data, "request_id")
+        if (!id.isNullOrBlank()) {
+            settlingApprovals.awaitConfirmation(id)
+            approvalRevision++
+            _ui.update { state -> state.copy(pendingApprovals = state.pendingApprovals.filterNot { it.id == id }) }
+        }
+        refreshApprovals()
+    }
+
     private suspend fun refreshApprovalsInternal() {
-        if (isStandaloneConnection()) return
-        val showLoading = _ui.value.pendingApprovals.isEmpty()
+        val origin = _ui.value
+        if (!approvalConnectionMatches(origin)) return
+        val fetch = ++approvalFetch
+        val revision = approvalRevision
+        val generation = settlingApprovals.generation
+        val showLoading = origin.pendingApprovals.isEmpty()
         if (showLoading) _ui.update { it.copy(approvalsLoading = true, approvalsError = null) }
-        container.api.listApprovals()
+        container.api.listApprovals(origin.settings)
             .onSuccess { approvals ->
-                if (isStandaloneConnection()) return@onSuccess
+                if (fetch != approvalFetch || generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@onSuccess
                 _ui.update {
                     it.copy(
-                        pendingApprovals = approvals,
+                        pendingApprovals = if (revision != approvalRevision) it.pendingApprovals else approvals.filterNot { item ->
+                            settlingApprovals.isPending(item.id)
+                        },
                         approvalsLoading = false,
-                        approvalsError = null,
+                        approvalsError = if (revision == approvalRevision) null else it.approvalsError,
                     )
                 }
             }
             .onFailure { error ->
-                if (isStandaloneConnection()) return@onFailure
+                if (fetch != approvalFetch || generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@onFailure
                 _ui.update {
                     it.copy(
                         approvalsLoading = false,
-                        approvalsError = error.message ?: "无法读取待审批请求",
+                        approvalsError = if (revision == approvalRevision) error.message ?: "无法读取待审批请求" else it.approvalsError,
                     )
                 }
             }
@@ -933,29 +976,43 @@ class AppViewModel(
     }
 
     fun resolveApproval(approval: PendingApproval, decision: String, input: String = "") {
+        val origin = _ui.value
+        if (!approvalConnectionMatches(origin) ||
+            origin.pendingApprovals.singleOrNull { it.id == approval.id } != approval ||
+            approval.options.count { it.id.isNotBlank() && it.id == decision } != 1
+        ) return
+        val generation = settlingApprovals.generation
+        if (!settlingApprovals.begin(approval.id)) return
+        approvalRevision++
+        _ui.update { it.copy(approvalsError = null, pendingApprovals = it.pendingApprovals.filterNot { item -> item.id == approval.id }) }
         viewModelScope.launch {
-            _ui.update { it.copy(approvalsError = null, pendingApprovals = it.pendingApprovals.filterNot { item -> item.id == approval.id }) }
-            val sent = container.wsClient.sendApprovalResponse(
-                sessionId = approval.sessionId?.takeIf { it.isNotBlank() } ?: currentSessionId(),
-                requestId = approval.id,
-                provider = approval.provider,
-                decision = decision,
-                input = input,
-            )
-            if (sent) {
-                refreshApprovalsInternal()
-                return@launch
-            }
-            container.api.resolveApproval(approval, decision, input)
-                .onSuccess { refreshApprovalsInternal() }
-                .onFailure { error ->
+            var deferredConfirmation = false
+            try {
+                if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@launch
+                val sent = container.wsClient.sendApprovalResponse(
+                    sessionId = approval.sessionId?.takeIf { it.isNotBlank() } ?: origin.settings.sessionId.ifBlank { "android-main" },
+                    requestId = approval.id,
+                    provider = approval.provider,
+                    decision = decision,
+                    input = input,
+                    origin = origin.settings,
+                )
+                val failure = if (sent) null else container.api.resolveApproval(approval, decision, input, origin.settings).exceptionOrNull()
+                if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@launch
+                if (failure == null) {
+                    settlingApprovals.awaitConfirmation(approval.id)
+                    deferredConfirmation = true
+                    refreshApprovalsInternal()
+                } else {
+                    approvalRevision++
                     _ui.update {
-                        it.copy(
-                            pendingApprovals = listOf(approval) + it.pendingApprovals.filterNot { item -> item.id == approval.id },
-                            approvalsError = error.message ?: "审批处理失败",
-                        )
+                        if (it.pendingApprovals.any { item -> item.id == approval.id }) it
+                        else it.copy(pendingApprovals = listOf(approval) + it.pendingApprovals, approvalsError = "审批处理失败")
                     }
                 }
+            } finally {
+                if (generation == settlingApprovals.generation && !deferredConfirmation) settlingApprovals.complete(approval.id)
+            }
         }
     }
 
@@ -1024,8 +1081,8 @@ class AppViewModel(
                         }
                         "tool_call", "tool" -> if (foreground) handleToolCall(env.data)
                         "tool_result" -> if (foreground) handleToolResult(env.data)
-                        "approval", "approval_required" -> handleApprovalEvent(env.data)
-                        "approval_resolved" -> refreshApprovals()
+                        "approval", "approval_required" -> handleApprovalEvent(event)
+                        "approval_resolved" -> handleApprovalResolved(event)
                         "cancel", "cancelled" -> {
                             val requestId = terminalRequestId(event)
                             val visibleTurn = hasVisibleTurn(event.sessionId)
@@ -1115,7 +1172,7 @@ class AppViewModel(
                             val state = extractField(env.data, "state")
                             val message = extractField(env.data, "message") ?: extractText(env.data)
                             when (state?.lowercase()) {
-                                "approval_resolved" -> refreshApprovals()
+                                "approval_resolved" -> handleApprovalResolved(event)
                                 "thinking" -> if (foreground) updatePhase("thinking", "Thinking through the request")
                                 "executing" -> if (foreground) updatePhase("executing", "Working on your request")
                                 "lucky" -> if (event.sessionId == currentSessionId() && !message.isNullOrBlank()) {
@@ -3581,6 +3638,7 @@ class AppViewModel(
     }
 
     fun removePendingMedia(id: String) {
+        mediaUploadJobs.remove(id)?.cancel()
         _ui.update { it.copy(pendingMedia = it.pendingMedia.filterNot { media -> media.id == id }) }
     }
 
@@ -3606,9 +3664,10 @@ class AppViewModel(
         generation: Int,
     ) {
         mediaUploadJobs[id]?.cancel()
+        val origin = _ui.value
         mediaUploadJobs[id] = viewModelScope.launch {
             try {
-                uploadPreparedMedia(resolver, id, uri, fileName, mimeType, generation)
+                uploadPreparedMedia(resolver, id, uri, fileName, mimeType, generation, origin)
             } finally {
                 if (mediaUploadJobs[id] == coroutineContext[Job]) mediaUploadJobs.remove(id)
             }
@@ -3627,6 +3686,7 @@ class AppViewModel(
         fileName: String,
         mimeType: String,
         generation: Int,
+        origin: AppUiState,
     ) {
         val current = _ui.value.pendingMedia.firstOrNull { it.id == id } ?: return
         if (current.uploadGeneration != generation) return
@@ -3646,7 +3706,8 @@ class AppViewModel(
             onSuccess = { ready ->
                 try {
                     mediaUploadSemaphore.withPermit {
-                        container.api.uploadAttachment(resolver, ready.uri, ready.fileName)
+                        if (!sameUploadConnection(origin)) return
+                        container.api.uploadAttachment(resolver, ready.uri, ready.fileName, origin.settings)
                     }
                 } finally {
                     ready.cleanup?.delete()
@@ -3654,6 +3715,7 @@ class AppViewModel(
             },
             onFailure = { Result.failure(it) },
         )
+        if (!sameUploadConnection(origin)) return
         upload.onSuccess { descriptor ->
             _ui.update { state ->
                 state.copy(pendingMedia = state.pendingMedia.map {
@@ -3669,6 +3731,10 @@ class AppViewModel(
             }
         }
     }
+
+    private fun sameUploadConnection(origin: AppUiState): Boolean =
+        _ui.value.taskConnection == origin.taskConnection &&
+            container.settingsRepository.snapshot().sameTaskConnection(origin.settings)
 
     private fun chatImageCacheDir(): java.io.File {
         val dir = java.io.File(container.appContext.cacheDir, "chat-images")
@@ -5179,6 +5245,8 @@ class AppViewModel(
     }
 
     fun downloadAttachment(context: Context, media: ChatMedia) {
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val key = attachmentDownloadKey(media)
         if (_ui.value.attachmentDownloads[key]?.phase == AttachmentDownloadPhase.Running) return
         if (_ui.value.attachmentDownload.phase == AttachmentDownloadPhase.Running) return
@@ -5196,7 +5264,8 @@ class AppViewModel(
         val startedAt = android.os.SystemClock.elapsedRealtime()
         _ui.update { attachmentRunningUpdate(it, key) }
         attachmentDownloadJob = viewModelScope.launch {
-            container.api.downloadAttachment(appContext, downloadDescriptor) { copied, total ->
+            container.api.downloadAttachment(appContext, downloadDescriptor, origin.settings) progress@{ copied, total ->
+                if (!taskConnectionMatches(origin)) return@progress
                 val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
                 val progress = AttachmentDownloadUi(
                     phase = AttachmentDownloadPhase.Running,
@@ -5213,6 +5282,7 @@ class AppViewModel(
                 }
             }
                 .onSuccess { saved ->
+                    if (!taskConnectionMatches(origin) || _ui.value.attachmentDownloadKey != key) return@onSuccess
                     _ui.update { state ->
                         if (state.attachmentDownloadKey != key) state
                         else {
@@ -5237,6 +5307,7 @@ class AppViewModel(
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
+                    if (!taskConnectionMatches(origin) || _ui.value.attachmentDownloadKey != key) return@onFailure
                     val message = error.message ?: "未知错误"
                     _ui.update { state ->
                         if (state.attachmentDownloadKey != key) state
@@ -5337,15 +5408,24 @@ class AppViewModel(
 
     /** Sends a finished voice note as a chat message. It does not stay in the composer. */
     fun sendVoiceMessage(resolver: ContentResolver, uri: Uri, fileName: String, mimeType: String) {
-        if (_ui.value.settings.connectionMode == "standalone") return
+        val origin = _ui.value
+        if (origin.settings.connectionMode == "standalone") return
+        val sessionId = currentSessionId()
+        fun canSend() = taskConnectionMatches(origin) && currentSessionId() == sessionId &&
+            origin.settings.wsUrl == container.settingsRepository.snapshot().wsUrl
         viewModelScope.launch {
             val uploaded = mediaUploadSemaphore.withPermit {
-                container.api.uploadAttachment(resolver, uri, fileName)
+                if (!canSend()) return@launch
+                container.api.uploadAttachment(resolver, uri, fileName, origin.settings)
+            }
+            if (!canSend()) {
+                if (taskConnectionMatches(origin)) showSnackbar("会话已切换，这段录音未发送")
+                return@launch
             }
             uploaded.onSuccess { descriptor ->
                 val media = ChatMedia(descriptor, uri.toString())
                 enqueueOutboundMessage(
-                    sessionId = currentSessionId(),
+                    sessionId = sessionId,
                     displayText = "",
                     message = "请查看附件",
                     descriptors = listOf(descriptor),
@@ -5353,8 +5433,8 @@ class AppViewModel(
                     showUserBubble = true,
                     clearComposer = false,
                 )
-            }.onFailure { error ->
-                _ui.update { it.copy(activityLine = error.message ?: "录音发送失败") }
+            }.onFailure {
+                _ui.update { it.copy(activityLine = "录音发送失败，请重试") }
             }
         }
     }
@@ -5428,13 +5508,14 @@ class AppViewModel(
         val quote = draft?.takeIf { it.quoteMessageId.isNotBlank() }?.let {
             MessageQuote(it.quoteMessageId, it.quoteRole, it.quoteContent)
         }
-        val media = draft?.media.orEmpty().map { item ->
+        val media = draft?.media.orEmpty().mapIndexed { index, item ->
             PendingMedia(
-                id = "draft-${item.uri.hashCode()}",
+                id = "draft-${item.uri.hashCode()}-$index",
                 uri = item.uri,
                 fileName = item.fileName,
                 mimeType = item.mimeType,
                 sendOriginal = item.sendOriginal,
+                error = if (item.fileUrl == null) "附件尚未上传，请重试" else null,
                 descriptor = item.fileUrl?.let {
                     com.luckyagent.android.data.api.MediaAttachment(
                         type = "document",
@@ -6272,8 +6353,8 @@ class AppViewModel(
         val request = ++taskListRequest
         _ui.update { it.copy(tasksLoading = true, tasksError = null) }
         val (unified, legacy) = coroutineScope {
-            val unifiedRequest = async { container.api.listTaskRecords() }
-            val legacyRequest = async { container.api.listLegacyTasks() }
+            val unifiedRequest = async { container.api.listTaskRecords(connection = start.settings) }
+            val legacyRequest = async { container.api.listLegacyTasks(connection = start.settings) }
             unifiedRequest.await() to legacyRequest.await()
         }
         if (taskListRequest != request || !taskConnectionMatches(start)) return
@@ -6399,18 +6480,30 @@ class AppViewModel(
         _ui.update { if (it.taskVisit == visit) it.copy(taskTrialAllowed = false, taskTrialSnapshot = null) else it }
     }
 
-    fun openTrialResult(visit: Long) {
+    internal fun handleTaskTrialAction(start: AppUiState, name: String, path: String) {
         val state = _ui.value
-        if (state.destination != AppDestination.Tasks || state.taskVisit != visit ||
-            state.taskTrialSnapshot == null || !taskConnectionMatches(state)
+        if (state.destination != AppDestination.Tasks || state.taskVisit != start.taskVisit ||
+            state.taskTrialSnapshot == null || state.taskTrialSnapshot != start.taskTrialSnapshot ||
+            !taskConnectionMatches(start) || state.settings.sessionId != start.settings.sessionId
         ) return
-        val summary = state.selectedTask?.root?.summary ?: return
-        if (summary.id == state.selectedTaskId) summary.executionSession()?.let { openSession(it) }
+        val detail = state.selectedTask ?: return
+        val root = detail.root
+        if (root.summary.id != state.selectedTaskId) return
+        when (name) {
+            "taskResult" -> {
+                val node = if (path.isEmpty()) root else root.findDetailNode(path) ?: return
+                openTaskSession(node.summary)
+            }
+            "taskCancel" -> if (path.isEmpty()) cancelTask(root.summary)
+            "taskChat" -> if (detail.origin == TaskOrigin.Legacy && detail.events.isEmpty() && path.isEmpty()) {
+                navigate(AppDestination.Chat)
+            }
+        }
     }
 
-    fun selectTask(id: String, fromCompletedCard: Boolean = false) {
+    fun selectTask(id: String, tryDetail: Boolean = taskTrialEnabled()) {
         if (id.isBlank()) return
-        val trial = fromCompletedCard && taskTrialEnabled() && _ui.value.tasks.any { it.isTrialRoot(id) }
+        val trial = BuildConfig.FLUTTER_TASK_DETAIL && tryDetail
         _ui.update {
             it.withoutTask().copy(
                 selectedTaskId = id,
@@ -6441,7 +6534,7 @@ class AppViewModel(
         if (populateList && start.tasks.none { it.id == id }) refreshTasksNow(forSelection = true)
         if (!active()) return
         val summary = _ui.value.tasks.firstOrNull { it.id == id }
-            ?: container.api.getTaskRecord(id).getOrNull()?.toTaskSummary()
+            ?: container.api.getTaskRecord(id, connection = start.settings).getOrNull()?.toTaskSummary()
         if (!active()) return
         if (summary == null || summary.id != id) {
             _ui.update { it.finishTaskLoad(start, null, "没找到这个任务。回到聊天后重试这一条。") }
@@ -6449,28 +6542,28 @@ class AppViewModel(
         }
         var partial = false
         val detailResult = if (summary.origin == TaskOrigin.Legacy) {
-            container.api.getLegacyTask(id).map { legacy ->
+            container.api.getLegacyTask(id, connection = start.settings).map { legacy ->
                 TaskDetail(
                     root = legacy.toTaskNode(),
                     result = legacy.result,
-                    messages = container.api.listAgentMessages(id).onFailure { partial = true }.getOrDefault(emptyList()),
+                    messages = container.api.listAgentMessages(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList()),
                     origin = TaskOrigin.Legacy,
                 )
             }
         } else {
-            val tree = container.api.getTaskTree(id)
+            val tree = container.api.getTaskTree(id, connection = start.settings)
             if (tree.isFailure) {
                 tree.map { node -> TaskDetail(root = node.toTaskNode(), origin = TaskOrigin.Unified) }
             } else {
-                val events = container.api.getTaskEvents(id).onFailure { partial = true }.getOrDefault(emptyList())
+                val events = container.api.getTaskEvents(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
                 if (!active()) return
-                val result = container.api.getTaskResult(id).onFailure { partial = true }.getOrNull()
+                val result = container.api.getTaskResult(id, connection = start.settings).onFailure { partial = true }.getOrNull()
                 if (!active()) return
-                val blackboard = container.api.listBlackboard(id).onFailure { partial = true }.getOrDefault(emptyList())
+                val blackboard = container.api.listBlackboard(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
                 if (!active()) return
-                val messages = container.api.listAgentMessages(id).onFailure { partial = true }.getOrDefault(emptyList())
+                val messages = container.api.listAgentMessages(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
                 if (!active()) return
-                val plannerTrace = container.api.getTaskTrace(id).onFailure {
+                val plannerTrace = container.api.getTaskTrace(id, connection = start.settings).onFailure {
                     if (it.message?.startsWith("task trace 404:") != true) partial = true
                 }.getOrNull()
                 tree.map { node ->
@@ -6489,7 +6582,7 @@ class AppViewModel(
         if (!active()) return
         val detail = detailResult.getOrNull()?.takeIf { it.root.summary.id == id }
         val error = if (detail == null) "任务详情读取失败，请刷新重试。" else null
-        _ui.update { it.finishTaskLoad(start, detail, error, summary.isTrialRoot(id), partial) }
+        _ui.update { it.finishTaskLoad(start, detail, error, eligible = true, partial = partial) }
     }
 
     /** Cancels the task behind the pinned chat card. Detail pages stay closed. */
@@ -6508,24 +6601,32 @@ class AppViewModel(
 
     private fun cancelTask(task: TaskSummary, surface: CancelSurface) {
         if (task.status.isTerminalTaskStatus()) return
+        val start = _ui.value
+        val detail = surface == CancelSurface.Detail
+        if (detail && (start.selectedTaskId != task.id || start.taskDetailCancelling)) return
+        if (detail) _ui.update { it.copy(taskDetailCancelling = true, taskDetailError = null) }
+        fun stillSelected() = taskConnectionMatches(start) && _ui.value.taskVisit == start.taskVisit &&
+            _ui.value.selectedTaskId == task.id
         viewModelScope.launch {
-            _ui.update { it.copy(taskDetailError = null) }
-            val result = container.api.cancelTask(task.id, task.origin)
-            if (result.isSuccess) {
-                refreshTasksNow()
-                if (surface == CancelSurface.Card) {
-                    _ui.update { it.copy(snackbarMessage = "已取消") }
+            try {
+                val result = container.api.cancelTask(task.id, task.origin, connection = start.settings)
+                if (!taskConnectionMatches(start)) return@launch
+                if (result.isSuccess) {
+                    refreshTasksNow()
+                    if (!taskConnectionMatches(start)) return@launch
+                    if (!detail) _ui.update { it.copy(snackbarMessage = "已取消") }
+                } else if (!detail) {
+                    _ui.update { it.copy(snackbarMessage = "没能取消。重试这一条。") }
+                } else if (stillSelected()) {
+                    _ui.update {
+                        it.copy(taskDetailError = result.exceptionOrNull()?.message ?: "没能取消。重试这一条。")
+                    }
                 }
-            } else {
-                val message = if (surface == CancelSurface.Card) "没能取消。重试这一条。" else result.exceptionOrNull()?.message ?: "没能取消。重试这一条。"
-                _ui.update {
-                    if (surface == CancelSurface.Card) it.copy(snackbarMessage = message)
-                    else it.copy(taskDetailError = message)
-                }
+            } finally {
+                if (detail && stillSelected()) _ui.update { it.copy(taskDetailCancelling = false) }
             }
         }
     }
-
     fun updateBackgroundQuery(value: String) {
         _ui.update { it.copy(backgroundQuery = value) }
     }
@@ -6813,7 +6914,7 @@ class AppViewModel(
         val start = _ui.value
         val request = ++backgroundDetailRequest
         if (showLoading) _ui.update { it.copy(backgroundDetailLoading = true, backgroundDetailError = null) }
-        val result = container.api.getAutonomyTask(id)
+        val result = container.api.getAutonomyTask(id, connection = start.settings)
         if (request != backgroundDetailRequest || !taskConnectionMatches(start)) return
         _ui.update { current ->
             if (current.selectedBackgroundTaskId != id) current else current.copy(
@@ -7376,6 +7477,7 @@ class AppViewModel(
     }
 
     override fun onCleared() {
+        chatPickerRequests.dispose()
         stopHostResourceWatch()
         stopTaskPolling()
         stopBackgroundPolling()

@@ -39,10 +39,8 @@ internal class ChatTrial(private val context: Context) {
     }
 }
 
-// Native controls own these interactions, including all permission and approval UI.
 internal fun AppUiState.supportsFlutterChat() =
-    pendingMedia.isEmpty() && pendingApprovals.isEmpty() && approvalsError == null &&
-        !luckyActive && luckyPending.isEmpty() && !composerExpanding && composerExpandError == null &&
+    !luckyActive && luckyPending.isEmpty() && !composerExpanding && composerExpandError == null &&
         !commandExecuting && outboundQueue.none { it.status == OutboundQueueStatus.Failed }
 
 internal fun AppUiState.matchesChat(start: AppUiState) =
@@ -73,8 +71,9 @@ internal fun FlutterChat(
     vm: AppViewModel,
     trial: ChatTrial,
     visible: Boolean,
-    onAttachments: () -> Unit,
-    onVoice: () -> Unit,
+    recording: FlutterChatRecording?,
+    captureHint: String?,
+    onCapture: (String) -> Unit,
     onSpeak: (String) -> Unit,
     modifier: Modifier,
 ) {
@@ -82,8 +81,13 @@ internal fun FlutterChat(
     key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
         state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
         val input = remember { ChatInput() }
+        val approvals = rememberFlutterApprovalActions(state, vm, trial)
         var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
         var showContext by remember { mutableStateOf(false) }
+        var mediaPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
+        mediaPreview?.let { (kind, id) ->
+            FlutterChatMediaViewer(state, vm, kind, id) { mediaPreview = null }
+        }
         dialog?.let { (name, id) ->
             val bubble = state.bubbles.singleOrNull { it.id == id }
             if (bubble == null) {
@@ -104,6 +108,7 @@ internal fun FlutterChat(
             state.historyHasMore, state.historyLoading, state.historyRefreshing, state.historyLoadingMore,
             state.isResponding, state.readCursorMessageId, state.showingOfflineCache, state.activityLine,
         ) { chatHistorySnapshot(state) }
+        val thumbnails = flutterChatThumbnails(state, state.flutterMediaHeaders())
         val snapshot = mapOf(
             "page" to "chat",
             "composerOpacity" to state.settings.composerOpacity,
@@ -113,6 +118,8 @@ internal fun FlutterChat(
             "contextError" to (state.contextInspectError != null),
             "contextLoading" to (state.contextInspectLoading && usage == null),
             "history" to history,
+            "approvals" to approvals.rows,
+            "approvalsError" to (state.approvalsError != null),
             "text" to state.composer,
             "ack" to input.accepted,
             "run" to vm.chatRunToken(),
@@ -121,11 +128,18 @@ internal fun FlutterChat(
             "notice" to state.standaloneNotice.orEmpty(),
             "quoteId" to state.pendingQuote?.messageId.orEmpty(),
             "quote" to state.pendingQuote?.content.orEmpty().take(300),
+            "media" to state.pendingMedia.map { it.flutterSnapshot() },
+            "thumbnails" to thumbnails,
+            "mediaBatch" to state.pendingMedia.flutterBatchId(),
+            "recording" to recording?.snapshot().orEmpty(),
+            "captureHint" to captureHint.orEmpty(),
+            "sessionCard" to state.settings.showSessionCard,
+            "luckyAvailable" to showsLuckyComposer(state.settings.connectionMode, state.socketState),
             "busy" to (state.isResponding || state.bubbles.any { it.streaming }),
             "queued" to state.outboundQueue.count { it.status == OutboundQueueStatus.Queued },
             "activity" to activityStatusLine(state.activityLine).orEmpty(),
         )
-        LaunchedEffect(state.composer, state.pendingQuote) {
+        LaunchedEffect(state.composer, state.pendingQuote, state.pendingMedia) {
             delay(400)
             if (vm.chatCurrent(state)) vm.persistComposerDraft()
         }
@@ -138,12 +152,12 @@ internal fun FlutterChat(
                 val current = vm.ui.value
                 if (!trial.enabled || !vm.chatCurrent(state)) return@action
                 when (name.substringBefore(':')) {
-                    "edit", "send" -> {
+                    "approval", "approvalDetails", "approvalSecure", "approvalRetry" ->
+                        if (visible && current.settings.connectionMode != "standalone") approvals.handle(name, value)
+                    "edit", "send", "sendMedia" -> {
                         val text = input.accept(value) ?: return@action
                         vm.updateComposer(text)
-                        if (name.startsWith("send:") && current.supportsFlutterChat() &&
-                            name.substringAfter(':') == current.pendingQuote?.messageId.orEmpty()
-                        ) {
+                        if (recording == null && current.supportsFlutterChat() && current.acceptsFlutterSend(name)) {
                             vm.sendComposer()
                             vm.persistComposerDraft()
                         }
@@ -158,8 +172,29 @@ internal fun FlutterChat(
                         vm.compactStandalone()
                     }
                     "clearQuote" -> if (value == current.pendingQuote?.messageId) vm.clearQuote()
-                    "attachments" -> onAttachments()
-                    "voice" -> onVoice()
+                    "camera", "photos", "files", "voice" -> if (visible && recording == null &&
+                        current.settings.connectionMode != "standalone") onCapture(name)
+                    "voicePause", "voiceSend", "voiceCancel" -> if (visible && value == recording?.id?.toString()) {
+                        onCapture(name)
+                    }
+                    "mediaRemove", "mediaRetry", "mediaPreview" -> {
+                        val item = current.pendingMedia.singleOrNull { it.id == value } ?: return@action
+                        when (name) {
+                            "mediaRemove" -> vm.removePendingMedia(item.id)
+                            "mediaRetry" -> if (item.error != null) vm.retryPendingMedia(context.contentResolver, item.id)
+                            else -> if (item.mimeType.startsWith("image/")) mediaPreview = name to item.id
+                        }
+                    }
+                    "mediaOriginal" -> if (value.isNotEmpty() && value == current.pendingMedia.flutterBatchId()) {
+                        vm.setSendOriginalImage(context.contentResolver, current.pendingMedia.none { it.sendOriginal })
+                    }
+                    "historyMedia" -> if (current.bubbles.any { it.id == value }) mediaPreview = name to value
+                    "sessionCard" -> if (value == current.settings.showSessionCard.toString()) {
+                        vm.updateSettings { it.copy(showSessionCard = !it.showSessionCard) }
+                    }
+                    "expandDraft" -> if (current.composer.isNotBlank()) vm.expandComposer()
+                    "startLucky" -> if (showsLuckyComposer(current.settings.connectionMode, current.socketState) &&
+                        !current.luckyActive) vm.runLuckyCommand("/lucky on")
                     "context" -> {
                         vm.refreshContextInspect()
                         showContext = true

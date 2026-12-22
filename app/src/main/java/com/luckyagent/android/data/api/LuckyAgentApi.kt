@@ -73,6 +73,17 @@ internal fun ClientSettings.managementRequest(path: String, vararg segments: Str
         .tag(ManagementConnectionSnapshot::class.java, ManagementConnectionSnapshot(this))
 }
 
+internal fun ClientSettings.attachmentDownloadRequest(raw: String): Request {
+    val target = resolveAttachmentDownloadUrl(raw, apiBase)?.toHttpUrlOrNull()
+        ?: error("附件 URL 无效")
+    val base = apiBase.trim().toHttpUrlOrNull()
+    val sameOrigin = base != null && target.host == base.host && target.port == base.port && target.scheme == base.scheme
+    val auth = if (sameOrigin) this else copy(apiKey = "")
+    return Request.Builder().url(target)
+        .tag(ManagementConnectionSnapshot::class.java, ManagementConnectionSnapshot(auth))
+        .get().build()
+}
+
 /** Streams picker content into OkHttp without holding a full attachment in RAM. */
 private class ContentResolverRequestBody(
     private val resolver: ContentResolver,
@@ -221,27 +232,31 @@ class LuckyAgentApi(
             })
         }
 
-    suspend fun uploadAttachment(resolver: ContentResolver, uri: Uri, fileName: String): Result<MediaAttachment> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val mime = resolver.getType(uri) ?: "application/octet-stream"
-                val fileBody = ContentResolverRequestBody(resolver, uri, mime)
-                fileBody.contentLength().takeIf { it >= 0L }?.let { length ->
-                    require(length <= MaxUploadBytes) { "文件不能超过 31 MB" }
-                }
-                val multipart = MultipartBody.Builder()
-                    .setType(MultipartBody.FORM)
-                    .addFormDataPart("file", fileName, fileBody)
-                    .build()
-                val request = Request.Builder().url(url("/api/v1/uploads")).post(multipart).build()
-                client.newCall(request).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error("upload ${resp.code}: $body")
-                    json.decodeFromString(UploadResponse.serializer(), body).attachments.firstOrNull()
-                        ?: error("服务器没有返回附件信息")
-                }
+    suspend fun uploadAttachment(
+        resolver: ContentResolver,
+        uri: Uri,
+        fileName: String,
+        origin: ClientSettings,
+    ): Result<MediaAttachment> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val mime = resolver.getType(uri) ?: "application/octet-stream"
+            val fileBody = ContentResolverRequestBody(resolver, uri, mime)
+            fileBody.contentLength().takeIf { it >= 0L }?.let { length ->
+                require(length <= MaxUploadBytes) { "文件不能超过 31 MB" }
+            }
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", fileName, fileBody)
+                .build()
+            val request = connection.managementRequest("/api/v1/uploads").post(multipart).build()
+            managementClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("upload ${resp.code}: $body")
+                json.decodeFromString(UploadResponse.serializer(), body).attachments.firstOrNull()
+                    ?: error("服务器没有返回附件信息")
             }
         }
+    }
 
     private companion object {
         const val MaxUploadBytes = 31L * 1024L * 1024L
@@ -249,21 +264,19 @@ class LuckyAgentApi(
     }
 
     /**
-     * Downloads a chat attachment with the authenticated OkHttp client.
-     * The auth interceptor always attaches the API key; system DownloadManager
-     * does not, and it also ignores the app cleartext network config.
+     * Downloads with a captured connection. Only that origin receives a key.
      */
     suspend fun downloadAttachment(
         context: Context,
         attachment: MediaAttachment,
+        origin: ClientSettings = settingsRepository.snapshot(),
         onProgress: (bytesCopied: Long, contentLength: Long?) -> Unit = { _, _ -> },
     ): Result<AttachmentDownload> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection(origin) { connection ->
             runCatching {
                 val rawUrl = attachment.fileUrl?.trim().orEmpty()
                 require(rawUrl.isNotBlank()) { "附件没有可下载的 URL" }
-                val downloadUrl = resolveAttachmentDownloadUrl(rawUrl, baseUrl())
-                    ?: error("附件 URL 无效")
+                val request = connection.attachmentDownloadRequest(rawUrl)
                 val fileName = attachment.fileName
                     ?.trim()
                     ?.replace('/', '_')
@@ -272,8 +285,8 @@ class LuckyAgentApi(
                     ?: "luckyagent-attachment"
                 val destinationName = uniqueDownloadName(context, fileName)
                 val mime = attachment.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-                val request = Request.Builder().url(downloadUrl).get().build()
-                client.newCall(request).execute().use { response ->
+                val downloadClient = if (request.managementConnection()?.apiKey.isNullOrBlank()) client else managementClient
+                downloadClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         val snippet = response.body?.string().orEmpty()
                             .replace(Regex("\\s+"), " ")
@@ -432,10 +445,11 @@ class LuckyAgentApi(
             }
         }
 
-    suspend fun listApprovals(): Result<List<PendingApproval>> = withContext(Dispatchers.IO) {
+    suspend fun listApprovals(origin: ClientSettings = settingsRepository.snapshot()): Result<List<PendingApproval>> =
+        withManagementConnection(origin) { connection ->
         runCatching {
-            val request = Request.Builder().url(url("/api/v1/approvals")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = connection.managementRequest("/api/v1/approvals").get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("approvals ${resp.code}: $body")
                 json.decodeFromString(ApprovalsResponse.serializer(), body).approvals.orEmpty()
@@ -443,8 +457,12 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun resolveApproval(approval: PendingApproval, decision: String, input: String = ""): Result<Unit> =
-        withContext(Dispatchers.IO) {
+    suspend fun resolveApproval(
+        approval: PendingApproval,
+        decision: String,
+        input: String = "",
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
             runCatching {
                 val payload = json.encodeToString(
                     ApprovalResolutionRequest.serializer(),
@@ -455,11 +473,10 @@ class LuckyAgentApi(
                         input = input,
                     ),
                 )
-                val request = Request.Builder()
-                    .url(url("/api/v1/approvals"))
+                val request = connection.managementRequest("/api/v1/approvals")
                     .post(payload.toRequestBody(jsonMedia))
                     .build()
-                client.newCall(request).execute().use { resp ->
+                managementClient.newCall(request).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("resolve approval ${resp.code}: $body")
                 }
@@ -1203,13 +1220,22 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun listTaskRecords(limit: Int = 200): Result<List<TaskRecord>> = withContext(Dispatchers.IO) {
+    private fun ClientSettings.taskQueryRequest(path: String, query: Map<String, String>): Request.Builder {
+        val request = managementRequest(path)
+        val target = request.build().url.newBuilder()
+        query.forEach { (name, value) -> target.addQueryParameter(name, value) }
+        return request.url(target.build())
+    }
+
+    suspend fun listTaskRecords(
+        limit: Int = 200,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<List<TaskRecord>> = withManagementConnection(connection) { pinned ->
         runCatching {
-            val request = Request.Builder()
-                .url(url("/api/v1/tasks", mapOf("limit" to limit.coerceIn(1, 200).toString())))
+            val request = pinned.taskQueryRequest("/api/v1/tasks", mapOf("limit" to limit.coerceIn(1, 200).toString()))
                 .get()
                 .build()
-            client.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("tasks ${resp.code}: $body")
                 json.decodeFromString(TaskListResponse.serializer(), body).tasks
@@ -1236,11 +1262,14 @@ class LuckyAgentApi(
             }
         }
 
-    suspend fun getAutonomyTask(id: String): Result<AutonomyTaskDetailResponse> = withContext(Dispatchers.IO) {
+    suspend fun getAutonomyTask(
+        id: String,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<AutonomyTaskDetailResponse> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(id.isNotBlank()) { "background task id required" }
-            val request = Request.Builder().url(url("/api/v1/autonomy/tasks/$id")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = pinned.managementRequest("/api/v1/autonomy/tasks", id).get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("background task ${resp.code}: $body")
                 json.decodeFromString(AutonomyTaskDetailResponse.serializer(), body)
@@ -1248,11 +1277,14 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun getTaskRecord(id: String): Result<TaskRecord> = withContext(Dispatchers.IO) {
+    suspend fun getTaskRecord(
+        id: String,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<TaskRecord> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(id.isNotBlank()) { "task id required" }
-            val request = Request.Builder().url(url("/api/v1/tasks/$id")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = pinned.managementRequest("/api/v1/tasks", id).get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("task ${resp.code}: $body")
                 json.decodeFromString(TaskRecord.serializer(), body)
@@ -1260,11 +1292,14 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun getTaskTree(id: String): Result<TaskTreeNode> = withContext(Dispatchers.IO) {
+    suspend fun getTaskTree(
+        id: String,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<TaskTreeNode> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(id.isNotBlank()) { "task id required" }
-            val request = Request.Builder().url(url("/api/v1/tasks/$id/tree")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = pinned.managementRequest("/api/v1/tasks", id, "tree").get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("task tree ${resp.code}: $body")
                 json.decodeFromString(TaskTreeNode.serializer(), body)
@@ -1272,11 +1307,14 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun getTaskEvents(id: String): Result<List<TaskEvent>> = withContext(Dispatchers.IO) {
+    suspend fun getTaskEvents(
+        id: String,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<List<TaskEvent>> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(id.isNotBlank()) { "task id required" }
-            val request = Request.Builder().url(url("/api/v1/tasks/$id/events")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = pinned.managementRequest("/api/v1/tasks", id, "events").get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("task events ${resp.code}: $body")
                 json.decodeFromString(TaskEventsResponse.serializer(), body).events
@@ -1284,14 +1322,16 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun listBlackboard(taskId: String): Result<List<BlackboardEntry>> = withContext(Dispatchers.IO) {
+    suspend fun listBlackboard(
+        taskId: String,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<List<BlackboardEntry>> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(taskId.isNotBlank()) { "task id required" }
-            val request = Request.Builder()
-                .url(url("/api/v1/agents/blackboard", mapOf("task_id" to taskId)))
+            val request = pinned.taskQueryRequest("/api/v1/agents/blackboard", mapOf("task_id" to taskId))
                 .get()
                 .build()
-            client.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("blackboard ${resp.code}: $body")
                 json.decodeFromString(BlackboardResponse.serializer(), body).items
@@ -1299,17 +1339,16 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun listAgentMessages(taskId: String, limit: Int = 50): Result<List<AgentMessage>> = withContext(Dispatchers.IO) {
+    suspend fun listAgentMessages(
+        taskId: String,
+        limit: Int = 50,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<List<AgentMessage>> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(taskId.isNotBlank()) { "task id required" }
-            val request = Request.Builder()
-                .url(url("/api/v1/agents/messages", mapOf(
-                    "task_id" to taskId,
-                    "limit" to limit.coerceIn(1, 200).toString(),
-                )))
-                .get()
-                .build()
-            client.newCall(request).execute().use { resp ->
+            val query = mapOf("task_id" to taskId, "limit" to limit.coerceIn(1, 200).toString())
+            val request = pinned.taskQueryRequest("/api/v1/agents/messages", query).get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("agent messages ${resp.code}: $body")
                 json.decodeFromString(AgentMessagesResponse.serializer(), body).messages
@@ -1317,11 +1356,16 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun getTaskResult(id: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun getTaskResult(
+        id: String,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<String?> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(id.isNotBlank()) { "task id required" }
-            val request = Request.Builder().url(url("/api/v1/tasks/$id/result")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = pinned.managementRequest("/api/v1/tasks", id, "result").get().build()
+            managementClient.newCall(request).execute().use { resp ->
+                // A task can have a valid tree before its result is written.
+                if (resp.code == 404) return@use null
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("task result ${resp.code}: $body")
                 json.decodeFromString(TaskResultResponse.serializer(), body).result
@@ -1330,11 +1374,14 @@ class LuckyAgentApi(
     }
 
     /** Planner/MDP trace for a task. Older tasks legitimately return 404. */
-    suspend fun getTaskTrace(id: String): Result<kotlinx.serialization.json.JsonElement> = withContext(Dispatchers.IO) {
+    suspend fun getTaskTrace(
+        id: String,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<kotlinx.serialization.json.JsonElement> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(id.isNotBlank()) { "task id required" }
-            val request = Request.Builder().url(url("/api/v1/tasks/$id/trace")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = pinned.managementRequest("/api/v1/tasks", id, "trace").get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("task trace ${resp.code}: $body")
                 json.parseToJsonElement(body)
@@ -1342,10 +1389,12 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun listLegacyTasks(): Result<List<LegacyCollabTask>> = withContext(Dispatchers.IO) {
+    suspend fun listLegacyTasks(
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<List<LegacyCollabTask>> = withManagementConnection(connection) { pinned ->
         runCatching {
-            val request = Request.Builder().url(url("/api/v1/agents/tasks")).get().build()
-            client.newCall(request).execute().use { resp ->
+            val request = pinned.managementRequest("/api/v1/agents/tasks").get().build()
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("legacy tasks ${resp.code}: $body")
                 json.decodeFromString(LegacyTasksResponse.serializer(), body).tasks
@@ -1353,14 +1402,16 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun getLegacyTask(id: String): Result<LegacyCollabTask> = withContext(Dispatchers.IO) {
+    suspend fun getLegacyTask(
+        id: String,
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<LegacyCollabTask> = withManagementConnection(connection) { pinned ->
         runCatching {
             require(id.isNotBlank()) { "task id required" }
-            val request = Request.Builder()
-                .url(url("/api/v1/agents/task", mapOf("id" to id)))
+            val request = pinned.taskQueryRequest("/api/v1/agents/task", mapOf("id" to id))
                 .get()
                 .build()
-            client.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("legacy task ${resp.code}: $body")
                 json.decodeFromString(LegacyCollabTask.serializer(), body)
@@ -1368,30 +1419,32 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun cancelTask(id: String, origin: TaskOrigin, reason: String = "cancelled by user"): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                require(id.isNotBlank()) { "task id required" }
-                val request = if (origin == TaskOrigin.Legacy) {
-                    Request.Builder()
-                        .url(url("/api/v1/agents/cancel", mapOf("id" to id)))
-                        .post("".toRequestBody(jsonMedia))
-                        .header("Content-Type", "application/json")
-                        .build()
-                } else {
-                    val payload = "{\"reason\":${json.encodeToString(reason)}}"
-                    Request.Builder()
-                        .url(url("/api/v1/tasks/$id/cancel"))
-                        .post(payload.toRequestBody(jsonMedia))
-                        .header("Content-Type", "application/json")
-                        .build()
-                }
-                client.newCall(request).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error("cancel task ${resp.code}: $body")
-                }
+    suspend fun cancelTask(
+        id: String,
+        origin: TaskOrigin,
+        reason: String = "cancelled by user",
+        connection: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(connection) { pinned ->
+        runCatching {
+            require(id.isNotBlank()) { "task id required" }
+            val request = if (origin == TaskOrigin.Legacy) {
+                pinned.taskQueryRequest("/api/v1/agents/cancel", mapOf("id" to id))
+                    .post("".toRequestBody(jsonMedia))
+                    .header("Content-Type", "application/json")
+                    .build()
+            } else {
+                val payload = "{\"reason\":${json.encodeToString(reason)}}"
+                pinned.managementRequest("/api/v1/tasks", id, "cancel")
+                    .post(payload.toRequestBody(jsonMedia))
+                    .header("Content-Type", "application/json")
+                    .build()
+            }
+            managementClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("cancel task ${resp.code}: $body")
             }
         }
+    }
 
     suspend fun getJson(path: String, method: String = "GET"): Result<String> = withContext(Dispatchers.IO) {
         runCatching {

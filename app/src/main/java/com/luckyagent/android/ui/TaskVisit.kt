@@ -66,6 +66,7 @@ internal fun AppUiState.withoutTask() = copy(
     selectedTask = null,
     taskDetailLoading = false,
     taskDetailError = null,
+    taskDetailCancelling = false,
     taskTrialAllowed = false,
     taskTrialSnapshot = null,
 )

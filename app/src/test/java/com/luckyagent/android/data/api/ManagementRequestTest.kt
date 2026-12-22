@@ -55,4 +55,11 @@ class ManagementRequestTest {
             assertTrue(runCatching { host.sessionRequest(invalid) }.isFailure)
         }
     }
+    @Test fun attachmentDownloadSendsCredentialsOnlyToThePinnedOrigin() {
+        assertSame(host, host.attachmentDownloadRequest("/api/v1/uploads/a").managementConnection())
+        for (url in listOf("https://cdn.example/a", "https://first.example:8443/a", "http://first.example/a")) {
+            val request = host.attachmentDownloadRequest(url)
+            assertEquals("", request.managementConnection()?.apiKey)
+        }
+    }
 }

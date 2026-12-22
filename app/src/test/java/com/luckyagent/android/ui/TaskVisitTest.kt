@@ -1,10 +1,13 @@
 package com.luckyagent.android.ui
 
+import com.luckyagent.android.data.api.AgentMessage
+import com.luckyagent.android.data.api.BlackboardEntry
 import com.luckyagent.android.data.api.TaskDetail
 import com.luckyagent.android.data.api.TaskEvent
 import com.luckyagent.android.data.api.TaskNode
 import com.luckyagent.android.data.api.TaskOrigin
 import com.luckyagent.android.data.api.TaskSummary
+import com.luckyagent.android.ui.screens.findDetailNode
 import com.luckyagent.android.ui.screens.trialSnapshot
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -26,29 +29,48 @@ class TaskVisitTest {
 
     @Test fun snapshotHasOnlyDisplayFieldsAndNoExecutionTarget() {
         val snapshot = requireNotNull(detail.trialSnapshot("a"))
-        assertEquals(
-            setOf("title", "id", "status", "mode", "source", "role", "action", "input", "result",
-                "error", "progress", "running", "done", "failed", "canOpen", "events"),
-            snapshot.keys,
-        )
+        assertEquals("taskDetail", snapshot["page"])
+        assertEquals(false, snapshot["canCancel"])
         assertEquals(true, snapshot["canOpen"])
         assertEquals("Result", snapshot["result"])
         assertEquals("Started", ((snapshot["events"] as List<*>).single() as Map<*, *>)["body"])
         assertFalse(snapshot.toString().contains("private-"))
     }
 
-    @Test fun excludesIncompleteComplexAndOversizeDetails() {
+    @Test fun projectsRunningTreeAndCollaborationWithoutExportingExecutionSessions() {
+        val grandchild = TaskNode(summary.copy(id = "nested", parentId = "child"))
+        val child = TaskNode(summary.copy(id = "child", parentId = "a"), listOf(grandchild))
+        val active = detail.copy(
+            root = TaskNode(summary.copy(status = "running", mode = "pipeline"), listOf(child)),
+            plannerTrace = JsonObject(emptyMap()),
+            blackboard = listOf(BlackboardEntry(key = "status", value = "board note")),
+            messages = listOf(AgentMessage(type = "task_assign", from = "planner", to = "worker")),
+            events = listOf(event.copy(childId = "child", files = listOf("file"))),
+        )
+        val snapshot = requireNotNull(active.trialSnapshot("a"))
+        assertEquals(true, snapshot["canCancel"])
+        assertEquals(true, snapshot["sequential"])
+        assertEquals(grandchild, active.root.findDetailNode("0/0"))
+        assertNull(active.root.findDetailNode("0/9"))
+        assertNull(active.root.findDetailNode("0/../0"))
+        listOf("board note", "planner", "file", "nested").forEach {
+            assertEquals(true, snapshot.toString().contains(it))
+        }
+        assertFalse(snapshot.toString().contains("private-"))
+
+        val legacy = TaskNode(summary.copy(origin = TaskOrigin.Legacy, parentId = "root"))
+        val legacyDetail = TaskDetail(legacy, origin = TaskOrigin.Legacy)
+        assertEquals(true, legacyDetail.trialSnapshot("a")?.get("legacy"))
+    }
+
+    @Test fun excludesWrongTaskAndOversizeOrMalformedDetails() {
         listOf(
-            summary.copy(id = "b"), summary.copy(status = "running"), summary.copy(parentId = "p"),
-            summary.copy(origin = TaskOrigin.Legacy), summary.copy(childCount = 1),
-            summary.copy(metadata = mapOf("planner" to "")), summary.copy(progress = Double.NaN),
-            summary.copy(input = "x".repeat(65536)),
+            summary.copy(id = "b"), summary.copy(origin = TaskOrigin.Legacy),
+            summary.copy(progress = Double.NaN), summary.copy(input = "x".repeat(65536)),
         ).forEach { assertNull(detail.copy(root = TaskNode(it)).trialSnapshot("a")) }
         listOf(
-            detail.copy(root = TaskNode(summary, listOf(detail.root))),
             detail.copy(origin = TaskOrigin.Legacy),
-            detail.copy(plannerTrace = JsonObject(emptyMap())),
-            detail.copy(events = listOf(event.copy(files = listOf("file")))),
+            detail.copy(events = listOf(event.copy(taskId = "wrong"))),
             detail.copy(events = List(101) { event }),
         ).forEach { assertNull(it.trialSnapshot("a")) }
     }
@@ -107,7 +129,8 @@ class TaskVisitTest {
     @Test fun disabledOrIneligibleVisitCannotEnterTrialOnRefresh() {
         val native = start.copy(taskTrialAllowed = false)
         assertNull(native.finishTaskLoad(start, detail, null, true).taskTrialSnapshot)
-        val complex = start.finishTaskLoad(start, detail.copy(plannerTrace = JsonObject(emptyMap())), null, true)
-        assertNull(complex.finishTaskLoad(complex, detail, null, true).taskTrialSnapshot)
+        val oversized = detail.copy(root = TaskNode(summary.copy(input = "x".repeat(65536))))
+        val ineligible = start.finishTaskLoad(start, oversized, null, true)
+        assertNull(ineligible.finishTaskLoad(ineligible, detail, null, true).taskTrialSnapshot)
     }
 }

@@ -1,6 +1,8 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'chat_approvals.dart';
 import 'chat_history.dart';
+import 'chat_media.dart';
 import 'workspace_ui.dart';
 
 class ChatPage extends StatefulWidget {
@@ -16,6 +18,7 @@ class _ChatPageState extends State<ChatPage> {
   late final input = TextEditingController(text: widget.data['text']);
   int sequence = 0;
   int? sending;
+  bool attachmentMenu = false;
 
   @override
   void didUpdateWidget(ChatPage oldWidget) {
@@ -42,7 +45,8 @@ class _ChatPageState extends State<ChatPage> {
       final data = widget.data;
       final drafting = input.text.isNotEmpty ||
           (data['quote'] as String).isNotEmpty ||
-          (data['quoteId'] as String? ?? '').isNotEmpty;
+          (data['quoteId'] as String? ?? '').isNotEmpty ||
+          (data['media'] as List? ?? const []).isNotEmpty;
       if (drafting || sending != null || data['busy'] == true) {
         ScaffoldMessenger.of(context)
           ..clearSnackBars()
@@ -62,7 +66,9 @@ class _ChatPageState extends State<ChatPage> {
     final text = input.text;
     input.clear();
     final quote = widget.data['quoteId'] ?? '';
-    widget.action('send:$quote', '$sequence\n$text');
+    final batch = widget.data['mediaBatch'] as String? ?? '';
+    final action = batch.isEmpty ? 'send:$quote' : 'sendMedia:$batch:$quote';
+    widget.action(action, '$sequence\n$text');
   }
 
   @override
@@ -73,10 +79,22 @@ class _ChatPageState extends State<ChatPage> {
     final queued = data['queued'] as int;
     final colors = Theme.of(context).colorScheme;
     final activity = data['activity'] as String;
+    final media = (data['media'] as List? ?? const []).cast<Map>();
+    final recording = data['recording'] as Map? ?? const {};
+    final standalone = data['standalone'] == true;
+    final captureHint = data['captureHint'] as String? ?? '';
     return Column(children: [
       Expanded(
-          child:
-              ChatHistory(data: data['history'] as Map, action: historyAction)),
+          child: ChatHistory(
+        data: data['history'] as Map,
+        action: historyAction,
+        thumbnails: data['thumbnails'] as Map? ?? const {},
+      )),
+      ChatApprovals(
+        rows: data['approvals'] as List? ?? const [],
+        hasError: data['approvalsError'] == true,
+        action: widget.action,
+      ),
       if (data['standalone'] == true)
         Row(children: [
           const SizedBox(width: 16),
@@ -121,6 +139,30 @@ class _ChatPageState extends State<ChatPage> {
                     onPressed: () => widget.action('native'),
                     child: Text('待发 $queued')),
             ])),
+      if (captureHint.isNotEmpty) StateNotice(captureHint),
+      if (media.isNotEmpty)
+        PendingChatMedia(
+          items: media,
+          thumbnails: data['thumbnails'] as Map? ?? const {},
+          batch: data['mediaBatch'] as String? ?? '',
+          action: widget.action,
+        ),
+      if (attachmentMenu && recording.isEmpty)
+        ValueListenableBuilder(
+          valueListenable: input,
+          builder: (context, text, _) => ChatAttachmentMenu(
+            standalone: standalone,
+            canExpand: text.text.trim().isNotEmpty,
+            sessionCard: data['sessionCard'] == true,
+            luckyAvailable: data['luckyAvailable'] == true,
+            action: (name, [value = '']) {
+              setState(() => attachmentMenu = false);
+              widget.action(name, value);
+            },
+          ),
+        ),
+      if (recording.isNotEmpty)
+        ChatRecording(recording: recording, action: widget.action),
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
         child: Container(
@@ -137,7 +179,12 @@ class _ChatPageState extends State<ChatPage> {
             border: Border.all(color: const Color(0x66e0e5d2)),
           ),
           child: Row(children: [
-            control('附件与语音', Icons.add, () => widget.action('attachments')),
+            control(
+                '附件与语音',
+                attachmentMenu ? Icons.close : Icons.add,
+                recording.isEmpty
+                    ? () => setState(() => attachmentMenu = !attachmentMenu)
+                    : null),
             Expanded(
               child: TextField(
                 controller: input,
@@ -171,13 +218,17 @@ class _ChatPageState extends State<ChatPage> {
             if (busy)
               control('停止回复', Icons.stop_circle_outlined,
                   () => widget.action('stop', data['run'] ?? ''))
-            else
+            else if (!standalone && recording.isEmpty)
               control('录音', Icons.mic, () => widget.action('voice'), size: 42),
             ValueListenableBuilder(
               valueListenable: input,
               builder: (context, value, _) {
                 final enabled = sending == null &&
-                    (value.text.trim().isNotEmpty || quote.isNotEmpty);
+                    recording.isEmpty &&
+                    media.every((item) => item['ready'] == true) &&
+                    (value.text.trim().isNotEmpty ||
+                        quote.isNotEmpty ||
+                        (media.isNotEmpty && !standalone));
                 return SizedBox.square(
                     dimension: 44,
                     child: IconButton.filled(
@@ -202,7 +253,7 @@ class _ChatPageState extends State<ChatPage> {
   static const accent = Color(0xff3f8a37);
   static const muted = Color(0xff737866);
 
-  Widget control(String label, IconData icon, VoidCallback onTap,
+  Widget control(String label, IconData icon, VoidCallback? onTap,
           {double size = 44}) =>
       SizedBox.square(
           dimension: size,

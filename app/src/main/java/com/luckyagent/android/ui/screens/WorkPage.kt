@@ -145,3 +145,42 @@ internal fun handleWorkAction(state: AppUiState, vm: AppViewModel, name: String,
         }
     }
 }
+
+internal fun backgroundDetailSnapshot(state: AppUiState): Map<String, Any>? {
+    val task = state.selectedBackgroundTask?.task ?: return null
+    if (task.id.isBlank() || task.id != state.selectedBackgroundTaskId ||
+        task.operations.size > 100 || task.acceptanceCriteria.size > 100
+    ) return null
+    val snapshot = mapOf(
+        "page" to "backgroundDetail",
+        "id" to task.id,
+        "title" to task.title.ifBlank { task.id },
+        "status" to task.state.ifBlank { "未知" },
+        "priority" to task.priority.ifBlank { "normal" },
+        "worker" to task.assignedTo.orEmpty(),
+        "verified" to task.verified,
+        "attempts" to task.attempts,
+        "retries" to task.retries,
+        "continuations" to task.continuations,
+        "description" to task.description,
+        "result" to task.result.orEmpty(),
+        "error" to task.error.orEmpty(),
+        "block" to task.blockReason.orEmpty(),
+        "verification" to task.verification.orEmpty(),
+        "criteria" to task.acceptanceCriteria.joinToString("\n"),
+        "canOpen" to (task.executionSession() != null),
+        "activity" to formatBackgroundTime(task.lastActivityAt),
+        "checkpoint" to if (task.checkpointPresent) "已保存 · ${formatBackgroundTime(task.checkpointAt)}" else "没有检查点",
+        "loading" to state.backgroundDetailLoading,
+        "loadError" to state.backgroundDetailError.orEmpty(),
+        "operations" to task.operations.map {
+            mapOf(
+                "id" to it.id,
+                "name" to it.name.ifBlank { it.id },
+                "status" to it.state.ifBlank { "未知" },
+                "resolvedBy" to it.resolvedBy.orEmpty(),
+            )
+        },
+    )
+    return snapshot.takeIf { snapshotTextLength(it) <= 64 * 1024 }
+}

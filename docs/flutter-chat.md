@@ -1,5 +1,7 @@
 # M3 · 在 Android 试用 Flutter 聊天
 
+> M6 试点的最新交互见 [聊天富媒体、审批和任务详情](flutter-m6.md)。以下保留早期试点记录。
+
 > 本文记录当时的试点范围。会话抽屉编辑的最新交互见 [M5 编辑功能](flutter-editing.md)。
 
 使用 [M1 试点包的构建方式](flutter-task-detail.md#构建)。默认原生包无需 Flutter SDK。试点包内，聊天和 [M2 五个页面](flutter-workspace.md) 各自有独立开关。
