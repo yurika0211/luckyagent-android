@@ -1,5 +1,7 @@
 # M4 · 试用五个 Flutter 管理页
 
+> 本文记录当时的试点范围。管理页写入、执行历史与配置编辑的最新交互见 [M5 编辑功能](flutter-editing.md)。
+
 使用 [Android 试点构建](flutter-task-detail.md#构建)，连接运行 LuckyAgent 的电脑，在导航菜单中打开对应页面，点标题栏的“试用 Flutter”。每页单独记住选择。默认 Android 包仍然使用原生界面。
 
 ## 使用范围
