@@ -42,12 +42,26 @@ internal fun managementSnapshot(state: AppUiState): Map<String, Any> {
         "page" to "management",
         "kind" to state.destination.name,
         "loading" to loading,
-        "error" to if (failed) "读取或操作失败，请刷新重试或切回原版查看详情" else "",
+        "error" to if (failed) "读取或操作失败，请刷新重试" else "",
         "summary" to summary,
         "rows" to rows,
     )
     return when (state.destination) {
-        AppDestination.Cron -> page(
+        AppDestination.Cron -> if (state.cronHistoryTaskId != null) {
+            val id = state.cronHistoryTaskId
+            val title = state.cronJobs.singleOrNull { it.id == id }?.name?.ifBlank { id } ?: id
+            page(
+                state.cronHistoryLoading, state.cronHistoryError != null,
+                "$title · 执行历史 · ${state.cronHistory.size} 条",
+                state.cronHistory.map { run ->
+                    managementRow(
+                        run.id, run.scheduledAt, run.finishedAt?.let { "结束 $it" }.orEmpty(),
+                        run.status, "",
+                        actions = if (run.result.isNotBlank() || run.error.isNotBlank()) listOf("result") else emptyList(),
+                    )
+                },
+            ) + mapOf("history" to id)
+        } else page(
             state.cronLoading, state.cronError != null,
             when {
                 state.cronError != null || state.cronLoading -> ""
@@ -74,10 +88,10 @@ internal fun managementSnapshot(state: AppUiState): Map<String, Any> {
                         "执行 ${job.runCount} 次 · 失败 ${job.errorCount} 次",
                     ),
                     if (state.cronLoading || state.cronError != null || job.id.isBlank() || job.id in setOf(".", "..")) emptyList()
-                    else listOf("history", if (paused) "resume" else "pause"),
-                )
+                    else listOf("history", if (paused) "resume" else "pause", "delete"),
+                ) + ("created" to job.createdAt.orEmpty())
             },
-        )
+        ) + ("primary" to "create")
         AppDestination.Gateways -> {
             val statuses = state.gateways.groupBy { it.name.trim().lowercase() }
             val options = gatewayOptions.associateBy { it.name }
@@ -103,12 +117,12 @@ internal fun managementSnapshot(state: AppUiState): Map<String, Any> {
                             gateway?.stats?.let {
                                 "发出 ${it.messagesSent ?: "—"} · 收到 ${it.messagesReceived ?: "—"} · 失败 ${it.errors ?: "—"}"
                             },
-                            if (gateway?.error.isNullOrBlank()) null else "渠道异常，请切回原版查看详情",
+                            if (gateway?.error.isNullOrBlank()) null else "渠道异常，请检查电脑端配置",
                         ),
                         when {
                             busy || !known -> emptyList()
                             running -> listOf("stop")
-                            option?.needsToken == true -> listOf("manage")
+                            option?.needsToken == true -> listOf("telegram")
                             else -> listOf("start")
                         },
                     )
@@ -133,8 +147,19 @@ internal fun managementSnapshot(state: AppUiState): Map<String, Any> {
                         skill.version?.takeIf { it.isNotBlank() }?.let { add("版本 $it") }
                         if (skill.aliases.isNotEmpty()) add("别名 ${skill.aliases.joinToString()}")
                         add("工具 ${skill.toolCount ?: skill.tools.size} 个")
-                        skill.tools.forEach { add(it.fullName?.ifBlank { it.name } ?: it.name) }
+                        skill.description?.takeIf { !skill.summary.isNullOrBlank() && it != skill.summary }?.let { add(it) }
+                        skill.state?.takeIf { it.isNotBlank() }?.let { add("状态 $it") }
+                        skill.tools.forEach { tool ->
+                            add(buildString {
+                                append(tool.fullName?.ifBlank { tool.name } ?: tool.name)
+                                if (tool.enabled == false) append(" · 已停用")
+                                if (tool.registered == false) append(" · 未注册")
+                            })
+                        }
+                        if (skill.unhealthyTools.isNotEmpty()) add("异常工具 ${skill.unhealthyTools.size} 个")
                     },
+                    if (!skill.error.isNullOrBlank() || skill.unhealthyTools.isNotEmpty()) listOf("diagnostic")
+                    else emptyList(),
                 )
             },
         )
@@ -153,40 +178,29 @@ internal fun managementSnapshot(state: AppUiState): Map<String, Any> {
                             plugin.enabled -> "已启用"
                             else -> "已停用"
                         },
-                        if (blocked) "待信任" else "已安装",
+                        when {
+                            blocked -> "待信任"
+                            plugin.trusted -> "已信任执行"
+                            else -> "提示词组件"
+                        },
                         listOf(
+                            plugin.description,
+                            if (plugin.enabled) "设为启用" else "设为停用",
                             "技能 ${plugin.skills.size} · 命令 ${plugin.commands.size} · Agent ${plugin.agents.size}",
                             "MCP ${plugin.mcpServers.size} · 钩子 ${plugin.hookCount}",
                         ),
-                        when {
-                            busy || !loaded || loadError != null || plugin.name.isBlank() -> emptyList()
-                            failed || blocked || !validPluginName.matches(plugin.name) || plugin.name.length > 48 -> listOf("manage")
-                            plugin.enabled -> listOf("disable")
-                            else -> listOf("enable")
+                        buildList {
+                            if (busy || !loaded || loadError != null) return@buildList
+                            add("metadata")
+                            if (plugin.name.length > 48 || !validPluginName.matches(plugin.name)) return@buildList
+                            if (plugin.enabled) add("disable")
+                            else if (!failed && !blocked) add("enable")
+                            add("update")
+                            add("remove")
                         },
-                    )
+                    ) + ("target" to pluginTarget(plugin))
                 },
-            )
-        }
-        AppDestination.RuntimeConfig -> {
-            val schema = state.runtimeConfigSchema
-            val groups = schema?.groups.orEmpty().flatMap { (group, paths) -> paths.map { it to group } }.toMap()
-            page(
-                state.runtimeConfigLoading || state.runtimeConfigSaving, state.runtimeConfigError != null,
-                "仅展示字段说明，修改和保存请使用原版",
-                schema?.fields.orEmpty().map { field ->
-                    managementRow(
-                        field.path, field.path, field.type,
-                        if (field.secret) "敏感字段" else "配置项",
-                        when (groups[field.path] ?: field.apply) {
-                            "hot" -> "即时生效"
-                            "restart" -> "重启后生效"
-                            else -> "其他"
-                        },
-                        actions = listOf("manage"),
-                    )
-                },
-            )
+            ) + ("primary" to if (loaded && loadError == null) "install" else "")
         }
         else -> error("Expected a management destination")
     }

@@ -242,6 +242,7 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
         vm.handleSystemBack()
     }
 
+    val guard = remember { NavigationGuard() }
     // Chat owns a continuous navigation/chat/sessions pager on compact layouts.
     // Other destinations reuse the same full-page navigation beside their content.
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -250,6 +251,7 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
         if (useRail) {
             // The first connection replaces every page, including the wide rail.
             AppScaffold(
+                guard = guard,
                 state = state,
                 vm = vm,
                 useRail = true,
@@ -257,6 +259,7 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
             )
         } else if (setupRequired || state.destination == AppDestination.Chat) {
             AppScaffold(
+                guard = guard,
                 state = state,
                 vm = vm,
                 useRail = false,
@@ -287,13 +290,14 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
                         onSelect = { destination ->
                             scope.launch {
                                 navigationPager.scrollToPage(1)
-                                vm.navigate(destination)
+                                guard.leave { vm.navigate(destination) }
                             }
                         },
                         onClose = { scope.launch { navigationPager.animateScrollToPage(1) } },
                     )
                 } else {
                     AppScaffold(
+                        guard = guard,
                         state = state,
                         vm = vm,
                         useRail = false,
@@ -305,8 +309,15 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
     }
 }
 
+// Both the compact pager and the wide rail can leave a page without pressing Back.
+internal class NavigationGuard {
+    var intercept: ((() -> Unit) -> Unit)? = null
+    fun leave(next: () -> Unit) = intercept?.invoke(next) ?: next()
+}
+
 @Composable
 private fun AppScaffold(
+    guard: NavigationGuard,
     state: AppUiState,
     vm: AppViewModel,
     useRail: Boolean,
@@ -365,7 +376,7 @@ private fun AppScaffold(
                         Spacer(Modifier.height(16.dp))
                         BrandMark(state.settings.avatarFile, size = 42.dp, corner = 14.dp)
                         Spacer(Modifier.height(16.dp))
-                        RailDestination(nav(AppDestination.Chat), state, vm)
+                        RailDestination(nav(AppDestination.Chat), state, vm, guard)
                         Text(
                             "这台电脑",
                             style = MaterialTheme.typography.labelSmall,
@@ -374,9 +385,9 @@ private fun AppScaffold(
                             maxLines = 1,
                             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                         )
-                        computerNavItems.forEach { RailDestination(it, state, vm) }
+                        computerNavItems.forEach { RailDestination(it, state, vm, guard) }
                         Spacer(Modifier.height(12.dp))
-                        RailDestination(nav(AppDestination.Settings), state, vm)
+                        RailDestination(nav(AppDestination.Settings), state, vm, guard)
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
@@ -410,6 +421,7 @@ private fun AppScaffold(
                             AppDestination.Plugins, AppDestination.RuntimeConfig,
                             AppDestination.Tasks, AppDestination.Background, AppDestination.Memory,
                             AppDestination.Trajectory, AppDestination.Settings -> WorkspaceScreen(
+                                guard = guard,
                                 state = state,
                                 vm = vm,
                                 onScan = startPairingScan,
@@ -476,10 +488,10 @@ private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.Client
 }
 
 @Composable
-private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel) {
+private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel, guard: NavigationGuard) {
     NavigationRailItem(
         selected = state.destination == item.dest,
-        onClick = { vm.navigate(item.dest) },
+        onClick = { guard.leave { vm.navigate(item.dest) } },
         icon = {
             val badge = badgeColor(item.dest, state)
             if (badge == null) Icon(item.icon, contentDescription = item.label)

@@ -10,6 +10,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.luckyagent.android.ui.NavigationGuard
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -26,12 +28,12 @@ import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.LocalPageSwitch
 import com.luckyagent.android.ui.components.ScreenHeader
 
-// Notification and history deep links must keep their native detail view.
+// Notification deep links must keep their native detail view.
 // Do not replace a config editor while it owns an unsaved draft.
 internal fun AppUiState.requiresNativeWorkspace(): Boolean = when (destination) {
     AppDestination.Tasks -> selectedTaskId != null
     AppDestination.Background -> selectedBackgroundTask != null
-    AppDestination.Cron -> cronHistoryTaskId != null || cronExecutionId != null
+    AppDestination.Cron -> cronExecutionId != null
     AppDestination.RuntimeConfig -> runtimeConfigSaving || runtimeConfigDraft != runtimeConfig?.config
     else -> false
 }
@@ -41,14 +43,15 @@ internal fun AppUiState.workspaceSnapshot(): Map<String, Any>? = when (destinati
     AppDestination.Background -> if (selectedBackgroundTask == null) workSnapshot(this) else null
     AppDestination.Memory, AppDestination.Trajectory -> insightSnapshot(this)
     AppDestination.Settings -> preferencesSnapshot(this)
-    AppDestination.Cron, AppDestination.Gateways, AppDestination.Skills,
-    AppDestination.Plugins, AppDestination.RuntimeConfig ->
+    AppDestination.RuntimeConfig -> if (requiresNativeWorkspace()) null else editorSnapshot(this)
+    AppDestination.Cron, AppDestination.Gateways, AppDestination.Skills, AppDestination.Plugins ->
         if (requiresNativeWorkspace()) null else managementSnapshot(this)
     AppDestination.Chat -> null
 }
 
 @Composable
 internal fun WorkspaceScreen(
+    guard: NavigationGuard,
     state: AppUiState,
     vm: AppViewModel,
     onScan: () -> Unit,
@@ -99,21 +102,37 @@ internal fun WorkspaceScreen(
         val settingsAction = if (destination == AppDestination.Settings) {
             rememberPreferencesAction(state, vm, onScan, onPickQrImage)
         } else null
+        val config = if (destination == AppDestination.RuntimeConfig) rememberConfigControls(state, vm, back) else null
+        DisposableEffect(config) {
+            guard.intercept = config?.leave
+            onDispose { guard.intercept = null }
+        }
+        val managementAction = if (destination in setOf(
+                AppDestination.Cron, AppDestination.Gateways, AppDestination.Plugins, AppDestination.Skills,
+            )
+        ) rememberManagementAction(state, vm, snapshot) else null
         val (title, refresh) = when (destination) {
             AppDestination.Tasks -> "任务" to vm::refreshTasks
             AppDestination.Background -> "多 agent 画布" to vm::refreshBackground
             AppDestination.Memory -> "记忆" to vm::refreshMemory
             AppDestination.Trajectory -> "本轮轨迹" to vm::refreshTrajectory
-            AppDestination.Cron -> "定时" to vm::refreshCron
+            AppDestination.Cron -> if (state.cronHistoryTaskId == null) "定时" to vm::refreshCron
+                else "执行历史" to vm::refreshCronHistory
             AppDestination.Gateways -> "渠道" to vm::refreshGateways
             AppDestination.Skills -> "技能" to vm::refreshSkills
             AppDestination.Plugins -> "插件" to vm::refreshPlugins
-            AppDestination.RuntimeConfig -> "服务器配置" to { vm.loadRuntimeConfig(force = true) }
+            AppDestination.RuntimeConfig -> "服务器配置" to null
             else -> "基础设置" to null
         }
         Column(Modifier.fillMaxSize()) {
-            ScreenHeader("", title, onBack = back, actions = {
-                TextButton(onClick = { setTrial(false) }) { Text("切回原版") }
+            ScreenHeader("", title, onBack = {
+                when {
+                    config != null -> config.leave(back)
+                    destination == AppDestination.Cron && state.cronHistoryTaskId != null -> vm.closeCronTaskHistory()
+                    else -> back()
+                }
+            }, actions = {
+                TextButton(onClick = { if (config == null) setTrial(false) else config.leave { setTrial(false) } }) { Text("切回原版") }
                 if (refresh != null) IconButton(
                     enabled = snapshot["page"] != "management" || snapshot["loading"] != true,
                     onClick = {
@@ -144,6 +163,7 @@ internal fun WorkspaceScreen(
                         AppDestination.Tasks, AppDestination.Background -> handleWorkAction(current, vm, name, value)
                         AppDestination.Memory, AppDestination.Trajectory -> handleInsightAction(current, vm, name, value)
                         AppDestination.Settings -> settingsAction?.invoke(name, value)
+                        AppDestination.RuntimeConfig -> config?.act?.invoke(name, value)
                         AppDestination.Chat -> Unit
                         else -> {
                             if (!vm.taskConnectionMatches(state)) return@action
@@ -151,16 +171,7 @@ internal fun WorkspaceScreen(
                                 setTrial(false)
                                 return@action
                             }
-                            if (!managementAllows(snapshot, name, value)) return@action
-                            when (name) {
-                                "manage" -> setTrial(false)
-                                "history" -> vm.openCronTaskHistory(value)
-                                "pause" -> vm.pauseCronJob(value)
-                                "resume" -> vm.resumeCronJob(value)
-                                "start" -> vm.startGateway(value)
-                                "stop" -> vm.stopGateway(value)
-                                "enable", "disable" -> vm.setPluginEnabled(value, name == "enable")
-                            }
+                            managementAction?.invoke(name, value)
                         }
                     }
                 },

@@ -37,4 +37,22 @@ class ManagementRequestTest {
             assertTrue(runCatching { host.managementRequest(path, invalid) }.isFailure)
         }
     }
+
+    @Test fun sessionRequestsKeepOriginAndEncodeIdOrQueryWithoutChangingThePath() {
+        val id = "a/b?#%2F"
+        val list = host.sessionRequest(query = id).get().build()
+        val create = host.sessionRequest().build()
+        val session = host.sessionRequest(id).delete().build()
+        for (request in listOf(list, create, session)) {
+            assertSame(host, request.managementConnection())
+            assertEquals("first.example", request.url.host)
+        }
+        assertEquals("/prefix/api/v1/sessions", create.url.encodedPath)
+        assertEquals(listOf("prefix", "api", "v1", "sessions", id), session.url.pathSegments)
+        assertEquals(id, list.url.queryParameter("q"))
+        assertNull(session.url.query)
+        for (invalid in listOf("", ".", "..", " id", "id ")) {
+            assertTrue(runCatching { host.sessionRequest(invalid) }.isFailure)
+        }
+    }
 }

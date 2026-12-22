@@ -69,16 +69,24 @@ void main() {
       expect(find.text('删除'), findsNothing);
       expect(find.text('切换'), findsNothing);
       await tap(tester, '编辑');
+      await tester.enterText(find.byType(TextFormField), '新电脑');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
       await tap(tester, '扫码');
       await tap(tester, '复制');
       await tap(tester, '外观');
+      await tester.tap(find.text('选择头像'));
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
       await tap(tester, '通知');
+      await tester.tap(find.text('对话完成'));
+      await tester.pumpAndSettle();
       expect(events, [
-        'edit/one',
+        'saveEndpoint/{"id":"one","name":"新电脑","bearer":true}',
         'scan/',
         'copySession/',
-        'appearance/',
-        'notifications/',
+        'pickAvatar/',
+        'notifyChat/true',
       ]);
     },
   );
@@ -87,13 +95,16 @@ void main() {
     tester,
   ) async {
     final events = <String>[];
-    await render(tester, {
-      ...data,
-      'endpoints': [
-        endpoint,
-        {...endpoint, 'id': 'two', 'active': false},
-      ],
-    }, events);
+    await render(
+        tester,
+        {
+          ...data,
+          'endpoints': [
+            endpoint,
+            {...endpoint, 'id': 'two', 'active': false},
+          ],
+        },
+        events);
     await tap(tester, '切换');
     expect(events, ['switch/two']);
   });
@@ -109,12 +120,83 @@ void main() {
     await tap(tester, '仅 Wi-Fi');
     await tap(tester, '开始诊断采集');
     await tap(tester, '应用更新');
-    expect(find.text('0.1 · 下载中 42%'), findsOneWidget);
+    expect(find.text('下载中 42%'), findsOneWidget);
+    await tester.tap(find.text('取消下载'));
+    await tester.pumpAndSettle();
     expect(events, [
       'diagnostics/true',
       'wifiOnly/false',
       'collecting/true',
-      'update/',
+      'cancelDownload/',
     ]);
+  });
+  testWidgets('cancel and save session in Flutter', (tester) async {
+    final events = <String>[];
+    await render(tester, data, events);
+    await tap(tester, '会话 ID');
+    await tester.enterText(find.byType(TextFormField), 'ignored');
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(events, isEmpty);
+    await tap(tester, '会话 ID');
+    await tester.enterText(find.byType(TextFormField), '  trial-2 ');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(events, ['session/trial-2']);
+  });
+
+  testWidgets('stale delete confirmation cannot remove another connection', (
+    tester,
+  ) async {
+    final events = <String>[];
+    await render(
+        tester,
+        {
+          ...data,
+          'endpoints': [
+            endpoint,
+            {...endpoint, 'id': 'two'},
+          ],
+        },
+        events);
+    await tester.tap(find.text('删除').first);
+    await tester.pumpAndSettle();
+    await render(tester, data, events);
+    expect(find.text('连接已变化，请重新打开。'), findsOneWidget);
+    expect(
+      find.widgetWithText(FilledButton, '删除'),
+      findsNothing,
+    );
+    expect(events, isEmpty);
+  });
+
+  testWidgets('standalone model delegates only private fields to host', (
+    tester,
+  ) async {
+    final events = <String>[];
+    await render(tester, data, events);
+    await tap(tester, '独立聊天');
+    await tester.enterText(find.byType(TextFormField), 'example-model');
+    await tester.tap(find.text('编辑模型地址与密钥'));
+    await tester.pumpAndSettle();
+    expect(events, ['modelCredentials/example-model']);
+  });
+  testWidgets('standalone mode hides computer probes', (tester) async {
+    await render(tester, {...data, 'standalone': true}, []);
+    expect(find.text('独立聊天模式'), findsOneWidget);
+    expect(find.text('检查服务'), findsNothing);
+    expect(find.text('重新连接'), findsNothing);
+    expect(find.text('服务响应'), findsNothing);
+  });
+
+  testWidgets('raw response is only requested through a host action', (
+    tester,
+  ) async {
+    final events = <String>[];
+    await render(tester, {...data, 'hasResponse': true}, events);
+    await tap(tester, '服务响应');
+    await tester.tap(find.text('在本机查看原文'));
+    await tester.pumpAndSettle();
+    expect(events, ['response/']);
   });
 }

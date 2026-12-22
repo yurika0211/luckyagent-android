@@ -1077,6 +1077,21 @@ fun ChatScreen(
             SessionDrawer(
                 trial = trial,
                 isCurrent = { vm.chatCurrent(state) },
+                liveSessions = { vm.ui.value.sessions },
+                onEdit = { edit ->
+                    when (edit) {
+                        is DrawerEdit.Create -> {
+                            vm.createSession(edit.title, edit.project)
+                            if (!usePermanentSessionPane) {
+                                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                            }
+                        }
+                        is DrawerEdit.Rename -> vm.renameSession(edit.id, edit.title)
+                        is DrawerEdit.Project -> vm.setSessionProject(edit.id, edit.project)
+                        is DrawerEdit.Pin -> vm.setSessionPinned(edit.id, edit.pinned)
+                        is DrawerEdit.Delete -> vm.deleteSession(edit.id)
+                    }
+                },
                 state = state,
                 drawerOpen = drawerOpen,
                 listState = sessionListState,
@@ -6515,6 +6530,8 @@ private fun SessionWorkingBadge() {
 
 @Composable
 private fun SessionDrawer(
+    liveSessions: () -> List<RuntimeSession>,
+    onEdit: (DrawerEdit) -> Unit,
     trial: ChatTrial,
     isCurrent: () -> Boolean,
     state: AppUiState,
@@ -6559,7 +6576,7 @@ private fun SessionDrawer(
                     Icon(Icons.Outlined.Apps, contentDescription = "这台电脑", tint = CloverText2)
                 }
             }
-            IconButton(onClick = onCreate) {
+            if (!trial.enabled || !drawerOpen) IconButton(onClick = onCreate) {
                 Icon(Icons.Outlined.Add, contentDescription = "新建会话")
             }
             if (showClose) {
@@ -6573,7 +6590,7 @@ private fun SessionDrawer(
             key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
                 state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
                 FlutterSessions(
-                    state, onSelect, onCreate, onCreateInGroup, onQueryChange, onLongPress, onRefresh,
+                    state, onSelect, liveSessions, onEdit, onQueryChange, onRefresh,
                     trial::fallback, Modifier.weight(1f).fillMaxWidth(), isCurrent,
                 )
             }

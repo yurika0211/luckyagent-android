@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
@@ -43,6 +45,102 @@ class _ChatSessionsState extends State<ChatSessions> {
 
   void search(String text) => widget.action('search', text);
 
+  void submit(String name, String target, String original, [String text = '']) {
+    if (!mounted) return;
+    widget.action(
+      name,
+      jsonEncode({'target': target, 'text': text.trim(), 'original': original}),
+    );
+  }
+
+  Future<void> create([Map? group]) async {
+    final project = group?['newProject'] ?? '';
+    final title = await showDialog<String>(
+      context: context,
+      builder: (_) => _SessionEditor(
+        title: project == '' ? '新建会话' : '在「$project」新建',
+        create: true,
+      ),
+    );
+    if (title != null)
+      submit('create', group?['key'] ?? '', group?['name'] ?? '', title);
+  }
+
+  Future<void> manage(Map row) async {
+    final String id = row['id'];
+    final String title = row['editTitle'] ?? row['title'];
+    final pinned = row['pinned'] == true;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.all(12),
+        title: Text(title, maxLines: 3, overflow: TextOverflow.ellipsis),
+        content: Column(
+          children: [
+            for (final option in {
+              'pin': pinned ? '取消置顶' : '置顶',
+              if (row['fixedRole'] != true) 'project': '项目分类',
+              'rename': '修改名称',
+              'delete': '删除会话',
+            }.entries)
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, option.key),
+                child: Text(option.value),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'pin') {
+      submit(choice, id, pinned.toString());
+      return;
+    }
+    if (choice == 'delete') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.all(12),
+          title: const Text('删除会话'),
+          content: Text('删除「$title」后，服务端记录和本地缓存都会去掉。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('删除'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true) submit(choice, id, title);
+      return;
+    }
+    final project = choice == 'project';
+    final String original = project ? row['project'] ?? '' : title;
+    final text = await showDialog<String>(
+      context: context,
+      builder: (_) => _SessionEditor(
+        title: project ? '项目分类' : '修改名称',
+        original: original,
+        projects: project
+            ? (widget.data['projects'] as List? ?? []).cast<String>()
+            : null,
+      ),
+    );
+    if (text != null) submit(choice, id, original, text);
+  }
+
   Widget searchBox(bool loading) => Container(
     margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
     padding: const EdgeInsets.only(left: 12),
@@ -83,6 +181,11 @@ class _ChatSessionsState extends State<ChatSessions> {
                   icon: const Icon(Icons.close, size: 18, color: secondary),
                   onPressed: clearSearch,
                 ),
+        ),
+        IconButton(
+          tooltip: '新建会话',
+          onPressed: create,
+          icon: const Icon(Icons.add),
         ),
         IconButton(
           tooltip: '刷新会话',
@@ -136,10 +239,7 @@ class _ChatSessionsState extends State<ChatSessions> {
                       const SizedBox(height: 32),
                       StateNotice(query.trim().isEmpty ? '还没有会话' : '没有匹配的会话'),
                       if (query.trim().isEmpty)
-                        TextButton(
-                          onPressed: () => widget.action('create'),
-                          child: const Text('新建会话'),
-                        )
+                        TextButton(onPressed: create, child: const Text('新建会话'))
                       else
                         TextButton(
                           onPressed: () {
@@ -221,7 +321,7 @@ class _ChatSessionsState extends State<ChatSessions> {
                 padding: EdgeInsets.zero,
                 tooltip: '组内新建会话',
                 icon: const Icon(Icons.add, size: 16, color: secondary),
-                onPressed: () => widget.action('createInGroup', key),
+                onPressed: () => create(group),
               ),
             ),
         ],
@@ -252,7 +352,7 @@ class _ChatSessionsState extends State<ChatSessions> {
         child: InkWell(
           borderRadius: radius,
           onTap: () => widget.action('select', id),
-          onLongPress: () => widget.action('manage', id),
+          onLongPress: () => manage(row),
           child: Container(
             constraints: const BoxConstraints(minHeight: 56),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -344,6 +444,77 @@ class _ChatSessionsState extends State<ChatSessions> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SessionEditor extends StatefulWidget {
+  const _SessionEditor({
+    required this.title,
+    this.create = false,
+    this.original = '',
+    this.projects,
+  });
+  final String title;
+  final String original;
+  final bool create;
+  final List<String>? projects;
+
+  @override
+  State<_SessionEditor> createState() => _SessionEditorState();
+}
+
+class _SessionEditorState extends State<_SessionEditor> {
+  late final input = TextEditingController(text: widget.original);
+
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final project = widget.projects != null;
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.all(12),
+      title: Text(widget.title),
+      content: Column(
+        children: [
+          TextField(
+            controller: input,
+            autofocus: true,
+            decoration: InputDecoration(labelText: project ? '项目名' : '会话标题'),
+          ),
+          for (final name in widget.projects ?? const <String>[])
+            TextButton(onPressed: () => input.text = name, child: Text(name)),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        if (project)
+          TextButton(
+            onPressed: () => Navigator.pop(context, ''),
+            child: const Text('清除'),
+          ),
+        ValueListenableBuilder(
+          valueListenable: input,
+          builder: (context, value, _) => TextButton(
+            onPressed: project || value.text.trim().isNotEmpty
+                ? () {
+                    final text = input.text;
+                    if (project || text.trim().isNotEmpty)
+                      Navigator.pop(context, text);
+                  }
+                : null,
+            child: Text(widget.create ? '创建' : '保存'),
+          ),
+        ),
+      ],
     );
   }
 }

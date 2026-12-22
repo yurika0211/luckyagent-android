@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,37 +14,43 @@ void main() {
     String status,
     List<String> actions, {
     String group = '默认',
-  }) => {
-    'id': id,
-    'title': title,
-    'subtitle': '说明',
-    'status': status,
-    'group': group,
-    'details': ['工具 $id'],
-    'actions': actions,
-  };
+  }) =>
+      {
+        'id': id,
+        'title': title,
+        'subtitle': '说明',
+        'status': status,
+        'group': group,
+        'details': ['工具 $id'],
+        'actions': actions,
+      };
   Widget page(
     String kind,
     List<Map> rows, {
     bool loading = false,
     String error = '',
     String summary = '',
-  }) => MaterialApp(
-    home: Scaffold(
-      body: ManagementPage(
-        data: {
-          'kind': kind,
-          'loading': loading,
-          'error': error,
-          'summary': summary,
-          'rows': rows,
-        },
-        action: (name, [value = '']) => events.add((name, value)),
-      ),
-    ),
-  );
+    String primary = '',
+    String? history,
+  }) =>
+      MaterialApp(
+        home: Scaffold(
+          body: ManagementPage(
+            data: {
+              'kind': kind,
+              'loading': loading,
+              'error': error,
+              'summary': summary,
+              'rows': rows,
+              'primary': primary,
+              'history': history,
+            },
+            action: (name, [value = '']) => events.add((name, value)),
+          ),
+        ),
+      );
 
-  testWidgets('窄屏按分组与工具搜索，展开详情并回到原版', (tester) async {
+  testWidgets('窄屏按分组与工具搜索，展开详情', (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -60,16 +68,18 @@ void main() {
     await tester.tap(find.byTooltip('展开详情'));
     await tester.pump();
     expect(find.text('工具 abc'), findsOneWidget);
-    await tester.tap(find.text('在原版查看技能'));
-    expect(events, [('native', '')]);
+    expect(events, isEmpty);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('执行历史无需确认，暂停仅在明确确认后提交对应任务', (tester) async {
     await tester.pumpWidget(
-      page('Cron', [
-        row('a', '日报', '运行中', ['history', 'pause']),
-      ], summary: '定时调度已开启'),
+      page(
+          'Cron',
+          [
+            row('a', '日报', '运行中', ['history', 'pause']),
+          ],
+          summary: '定时调度已开启'),
     );
     expect(find.text('定时调度已开启'), findsOneWidget);
     await tester.tap(find.text('执行历史'));
@@ -102,9 +112,12 @@ void main() {
 
   testWidgets('展示操作错误时仍允许重试可用操作', (tester) async {
     await tester.pumpWidget(
-      page('Gateways', [
-        row('g', '渠道', '已停止', ['start']),
-      ], error: '启动失败'),
+      page(
+          'Gateways',
+          [
+            row('g', '渠道', '已停止', ['start']),
+          ],
+          error: '启动失败'),
     );
     expect(find.text('启动失败'), findsOneWidget);
     await tester.tap(find.text('启动'));
@@ -132,19 +145,86 @@ void main() {
     expect(find.text('列表已更新，请重新选择'), findsOneWidget);
   });
 
-  testWidgets('渠道加载空错态及配置管理入口', (tester) async {
+  testWidgets('渠道加载空错态', (tester) async {
     await tester.pumpWidget(page('Gateways', [], loading: true));
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     await tester.pumpWidget(page('Gateways', [], error: '读取失败'));
     expect(find.text('读取失败'), findsOneWidget);
     await tester.pumpWidget(page('Gateways', []));
     expect(find.text('还没有渠道'), findsOneWidget);
+  });
+
+  testWidgets('定时创建要求内容，历史支持查看结果和关闭', (tester) async {
+    await tester.pumpWidget(page('Cron', [], primary: 'create'));
+    await tester.tap(find.text('新建定时'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '确认新建定时'))
+          .onPressed,
+      isNull,
+    );
+    await tester.enterText(find.byKey(const ValueKey('command')), '日报');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认新建定时'));
+    await tester.pumpAndSettle();
+    expect(jsonDecode(events.single.$2), {
+      'name': '',
+      'schedule': '每天 09:00',
+      'command': '日报',
+      'description': '',
+    });
     await tester.pumpWidget(
-      page('RuntimeConfig', [
-        row('model', '模型', '已配置', ['manage']),
+      page(
+          'Cron',
+          [
+            row('run', '今天', '成功', ['result']),
+          ],
+          history: 'a'),
+    );
+    await tester.tap(find.text('查看结果'));
+    await tester.tap(find.text('关闭执行历史'));
+    expect(events.skip(1), [('result', 'run'), ('closeHistory', 'a')]);
+  });
+
+  testWidgets('Telegram 令牌遮挡且仅确认后发送', (tester) async {
+    await tester.pumpWidget(
+      page('Gateways', [
+        row('telegram', 'Telegram', '已停止', ['telegram']),
       ]),
     );
-    await tester.tap(find.text('在原版管理'));
-    expect(events, [('manage', 'model')]);
+    await tester.tap(find.text('启动'));
+    await tester.pumpAndSettle();
+    final token = find.byKey(const ValueKey('token'));
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(of: token, matching: find.byType(TextField)),
+          )
+          .obscureText,
+      isTrue,
+    );
+    await tester.enterText(token, 'private');
+    expect(events, isEmpty);
+    await tester.tap(find.text('确认启动'));
+    await tester.pumpAndSettle();
+    expect(jsonDecode(events.single.$2), {
+      'id': 'telegram',
+      'token': 'private',
+    });
+  });
+
+  testWidgets('更新默认不信任，替换同名插件使旧授权失效', (tester) async {
+    Map plugin(String target) =>
+        row('abc', 'abc', '已停用', ['update'])..['target'] = target;
+    await tester.pumpWidget(page('Plugins', [plugin('v1')]));
+    await tester.tap(find.text('更新'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpWidget(page('Plugins', [plugin('v2')]));
+    await tester.tap(find.text('确认更新'));
+    await tester.pumpAndSettle();
+    expect(events, isEmpty);
   });
 }

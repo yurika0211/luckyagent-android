@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.screens
 
+import com.luckyagent.android.data.api.CronExecution
 import com.luckyagent.android.data.api.CronJob
 import com.luckyagent.android.data.api.GatewayStatus
 import com.luckyagent.android.data.api.InstalledPlugin
@@ -22,7 +23,12 @@ class ManagementSnapshotTest {
     @Test fun nativeDetailsAndConfigurationEditsCannotBeReplaced() {
         val cron = AppUiState(destination = AppDestination.Cron)
         assertTrue(cron.workspaceSnapshot() != null)
-        assertTrue(cron.copy(cronHistoryTaskId = "old").workspaceSnapshot() == null)
+        val history = cron.copy(
+            cronHistoryTaskId = "old", cronHistory = listOf(CronExecution(id = "run", result = "private")),
+        ).workspaceSnapshot()!!
+        assertTrue(managementAllows(history, "result", "run"))
+        assertFalse(history.toString().contains("private"))
+        assertFalse(managementAllows(history, "delete", "run"))
         assertTrue(cron.copy(cronExecutionId = "run").workspaceSnapshot() == null)
         val config = AppUiState(destination = AppDestination.RuntimeConfig)
         assertTrue(config.workspaceSnapshot() != null)
@@ -47,6 +53,8 @@ class ManagementSnapshotTest {
         val state = AppUiState(destination = AppDestination.Cron, cronJobs = listOf(job))
         val page = managementSnapshot(state)
         assertTrue(managementAllows(page, "history", "a"))
+        assertTrue(managementAllows(page, "delete", "a"))
+        assertTrue(managementForm(page, "create", """{"name":"","schedule":"daily","command":" ","description":""}""") == null)
         assertTrue(managementAllows(page, "resume", "a"))
         assertFalse(managementAllows(page, "pause", "a"))
         assertFalse(managementAllows(page, "resume", "b"))
@@ -55,7 +63,7 @@ class ManagementSnapshotTest {
         assertFalse(page.toString().contains("private"))
     }
 
-    @Test fun gatewayNeedsKnownStatusAndNativeTokenDialog() {
+    @Test fun gatewayNeedsKnownStatusAndExplicitTokenAction() {
         val state = AppUiState(
             destination = AppDestination.Gateways,
             gateways = listOf(GatewayStatus(name = " Feishu ", running = true, error = "private")),
@@ -66,7 +74,9 @@ class ManagementSnapshotTest {
         assertTrue(managementAllows(page, "stop", "feishu"))
         assertFalse(managementAllows(page, "start", "feishu"))
         assertTrue(managementAllows(page, "start", "napcat"))
-        assertTrue(managementAllows(page, "manage", "telegram"))
+        assertTrue(managementAllows(page, "telegram", "telegram"))
+        assertTrue(managementForm(page, "telegram", """{"id":"telegram","token":""}""") != null)
+        assertTrue(managementForm(page, "telegram", """{"id":"napcat","token":"abc"}""") == null)
         assertFalse(managementAllows(page, "start", "telegram"))
         assertFalse(page.toString().contains("private"))
         val failed = managementSnapshot(loaded.copy(gatewaysError = "private"))
@@ -83,6 +93,13 @@ class ManagementSnapshotTest {
             ),
         )
         val trusted = plugin.copy(trusted = true)
+        val update = """{"id":"sample","trust":true,"target":"${pluginTarget(plugin)}"}"""
+        assertTrue(managementForm(page(plugin), "update", update) != null)
+        assertTrue(managementForm(page(trusted), "update", update) == null)
+        assertTrue(managementForm(page(plugin.copy(source = "other")), "update", update) == null)
+        assertTrue(managementForm(page(plugin), "update", update.replace("true", "\"true\"")) == null)
+        assertTrue(managementAllows(page(plugin), "remove", "sample"))
+        assertFalse(managementAllows(page(plugin.copy(name = "..")), "remove", ".."))
         assertFalse(managementAllows(page(plugin), "enable", "sample"))
         assertTrue(managementAllows(page(trusted), "enable", "sample"))
         assertTrue(managementAllows(page(trusted.copy(enabled = true)), "disable", "sample"))
@@ -102,7 +119,7 @@ class ManagementSnapshotTest {
     @Test fun configurationExposesOnlySchemaAndNotValuesOrDefaults() {
         val config = JsonObject(mapOf("token" to JsonPrimitive("private")))
         val field = RuntimeConfigSchemaField("token", "string", default = JsonPrimitive("private"), secret = true)
-        val page = managementSnapshot(
+        val page = editorSnapshot(
             AppUiState(
                 destination = AppDestination.RuntimeConfig,
                 runtimeConfig = RuntimeConfigSnapshot(config, "private"),
@@ -111,7 +128,7 @@ class ManagementSnapshotTest {
             ),
         )
         assertTrue(page.toString().contains("重启后生效"))
-        assertTrue(page.toString().contains("敏感字段"))
+        assertTrue((page["rows"] as List<*>).single().let { (it as Map<*, *>)["secret"] == true })
         assertFalse(page.toString().contains("private"))
         assertFalse(managementAllows(page, "save", "token"))
     }
