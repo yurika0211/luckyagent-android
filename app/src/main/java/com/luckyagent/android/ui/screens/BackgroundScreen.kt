@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -61,12 +63,15 @@ import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.HideSessionCardDialog
 import com.luckyagent.android.ui.components.LoadFailedState
+import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.graph.localizedBoardPriority
 import com.luckyagent.android.ui.graph.localizedHeartbeatMode
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.tabularDigits
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -137,18 +142,22 @@ fun BackgroundScreen(state: AppUiState, vm: AppViewModel) {
 @Composable
 private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSummary>, vm: AppViewModel) {
     val colors = CloverTheme.colors
+    val horizontalInsets = LocalContentHorizontalInsets.current
     var canvasView by rememberSaveable { mutableStateOf(true) }
     var showFilters by rememberSaveable {
         mutableStateOf(state.backgroundFilter != BackgroundFilter.All || state.backgroundQuery.isNotBlank())
     }
     val hasFilter = state.backgroundFilter != BackgroundFilter.All || state.backgroundQuery.isNotBlank()
-    state.backgroundError?.let { ErrorLine(it) }
+    state.backgroundError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
     if (state.backgroundDetailLoading && state.selectedBackgroundTask == null) {
-        Text("正在加载任务详情…", color = colors.textSecondary, modifier = Modifier.padding(horizontal = 16.dp))
+        Text("正在加载任务详情…", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp))
     }
-    state.backgroundDetailError?.takeIf { state.selectedBackgroundTask == null }?.let { ErrorLine(it) }
+    state.backgroundDetailError?.takeIf { state.selectedBackgroundTask == null }?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(horizontalInsets)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -176,7 +185,9 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(horizontalInsets),
         ) {
             items(filters, key = { it.first.name }) { (filter, label) ->
                 FilterChip(
@@ -193,6 +204,7 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
             placeholder = "搜索任务、执行节点或状态",
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(horizontalInsets)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         )
     }
@@ -204,18 +216,18 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
             loading = state.backgroundLoading,
             onOpenTask = vm::selectBackgroundTask,
             onOpenSession = vm::openBackgroundSession,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(horizontalInsets).navigationBarsPadding(),
         )
         return
     }
 
     when {
         state.backgroundLoading && state.backgroundDashboard == null -> {
-            Text("正在读取后台任务…", color = colors.textSecondary, modifier = Modifier.padding(16.dp))
+            Text("正在读取后台任务…", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp))
         }
         !state.backgroundLoading && state.backgroundError != null &&
             state.backgroundDashboard == null && state.backgroundTasks.isEmpty() -> {
-            LoadFailedState("后台任务", vm::refreshBackground, Modifier.padding(16.dp))
+            LoadFailedState("后台任务", vm::refreshBackground, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
         }
         !state.backgroundLoading && tasks.isEmpty() && state.backgroundDashboard == null -> {
             EmptyState(
@@ -225,7 +237,7 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
                 } else {
                     "换个筛选条件，或回到聊天继续这一轮。"
                 },
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
                 actionLabel = "回到聊天",
                 onAction = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
                 icon = {
@@ -241,7 +253,7 @@ private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSum
         }
         else -> {
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = rememberScreenContentPadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -297,7 +309,7 @@ private fun BackgroundOverview(state: AppUiState, onOpenSettings: () -> Unit) {
             BackgroundMetric("执行节点", "${dashboard.pool.busyWorkers}/${dashboard.pool.workerCount}")
             BackgroundMetric("空闲", dashboard.pool.idleWorkers.toString())
             Spacer(Modifier.weight(1f))
-            Text("最近心跳 ${formatBackgroundTime(dashboard.lastHeartbeat)}", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+            Text("最近心跳 ${formatBackgroundTime(dashboard.lastHeartbeat)}", style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
         }
     }
 }
@@ -321,7 +333,7 @@ private fun BackgroundWorkerRow(worker: AutonomyWorker, onOpenSession: (String?)
         BackgroundStatusDot(worker.state)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(worker.id, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
+            Text(worker.id, style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace), fontWeight = FontWeight.SemiBold, color = colors.text)
             val currentTask = worker.currentTaskTitle?.takeIf { it.isNotBlank() }
                 ?: worker.currentTaskId?.takeIf { it.isNotBlank() }
             Text(
@@ -334,7 +346,7 @@ private fun BackgroundWorkerRow(worker: AutonomyWorker, onOpenSession: (String?)
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             StatusChip(worker.state.ifBlank { "idle" })
-            Text("${worker.taskCount} 项任务", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+            Text("${worker.taskCount} 项任务", style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
         }
     }
     worker.sessionId?.takeIf { it.isNotBlank() }?.let { sessionId ->
@@ -366,7 +378,7 @@ private fun BackgroundHeartbeat(state: AppUiState) {
                         Text(action, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Text(formatBackgroundTime(event.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                Text(formatBackgroundTime(event.timestamp), style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
             }
         }
     }
@@ -396,6 +408,7 @@ private fun BackgroundTaskCard(
         CardTitleRow(
             title = task.title.ifBlank { task.id },
             subtitle = task.id.takeIf { task.title.isNotBlank() },
+            monospaceSubtitle = true,
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onHide != null) {
@@ -420,7 +433,7 @@ private fun BackgroundTaskCard(
             if (task.retries > 0) BackgroundMetric("重试", task.retries.toString(), colors.danger)
             if (task.checkpointPresent) BackgroundMetric("检查点", "已保存", colors.accent)
             Spacer(Modifier.weight(1f))
-            Text(formatBackgroundTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+            Text(formatBackgroundTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
         }
         task.blockReason?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.danger, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         onOpenSession?.let { open ->
@@ -438,7 +451,7 @@ private fun BackgroundTaskCard(
 private fun BackgroundDetailContent(state: AppUiState, task: AutonomyTaskDetail, vm: AppViewModel) {
     val colors = CloverTheme.colors
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = rememberScreenContentPadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -451,7 +464,7 @@ private fun BackgroundDetailContent(state: AppUiState, task: AutonomyTaskDetail,
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(task.title.ifBlank { task.id }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = colors.text)
-                        Text(task.id, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                        Text(task.id, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textTertiary)
                     }
                     StatusChip(task.state.ifBlank { "unknown" })
                 }
@@ -494,7 +507,7 @@ private fun BackgroundDetailContent(state: AppUiState, task: AutonomyTaskDetail,
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(operation.name.ifBlank { operation.id }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.text)
-                            Text(operation.id, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                            Text(operation.id, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textTertiary)
                         }
                         StatusChip(operation.state.ifBlank { "unknown" })
                     }
@@ -533,7 +546,7 @@ private fun BackgroundMetric(label: String, value: String, color: Color = Clover
     val colors = CloverTheme.colors
     Column {
         Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
-        Text(value, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
+        Text(value, style = MaterialTheme.typography.labelMedium.tabularDigits(), color = color, fontWeight = FontWeight.SemiBold)
     }
 }
 

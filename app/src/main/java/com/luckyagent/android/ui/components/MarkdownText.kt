@@ -21,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -35,10 +37,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
+import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 
 /** Native Markdown and HTML fragments share one rich-text painter in every context. */
@@ -60,7 +66,7 @@ fun MarkdownText(
         Text(
             text = markdown,
             color = color,
-            style = MaterialTheme.typography.bodyLarge,
+            style = CloverTheme.prose.body,
             modifier = modifier,
         )
         return
@@ -75,7 +81,7 @@ fun MarkdownText(
         Text(
             text = markdown,
             color = color,
-            style = MaterialTheme.typography.bodyLarge,
+            style = CloverTheme.prose.body,
             modifier = modifier,
         )
         return
@@ -170,13 +176,13 @@ private fun MarkdownBlock(
                     precomputedNodes = richNodes[block.text],
                     modifier = Modifier.padding(vertical = 4.dp),
                     style = when (block.level) {
-                        1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        3 -> MaterialTheme.typography.titleSmall
-                        else -> MaterialTheme.typography.bodyLarge
+                        1 -> CloverTheme.prose.heading1
+                        2 -> CloverTheme.prose.heading2
+                        3 -> CloverTheme.prose.heading3
+                        else -> CloverTheme.prose.body
                     }.copy(color = color, fontWeight = FontWeight.SemiBold))
                 is MdBlock.ListItem -> Row(Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)) {
-                    Text("${block.marker} ", color = color)
+                    Text("${block.marker} ", color = color, style = CloverTheme.prose.body)
                     RichMarkdownText(
                         block.text,
                         color,
@@ -401,10 +407,9 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: Strin
         SelectionContainer {
             Text(
                 source,
-                style = MaterialTheme.typography.bodySmall.copy(
+                style = CloverTheme.prose.code.copy(
                     fontFamily = FontFamily.Monospace,
                     color = cloverColors.codeFg,
-                    lineHeight = 20.sp,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -435,21 +440,86 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
             catch (_: Exception) { failed = true }
         }
     }
+    val imageShape = RoundedCornerShape(CloverRadii.Nested)
     when {
-        bitmap != null -> Image(bitmap!!.asImageBitmap(), alt, Modifier.fillMaxWidth().padding(vertical = 6.dp))
+        bitmap != null -> Image(
+            bitmap!!.asImageBitmap(),
+            alt,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .padding(vertical = 6.dp)
+                .widthIn(max = 420.dp)
+                .heightIn(max = 480.dp)
+                .clip(imageShape)
+                .cloverImageOutline(imageShape),
+        )
         resolved != null && !artifact && !approved -> TextButton(onClick = { approved = true }) {
             Text(alt.takeIf { it.isNotBlank() }?.let { "$it · 加载远程图片" } ?: "加载远程图片")
         }
-        artifact && artifactBytes == null && !failed -> CircularProgressIndicator(Modifier.padding(8.dp).size(24.dp))
-        resolved != null && !failed -> coil.compose.AsyncImage(
-            model = remember(resolved, artifactBytes) {
+        artifact && artifactBytes == null && !failed -> Box(
+            modifier = Modifier
+                .padding(vertical = 6.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .height(120.dp)
+                .clip(imageShape)
+                .background(CloverTheme.colors.surfaceAlt),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+        resolved != null && !failed -> {
+            val request = remember(resolved, artifactBytes) {
                 // Authenticated images use the same redirect policy as HTML previews.
                 // Coil only decodes their bytes; external images require a gesture and carry no API headers.
-                ImageRequest.Builder(context).data(if (artifact) artifactBytes else resolved).build()
-            },
-            contentDescription = alt,
-            onError = { failed = true },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 480.dp).padding(vertical = 6.dp))
+                ImageRequest.Builder(context)
+                    .data(if (artifact) artifactBytes else resolved)
+                    .size(1600, 1600)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
+            val painter = rememberAsyncImagePainter(model = request)
+            val loadState = painter.state
+            val isSuccess = loadState is AsyncImagePainter.State.Success
+            if (loadState is AsyncImagePainter.State.Error) {
+                Text(alt.ifBlank { "图片无法加载" }, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary)
+            } else {
+                Box(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!isSuccess) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = 420.dp)
+                                .fillMaxWidth()
+                                .height(120.dp)
+                                .clip(imageShape)
+                                .background(CloverTheme.colors.surfaceAlt),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                    Image(
+                        painter = painter,
+                        contentDescription = alt,
+                        contentScale = ContentScale.Fit,
+                        modifier = if (isSuccess) {
+                            Modifier
+                                .widthIn(max = 420.dp)
+                                .heightIn(max = 480.dp)
+                                .clip(imageShape)
+                                .cloverImageOutline(imageShape)
+                        } else {
+                            Modifier
+                                .matchParentSize()
+                                .graphicsLayer { alpha = 0f }
+                        },
+                    )
+                }
+            }
+        }
         else -> Text(alt.ifBlank { "图片无法加载" }, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary)
     }
 }
@@ -482,18 +552,19 @@ private fun RichMarkdownText(
     precomputedNodes: List<HtmlNode>? = null,
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
-    style: TextStyle = MaterialTheme.typography.bodyLarge.copy(color = color),
+    style: TextStyle? = null,
 ) {
+    val resolvedStyle = style ?: CloverTheme.prose.body.copy(color = color)
     val colors = htmlColorPalette()
     val nodes = precomputedNodes ?: remember(text) { richTextNodes(text) }
     fun hasMedia(nodes: List<HtmlNode>): Boolean = nodes.any { it is HtmlNode.Element &&
         (it.tag in setOf("img", "details", "table", "ul", "ol", "pre") || hasMedia(it.children)) }
     if (hasMedia(nodes)) {
-        Box(modifier) { HtmlFlow(nodes, color, headers, baseUrl, style) }
+        Box(modifier) { HtmlFlow(nodes, color, headers, baseUrl, resolvedStyle) }
         return
     }
     val annotated = remember(nodes, colors, baseUrl) { htmlAnnotatedText(nodes, colors, baseUrl, parseMath = false) }
-    RichAnnotatedText(annotated, style, color, modifier, softWrap, overflow)
+    RichAnnotatedText(annotated, resolvedStyle, color, modifier, softWrap, overflow)
 }
 
 @Composable

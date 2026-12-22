@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -47,10 +49,13 @@ import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.HideSessionCardDialog
 import com.luckyagent.android.ui.components.LoadFailedState
+import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.tabularDigits
 
 @Composable
 fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
@@ -94,20 +99,22 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
             },
         )
 
+        val horizontalInsets = LocalContentHorizontalInsets.current
         if (state.trajectoryLoading) {
             Text(
                 "正在读取本轮轨迹",
                 color = colors.textSecondary,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp),
             )
         }
-        state.trajectoryError?.let { ErrorLine(it) }
+        state.trajectoryError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
 
         val summary = trace
         if (summary != null) {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .windowInsetsPadding(horizontalInsets)
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -127,6 +134,7 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(horizontalInsets)
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -150,6 +158,7 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
             placeholder = "搜索工具、参数或结果",
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(horizontalInsets)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         )
 
@@ -158,19 +167,19 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
                 EmptyState(
                     title = "还没有会话",
                     body = "先回聊天打开一轮对话，工具调用会出现在这里。",
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
                     actionLabel = "打开聊天",
                     onAction = { vm.navigate(AppDestination.Chat) },
                 )
             }
             !state.trajectoryLoading && state.trajectoryError != null && records.isEmpty() -> {
-                LoadFailedState("轨迹", vm::refreshTrajectory, Modifier.padding(16.dp))
+                LoadFailedState("轨迹", vm::refreshTrajectory, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
             }
             !state.trajectoryLoading && state.trajectoryError == null && records.isEmpty() && trace?.tools.isNullOrEmpty() -> {
                 EmptyState(
                     title = "这轮还没有轨迹",
                     body = "聊天里用到工具之后，调用会按步骤出现在这里。",
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
                     actionLabel = "回到聊天",
                     onAction = { vm.navigate(AppDestination.Chat) },
                     icon = {
@@ -188,14 +197,14 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
                 EmptyState(
                     title = "没有匹配的轨迹",
                     body = "换个筛选，或回到聊天继续这一轮。",
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
                     actionLabel = "回到聊天",
                     onAction = { vm.navigate(AppDestination.Chat) },
                 )
             }
             else -> {
                 LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    contentPadding = rememberScreenContentPadding(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
@@ -225,7 +234,7 @@ private fun SummaryStat(label: String, value: String, modifier: Modifier = Modif
         modifier.padding(horizontal = 8.dp, vertical = 10.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
+        Text(value, style = MaterialTheme.typography.titleMedium.tabularDigits(), fontWeight = FontWeight.SemiBold, color = colors.text)
     }
 }
 
