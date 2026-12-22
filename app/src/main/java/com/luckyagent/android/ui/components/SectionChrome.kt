@@ -1,49 +1,58 @@
 package com.luckyagent.android.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.CloverTheme
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+
+private val prettyDisclosureJson = Json { prettyPrint = true }
 
 internal val LocalPageSwitch = compositionLocalOf<(@Composable () -> Unit)?> { null }
 val LocalOpenNavigationDrawer = compositionLocalOf<(() -> Unit)?> { null }
@@ -63,16 +72,17 @@ val LocalSurfaceOpacity = compositionLocalOf { SurfaceOpacity() }
  */
 @Composable
 fun ScreenHeader(
-    eyebrow: String,
+    @Suppress("UNUSED_PARAMETER") eyebrow: String,
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val openNavigation = LocalOpenNavigationDrawer.current
+    val colors = CloverTheme.colors
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = LocalSurfaceOpacity.current.chrome),
+        color = colors.surface.copy(alpha = LocalSurfaceOpacity.current.chrome),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
@@ -86,10 +96,10 @@ fun ScreenHeader(
             ) {
                 when {
                     onBack != null -> IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = colors.text)
                     }
                     openNavigation != null -> IconButton(onClick = openNavigation) {
-                        Icon(Icons.Outlined.Menu, contentDescription = "Open navigation", tint = CloverText2)
+                        Icon(Icons.Outlined.Menu, contentDescription = "打开导航", tint = colors.textSecondary)
                     }
                     else -> Spacer(Modifier.width(12.dp))
                 }
@@ -102,7 +112,7 @@ fun ScreenHeader(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onBackground,
+                        color = colors.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -110,7 +120,7 @@ fun ScreenHeader(
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = CloverText3,
+                            color = colors.textTertiary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -124,7 +134,7 @@ fun ScreenHeader(
                     actions()
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
+            HorizontalDivider(color = colors.border.copy(alpha = .55f))
         }
     }
 }
@@ -139,9 +149,10 @@ fun CloverCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val colors = CloverTheme.colors
     val shape = MaterialTheme.shapes.medium
-    val color = MaterialTheme.colorScheme.surface.copy(alpha = LocalSurfaceOpacity.current.card)
-    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
+    val color = colors.surface.copy(alpha = LocalSurfaceOpacity.current.card)
+    val border = BorderStroke(1.dp, colors.border.copy(alpha = .55f))
     val body: @Composable () -> Unit = {
         Column(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -164,6 +175,7 @@ fun CardTitleRow(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val colors = CloverTheme.colors
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (leading != null) {
             leading()
@@ -174,6 +186,7 @@ fun CardTitleRow(
                 title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
+                color = colors.text,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -181,7 +194,7 @@ fun CardTitleRow(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
+                    color = colors.textTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -196,9 +209,10 @@ fun CardTitleRow(
 
 @Composable
 fun MetaChip(text: String, modifier: Modifier = Modifier) {
+    val colors = CloverTheme.colors
     Surface(
         modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.60f),
+        color = colors.surfaceAlt.copy(alpha = 0.85f),
         shape = RoundedCornerShape(999.dp),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -206,7 +220,7 @@ fun MetaChip(text: String, modifier: Modifier = Modifier) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = CloverText2,
+            color = colors.textSecondary,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
@@ -222,6 +236,7 @@ fun EmptyState(
     onAction: (() -> Unit)? = null,
     centered: Boolean = false,
 ) {
+    val colors = CloverTheme.colors
     val base = modifier
         .fillMaxWidth()
         .padding(horizontal = 8.dp, vertical = 24.dp)
@@ -230,24 +245,25 @@ fun EmptyState(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
     ) {
-        if (centered) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        if (centered) Spacer(Modifier.weight(1f))
         if (icon != null) {
             icon()
-            androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+            Spacer(Modifier.size(8.dp))
         }
         Text(
             title,
             style = MaterialTheme.typography.titleMedium,
-            textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else null,
+            color = colors.text,
+            textAlign = if (centered) TextAlign.Center else null,
         )
         Text(
             body,
             style = MaterialTheme.typography.bodyMedium,
-            color = CloverText2,
-            textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else null,
+            color = colors.textSecondary,
+            textAlign = if (centered) TextAlign.Center else null,
         )
         if (actionLabel != null && onAction != null) TextButton(onClick = onAction) { Text(actionLabel) }
-        if (centered) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        if (centered) Spacer(Modifier.weight(1f))
     }
 }
 
@@ -271,42 +287,97 @@ fun LoadFailedState(what: String, onRetry: () -> Unit, modifier: Modifier = Modi
 @Composable
 fun DetailDisclosure(label: String, value: String?, json: Boolean = false, previewLines: Int = 0) {
     if (value.isNullOrBlank()) return
-    var expanded by remember(label, value) { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
+    val colors = CloverTheme.colors
     val formatted = remember(value, json) {
         if (json) runCatching {
-            Json { prettyPrint = true }.encodeToString(JsonElement.serializer(), Json.parseToJsonElement(value))
+            prettyDisclosureJson.encodeToString(JsonElement.serializer(), prettyDisclosureJson.parseToJsonElement(value))
         }.getOrDefault(value) else value
     }
-    Column(Modifier.fillMaxWidth()) {
-        if (!expanded && previewLines > 0) Text(value, maxLines = previewLines, overflow = TextOverflow.Ellipsis, color = CloverText2)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.weight(1f)) {
-                Text(if (expanded) "收起 $label" else "查看$label")
-            }
-            TextButton(onClick = { clipboard.setText(AnnotatedString(formatted)) }) { Text("复制") }
+    var expanded by remember(label, formatted) { mutableStateOf(false) }
+    var copied by remember(label, formatted) { mutableStateOf(false) }
+    var hasVisualOverflow by remember(label, formatted, previewLines) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
         }
-        if (expanded) SelectionContainer {
-            Text(
-                formatted,
-                modifier = Modifier.fillMaxWidth(),
-                style = if (json) MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyMedium,
-            )
+    }
+    val clipboard = LocalClipboardManager.current
+    val canToggle = expanded || previewLines <= 0 || hasVisualOverflow
+    Column(Modifier.fillMaxWidth()) {
+        if (!expanded && previewLines > 0) {
+            SelectionContainer {
+                Text(
+                    formatted,
+                    maxLines = previewLines,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.textSecondary,
+                    onTextLayout = { result -> hasVisualOverflow = result.hasVisualOverflow },
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (canToggle) {
+                TextButton(onClick = { expanded = !expanded }, modifier = Modifier.weight(1f)) {
+                    Text(if (expanded) "收起$label" else "查看$label")
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            TextButton(onClick = {
+                clipboard.setText(AnnotatedString(formatted))
+                copied = true
+            }) {
+                Text(
+                    if (copied) "已复制" else "复制",
+                    color = if (copied) colors.accent else colors.textSecondary,
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            SelectionContainer {
+                Text(
+                    formatted,
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.text,
+                    style = if (json) MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
     }
 }
 
 @Composable
+fun HideSessionCardDialog(
+    name: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("从当前会话拿掉$name") },
+        text = { Text("只从这台手机的当前会话拿掉。电脑上的记录还在。") },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("隐藏") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
 fun StatusChip(status: String, label: String = statusChipLabel(status)) {
+    val colors = CloverTheme.colors
     val tone = statusChipTone(status, label)
-    val color = when (tone) {
-        StatusChipTone.Error -> MaterialTheme.colorScheme.error
-        StatusChipTone.Warning -> com.luckyagent.android.ui.theme.CloverWarning
-        StatusChipTone.Positive -> MaterialTheme.colorScheme.primary
-        StatusChipTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
+    val (fg, bg) = when (tone) {
+        StatusChipTone.Error -> colors.danger to colors.dangerSoft
+        StatusChipTone.Warning -> colors.warning to colors.warningSoft
+        StatusChipTone.Positive -> colors.success to colors.successSoft
+        StatusChipTone.Neutral -> colors.textSecondary to colors.surfaceAlt
     }
-    Surface(color = color.copy(alpha = .1f), shape = RoundedCornerShape(999.dp)) {
-        Text(label, color = color, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+    Surface(color = bg, shape = RoundedCornerShape(999.dp)) {
+        Text(label, color = fg, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
     }
 }
 
@@ -320,14 +391,14 @@ fun statusChipTone(status: String, label: String = statusChipLabel(status)): Sta
     val shown = label.trim()
     when (shown) {
         "失败", "需要处理" -> return StatusChipTone.Error
-        "注意", "重试中", "超时" -> return StatusChipTone.Warning
-        "成功", "已完成", "进行中", "运行中", "已连接", "已启用", "已接通" -> return StatusChipTone.Positive
-        "已停止" -> return StatusChipTone.Neutral
+        "注意", "重试中", "超时", "已暂停", "待授权执行" -> return StatusChipTone.Warning
+        "成功", "已完成", "进行中", "运行中", "忙碌", "已连接", "已启用", "已接通", "已信任执行", "当前使用" -> return StatusChipTone.Positive
+        "已停止", "已停用", "已取消", "排队中", "空闲", "未配置", "提示词组件" -> return StatusChipTone.Neutral
     }
     return when (status.trim().lowercase()) {
         "failed", "failure", "error", "blocked" -> StatusChipTone.Error
-        "retrying", "warning", "reconnecting", "timeout" -> StatusChipTone.Warning
-        "connected", "success", "completed", "done", "running", "in_progress", "in-progress", "active", "enabled", "healthy" -> StatusChipTone.Positive
+        "retrying", "warning", "reconnecting", "timeout", "paused" -> StatusChipTone.Warning
+        "connected", "success", "completed", "done", "running", "busy", "in_progress", "in-progress", "active", "enabled", "healthy" -> StatusChipTone.Positive
         else -> StatusChipTone.Neutral
     }
 }
@@ -337,12 +408,17 @@ fun statusChipLabel(status: String): String = when (status.trim().lowercase()) {
     "success", "completed", "done", "healthy", "succeeded" -> "已完成"
     "failure", "failed", "error" -> "失败"
     "running", "in_progress", "in-progress", "active" -> "进行中"
+    "busy" -> "忙碌"
+    "idle" -> "空闲"
     "pending", "queued", "ready" -> "排队中"
     "blocked", "waiting" -> "需要处理"
     "timeout" -> "超时"
+    "paused" -> "已暂停"
     "cancelled", "canceled" -> "已取消"
     "connected" -> "已连接"
     "enabled" -> "已启用"
+    "disabled" -> "已停用"
+    "unconfigured" -> "未配置"
     "stopped", "已停止" -> "已停止"
     "retrying", "reconnecting" -> "重试中"
     "warning" -> "注意"
@@ -354,7 +430,7 @@ fun statusChipLabel(status: String): String = when (status.trim().lowercase()) {
 fun ErrorLine(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        color = MaterialTheme.colorScheme.error,
+        color = CloverTheme.colors.danger,
         style = MaterialTheme.typography.bodyMedium,
         modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
     )

@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.screens
 
 import com.luckyagent.android.data.api.SocketState
+import com.luckyagent.android.ui.AppDestination
 
 /**
  * One Chinese sentence for a connection. Navigation, settings, and the chat
@@ -19,20 +20,19 @@ internal fun connectionStatusLabel(
     else -> "未连接"
 }
 
-/** Titles that navigation and the matching page must share. */
-internal val pageTitlesMatchingNavigation = listOf(
-    "聊天",
-    "任务",
-    "后台黑板",
-    "定时任务",
-    "执行轨迹",
-    "技能",
-    "插件",
-    "记忆",
-    "网关",
-    "服务器配置",
-    "基础设置",
-)
+/** Titles that navigation and the matching page share (single source of truth). */
+internal val pageTitlesMatchingNavigation: List<String> =
+    AppDestination.entries.map(::appDestinationTitle)
+
+internal fun gatewayDisplayName(platform: String): String = when (platform.trim().lowercase()) {
+    "telegram" -> "Telegram"
+    "qqofficial" -> "QQ 官方"
+    "napcat" -> "NapCat"
+    "feishu" -> "飞书"
+    "weixin" -> "微信"
+    "openclawweixin" -> "OpenClaw 微信"
+    else -> platform.trim().ifBlank { "渠道" }
+}
 
 internal fun connectionNeedsAction(socket: SocketState, addressMissing: Boolean = false): Boolean =
     addressMissing || socket == SocketState.Error || socket == SocketState.Idle || socket == SocketState.Closed
@@ -61,6 +61,10 @@ internal fun activityStatusLine(raw: String?): String? {
         "loading history…", "loading history" -> "正在读取这轮对话"
         "Next message queued · continuing" -> "正在回复"
         "Agent running · history loaded" -> "正在回复"
+        "Compressing conversation context…", "Compressing context…" -> "正在压缩对话上下文…"
+        "Context compressed" -> "对话上下文已压缩"
+        "Context compressed (local fallback)" -> "对话上下文已压缩（本地回退）"
+        "Context compression failed" -> "对话上下文压缩失败"
         else -> mappedActivityLine(text)
     }
 }
@@ -92,7 +96,10 @@ private fun mappedActivityLine(text: String): String {
         text.startsWith("project:") -> return "没能保存项目分类。重试这一条。"
         text.startsWith("Running /") -> return "正在执行 /${text.removePrefix("Running /")}"
         text.endsWith(" completed") && text.startsWith("/") -> return "已完成 ${text.removeSuffix(" completed")}"
+        text.endsWith(" 已完成") && text.startsWith("/") -> return text
         text.endsWith(" failed") && text.startsWith("/") -> return "${text.removeSuffix(" failed")} 失败。重试这一条。"
+        text.endsWith(" returned an error") && text.startsWith("/") -> return "${text.removeSuffix(" returned an error")} 返回错误。重试这一条。"
+        text.endsWith(" 返回错误") && text.startsWith("/") -> return "${text.removeSuffix(" 返回错误")} 返回错误。重试这一条。"
         text == "API base URL is required" -> return "未连接。打开设置填写服务地址。"
         text == "Keep at least one runtime endpoint" -> return "至少保留一台电脑。"
         text.startsWith("loaded ") && text.endsWith(" messages") -> return "已读到这轮对话"
@@ -121,7 +128,7 @@ internal fun activityStatusFailed(raw: String?, shown: String? = activityStatusL
         text.endsWith("· start failed") ||
         text.endsWith("· stop failed") ||
         text.startsWith("tool failed ·") ||
-        (text.startsWith("/") && text.endsWith(" failed"))
+        (text.startsWith("/") && (text.endsWith(" failed") || text.endsWith(" returned an error") || text.endsWith(" 返回错误")))
     ) {
         return true
     }

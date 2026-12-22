@@ -6,15 +6,33 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import androidx.exifinterface.media.ExifInterface
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import com.luckyagent.android.data.media.ChatImageCompress
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
 
 object AppearanceStore {
     const val BACKGROUND_FILE = "chat-background.jpg"
-    const val AVATAR_FILE = "avatar.jpg"
+    const val AVATAR_FILE = "avatar.png"
+    const val LEGACY_AVATAR_FILE = "avatar.jpg"
 
     fun file(context: Context, name: String): File = File(context.filesDir, name)
+
+    fun resolveAvatarFile(context: Context, preferredName: String): File? =
+        resolveAvatarFile(context.filesDir, preferredName)
+
+    fun imageRequest(context: Context, file: File, version: Long = 0L): ImageRequest {
+        val key = "${file.absolutePath}:$version"
+        return ImageRequest.Builder(context)
+            .data(file)
+            .memoryCacheKey(key)
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .crossfade(true)
+            .build()
+    }
 
     fun importImage(context: Context, source: Uri, name: String, maxEdge: Int): Boolean {
         val bitmap = decode(context, source, maxEdge) ?: return false
@@ -22,12 +40,18 @@ object AppearanceStore {
         if (scaled !== bitmap) bitmap.recycle()
         val target = file(context, name)
         val temp = File(target.parentFile, "$name.tmp")
+        val format = avatarCompressFormatForFileName(name)
+        val quality = avatarCompressQualityForFileName(name)
         return try {
             FileOutputStream(temp).use { out ->
-                if (!scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)) return false
+                if (!scaled.compress(format, quality, out)) return false
             }
             if (target.exists() && !target.delete()) return false
-            temp.renameTo(target)
+            val renamed = temp.renameTo(target)
+            if (renamed && name == AVATAR_FILE) {
+                file(context, LEGACY_AVATAR_FILE).delete()
+            }
+            renamed
         } finally {
             scaled.recycle()
             if (temp.exists()) temp.delete()
@@ -52,18 +76,32 @@ object AppearanceStore {
             }.getOrNull()
             if (decoded != null) return decoded
         }
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(source)?.use { input ->
+                ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             ?: return null
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val sample = sampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
-        return context.contentResolver.openInputStream(source)?.use {
+        val decoded = context.contentResolver.openInputStream(source)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: return null
+        return if (exifOrientationNeedsTransform(orientation)) {
+            ChatImageCompress.applyOrientation(decoded, orientation)
+        } else {
+            decoded
         }
     }
 
     fun clear(context: Context, name: String) {
         file(context, name).delete()
+        if (name == AVATAR_FILE || name == LEGACY_AVATAR_FILE) {
+            file(context, AVATAR_FILE).delete()
+            file(context, LEGACY_AVATAR_FILE).delete()
+        }
     }
 
     private fun sampleSize(width: Int, height: Int, maxEdge: Int): Int {
@@ -83,4 +121,29 @@ object AppearanceStore {
             true,
         )
     }
+}
+
+internal fun exifOrientationNeedsTransform(orientation: Int): Boolean = orientation in 2..8
+
+internal fun nextAppearanceVersion(currentVersion: Long, nowMs: Long = System.currentTimeMillis()): Long =
+    max(currentVersion + 1L, nowMs)
+
+internal fun avatarCompressFormatForFileName(fileName: String): Bitmap.CompressFormat =
+    if (fileName.trim().lowercase().endsWith(".png")) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+
+internal fun avatarCompressQualityForFileName(fileName: String): Int =
+    if (fileName.trim().lowercase().endsWith(".png")) 100 else 85
+
+internal fun resolveAvatarFile(dir: File, preferredName: String): File? {
+    val trimmed = preferredName.trim()
+    if (trimmed.isEmpty()) return null
+    val preferred = File(dir, trimmed)
+    if (preferred.exists()) return preferred
+    if (trimmed == AppearanceStore.AVATAR_FILE || trimmed == AppearanceStore.LEGACY_AVATAR_FILE) {
+        val png = File(dir, AppearanceStore.AVATAR_FILE)
+        if (png.exists()) return png
+        val jpg = File(dir, AppearanceStore.LEGACY_AVATAR_FILE)
+        if (jpg.exists()) return jpg
+    }
+    return null
 }

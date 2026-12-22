@@ -36,10 +36,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverLeaf
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.CloverTheme
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -155,6 +152,7 @@ fun CloverMark(
         )
         animated
     }
+    val colors = CloverTheme.colors
     Canvas(
         modifier
             .size(size)
@@ -168,7 +166,7 @@ fun CloverMark(
         geometry.leaves.forEachIndexed { index, leaf ->
             rotate(degrees = leaf.rotationDegrees, pivot = leaf.center) {
                 drawOval(
-                    color = if (still || index == active) CloverAccent else CloverLeaf,
+                    color = if (still || index == active) colors.accent else colors.leaf,
                     topLeft = Offset(
                         leaf.center.x - leaf.size.width / 2f,
                         leaf.center.y - leaf.size.height / 2f,
@@ -178,7 +176,7 @@ fun CloverMark(
             }
         }
         drawLine(
-            color = CloverAccent,
+            color = colors.accent,
             start = center,
             end = geometry.stemEnd,
             strokeWidth = this.size.minDimension * 0.06f,
@@ -204,7 +202,7 @@ fun StartupReconcileBar(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         CloverMark(size = 18.dp)
-        Text(phase, color = CloverText2, style = MaterialTheme.typography.bodySmall)
+        Text(phase, color = CloverTheme.colors.textSecondary, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -242,10 +240,11 @@ fun StartupWait(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        val colors = CloverTheme.colors
         CloverMark(size = 42.dp, animate = !timedOut)
-        Text(spoken, color = CloverText2, style = MaterialTheme.typography.bodyMedium)
+        Text(spoken, color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
         if (!timedOut) {
-            Text(next, color = CloverText3, style = MaterialTheme.typography.bodySmall)
+            Text(next, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
         } else {
             onTimedOut?.invoke()
         }

@@ -611,4 +611,15 @@ class ChatTimelineTest {
         assertTrue(surfaceStaysLive(emptyList(), "a", wasLive = true))
         assertFalse(surfaceStaysLive(emptyList(), "a", wasLive = false))
     }
+
+    @Test
+    fun outerFoldLocalizesKnownRuntimePhaseLabels() {
+        assertEquals("正在回复", outerProcessLabel("Preparing response", null, isResponding = true, isLatestProcess = true))
+        assertEquals("正在思考", outerProcessLabel("Thinking through the request", null, isResponding = true, isLatestProcess = true))
+        assertEquals("正在执行", outerProcessLabel("Working on your request", null, isResponding = true, isLatestProcess = true))
+        assertEquals("正在整理工具结果", outerProcessLabel("Reviewing tool results", null, isResponding = true, isLatestProcess = true))
+        assertEquals("正在分析请求", outerProcessLabel("Analyzing the request", null, isResponding = true, isLatestProcess = true))
+        assertEquals("请求失败", outerProcessLabel(null, "Request failed", isResponding = false, isLatestProcess = true))
+        assertEquals("已回复", outerProcessLabel(null, "complete", isResponding = false, isLatestProcess = true))
+    }
 }

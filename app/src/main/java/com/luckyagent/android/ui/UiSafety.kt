@@ -52,8 +52,8 @@ internal fun dedupeSessions(sessions: List<RuntimeSession>): List<RuntimeSession
 
 /** Fixed drawer categories. Membership comes only from agent_role, never from project or title. */
 internal const val SESSION_GROUP_PINNED = "置顶"
-internal const val SESSION_GROUP_DELEGATED = "Delegated"
-internal const val SESSION_GROUP_WORKER = "Worker"
+internal const val SESSION_GROUP_DELEGATED = "委托任务"
+internal const val SESSION_GROUP_WORKER = "后台节点"
 internal const val SESSION_GROUP_UNSORTED = "未分类"
 
 internal enum class FixedSessionRole {

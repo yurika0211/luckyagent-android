@@ -7,13 +7,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -24,13 +21,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -40,14 +37,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import com.luckyagent.android.ui.theme.*
+import com.luckyagent.android.ui.theme.CloverTheme
 
 /** Native Markdown and HTML fragments share one rich-text painter in every context. */
 @Composable
 fun MarkdownText(
     markdown: String,
-    color: Color = CloverText,
+    color: Color = CloverTheme.colors.text,
     modifier: Modifier = Modifier,
     imageHeaders: Map<String, String> = emptyMap(),
     imageBaseUrl: String = "",
@@ -149,7 +147,7 @@ private fun MarkdownBlock(
                 is MdBlock.Image -> MarkdownImage(block.source, block.alt, imageHeaders, imageBaseUrl)
                 is MdBlock.Table -> {
                     val widths = remember(block.rows, block.alignments.size) {
-                        markdownTableColumnWidths(block.rows, block.alignments.size)
+                        markdownTableDisplayColumnWidths(block.rows, block.alignments.size)
                     }
                     MarkdownTable(
                         block = block,
@@ -161,7 +159,7 @@ private fun MarkdownBlock(
                     )
                 }
                 MdBlock.IncompleteTable -> Unit
-                is MdBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 10.dp), color = CloverLine)
+                is MdBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 10.dp), color = CloverTheme.colors.border)
                 is MdBlock.Math -> if (active) {
                     LatexView(block.latex, block.display, color, Modifier.fillMaxWidth())
                 } else {
@@ -213,6 +211,22 @@ internal fun markdownTableColumnWidthDp(rows: List<List<String>>, column: Int): 
 internal fun markdownTableColumnWidths(rows: List<List<String>>, columns: Int): List<Dp> =
     List(columns) { col -> markdownTableColumnWidthDp(rows, col).dp }
 
+/**
+ * Bounded display widths for Markdown tables so long CJK/URL cells wrap nicely
+ * instead of spanning multiple screens horizontally.
+ */
+internal fun markdownTableDisplayColumnWidthDp(rows: List<List<String>>, column: Int): Int =
+    markdownTableColumnWidthDp(rows, column).coerceIn(72, 200)
+
+internal fun markdownTableDisplayColumnWidths(rows: List<List<String>>, columns: Int): List<Dp> =
+    List(columns.coerceAtLeast(0)) { col -> markdownTableDisplayColumnWidthDp(rows, col).dp }
+
+internal fun markdownTableTotalWidthDp(widths: List<Dp>, dividerDp: Dp = 1.dp): Dp =
+    tableTotalWidthDp(widths, dividerDp)
+
+internal fun codeBlockNeedsHorizontalScroll(source: String, thresholdChars: Int = 36): Boolean =
+    source.lineSequence().any { it.length > thresholdChars }
+
 /** Latin letters count as 1. CJK and fullwidth count as 2. */
 internal fun markdownTableDisplayUnits(text: String): Int {
     var units = 0
@@ -251,37 +265,42 @@ private fun MarkdownTable(
     imageBaseUrl: String,
     richNodes: Map<String, List<HtmlNode>>,
 ) {
-    val grid = CloverLine
-    Column(
+    val cloverColors = CloverTheme.colors
+    val grid = cloverColors.border
+    val totalWidthDp = markdownTableTotalWidthDp(widths)
+    val shape = RoundedCornerShape(8.dp)
+    Box(
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(vertical = 4.dp)
-            .drawBehind {
-                val stroke = 1.dp.toPx()
-                drawRect(grid, style = Stroke(width = stroke))
-            },
+            .padding(vertical = 4.dp),
     ) {
-        block.rows.forEachIndexed { row, cells ->
-            Row {
+        Column(
+            Modifier
+                .width(totalWidthDp)
+                .clip(shape)
+                .border(1.dp, grid, shape),
+        ) {
+            block.rows.forEachIndexed { row, cells ->
+                if (row > 0) {
+                    HorizontalDivider(
+                        modifier = Modifier.width(totalWidthDp),
+                        thickness = 1.dp,
+                        color = grid,
+                    )
+                }
                 val count = maxOf(cells.size, widths.size)
-                for (col in 0 until count) {
+                TableRowWithDividers(
+                    cellCount = count,
+                    dividerColor = grid,
+                    modifier = if (row == 0) Modifier.background(cloverColors.surfaceAlt) else Modifier,
+                ) { col ->
                     val cell = cells.getOrNull(col).orEmpty()
-                    val width = widths.getOrElse(col) { 64.dp }
+                    val width = widths.getOrElse(col) { 72.dp }
                     Box(
                         Modifier
-                            .widthIn(min = width, max = width)
-                            .drawBehind {
-                                val stroke = 1.dp.toPx()
-                                if (col > 0) {
-                                    drawLine(grid, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = stroke)
-                                }
-                                if (row > 0) {
-                                    drawLine(grid, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = stroke)
-                                }
-                            }
-                            .padding(8.dp)
-                            .clipToBounds(),
+                            .width(width)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         RichMarkdownText(
                             cell,
@@ -290,7 +309,7 @@ private fun MarkdownTable(
                             headers = imageHeaders,
                             precomputedNodes = richNodes[cell],
                             softWrap = true,
-                            overflow = TextOverflow.Ellipsis,
+                            overflow = TextOverflow.Clip,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = color,
                                 fontWeight = if (row == 0) FontWeight.SemiBold else FontWeight.Normal,
@@ -310,59 +329,72 @@ private fun MarkdownTable(
 
 @Composable
 private fun HeavyBlockPlaceholder(label: String) {
+    val cloverColors = CloverTheme.colors
     Text(
         label,
-        color = CloverText2,
+        color = cloverColors.textSecondary,
         style = MaterialTheme.typography.bodySmall,
         maxLines = 2,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .background(CloverBgSide, RoundedCornerShape(8.dp))
+            .background(cloverColors.surfaceAlt, RoundedCornerShape(8.dp))
             .padding(10.dp),
     )
 }
 
 @Composable
 internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: String = "") {
-    // A horizontal scroller is only worth it when a line can actually overflow.
-    // Short fences used to pay for one on every block.
-    val wide = source.lineSequence().any { it.length > 72 }
+    val wide = codeBlockNeedsHorizontalScroll(source, 36)
     val scroll = if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier
     val clipboard = LocalClipboardManager.current
     var copied by remember(source) { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+    val cloverColors = CloverTheme.colors
     val shape = MaterialTheme.shapes.small
     Column(
         modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
             .clip(shape)
-            .background(colors.surfaceVariant)
-            .border(1.dp, colors.outline, shape),
+            .background(cloverColors.codeBg)
+            .border(1.dp, cloverColors.codeBorder, shape),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 2.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 if (lang.isBlank()) "代码" else lang,
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                color = cloverColors.codeFg.copy(alpha = 0.72f),
                 modifier = Modifier.weight(1f),
             )
-            IconButton(
+            TextButton(
                 onClick = {
                     clipboard.setText(AnnotatedString(source))
                     copied = true
                 },
-                modifier = Modifier.size(32.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.heightIn(min = 32.dp),
             ) {
+                val copyTint = if (copied) cloverColors.leaf else cloverColors.codeFg.copy(alpha = 0.78f)
                 Icon(
                     if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
                     contentDescription = if (copied) "已复制" else "复制代码",
-                    tint = if (copied) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(15.dp),
+                    tint = copyTint,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    if (copied) "已复制" else "复制",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = copyTint,
                 )
             }
         }
@@ -371,7 +403,7 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: Strin
                 source,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = FontFamily.Monospace,
-                    color = colors.onSurface,
+                    color = cloverColors.codeFg,
                     lineHeight = 20.sp,
                 ),
                 modifier = Modifier
@@ -418,18 +450,27 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
             contentDescription = alt,
             onError = { failed = true },
             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 480.dp).padding(vertical = 6.dp))
-        else -> Text(alt.ifBlank { "图片无法加载" }, style = MaterialTheme.typography.bodySmall, color = CloverText2)
+        else -> Text(alt.ifBlank { "图片无法加载" }, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary)
     }
 }
 
 @Composable
-internal fun htmlColorPalette(): Map<String, Color> = mapOf(
-    "accent" to MaterialTheme.colorScheme.primary,
-    "muted" to MaterialTheme.colorScheme.onSurfaceVariant,
-    "success" to CloverAccent,
-    "warning" to CloverWarning,
-    "error" to MaterialTheme.colorScheme.error,
-)
+internal fun htmlColorPalette(): Map<String, Color> {
+    val colors = CloverTheme.colors
+    val isDark = CloverTheme.isDark
+    return mapOf(
+        "text" to colors.text,
+        "surface" to colors.surface,
+        "accent" to colors.accent,
+        "muted" to colors.textSecondary,
+        "success" to colors.success,
+        "warning" to colors.warning,
+        "error" to colors.danger,
+        "info" to colors.info,
+        "codeBg" to colors.accentSoft.copy(alpha = if (isDark) 0.55f else 0.75f),
+        "markBg" to if (isDark) Color(0x40D9A338) else Color(0x55FFE082),
+    )
+}
 
 @Composable
 private fun RichMarkdownText(
@@ -490,31 +531,58 @@ internal fun LinkedText(
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
-    if (text.getStringAnnotations("url", 0, text.length).isEmpty()) {
+    val links = text.getStringAnnotations("url", 0, text.length)
+    if (links.isEmpty()) {
         Text(text, style = style, color = color, modifier = modifier, softWrap = softWrap, overflow = overflow)
     } else {
         val handler = LocalUriHandler.current
         var browserUrl by remember { mutableStateOf<String?>(null) }
         browserUrl?.let { InAppBrowser(it) { browserUrl = null } }
-        val pages = text.getStringAnnotations("url", 0, text.length).map { it.item }.distinct()
-        pages.forEach { page ->
-            if (inAppBrowserUrl(page) != null && text.text.trim() == page) {
-                LinkPreviewCard(page) { browserUrl = page }
+        val openLink by rememberUpdatedState { url: String ->
+            val page = inAppBrowserUrl(url)
+            if (page != null) browserUrl = page else runCatching { handler.openUri(url) }
+        }
+        val annotatedWithLinks = remember(text) {
+            buildAnnotatedString {
+                append(text)
+                links.forEach { range ->
+                    addLink(
+                        clickable = LinkAnnotation.Clickable(
+                            tag = range.item,
+                            styles = null,
+                            linkInteractionListener = { openLink(range.item) },
+                        ),
+                        start = range.start,
+                        end = range.end,
+                    )
+                }
             }
         }
-        ClickableText(
-            text,
-            style = style.copy(color = color),
-            modifier = modifier,
-            softWrap = softWrap,
-            overflow = overflow,
-            onClick = { offset ->
-                text.getStringAnnotations("url", offset, offset).firstOrNull()?.let { link ->
-                    val page = inAppBrowserUrl(link.item)
-                    if (page != null) browserUrl = page else runCatching { handler.openUri(link.item) }
+        val pages = links.map { it.item }.distinct()
+        val hasCards = pages.any { page -> inAppBrowserUrl(page) != null && text.text.trim() == page }
+        if (hasCards) {
+            Column(modifier) {
+                pages.forEach { page ->
+                    if (inAppBrowserUrl(page) != null && text.text.trim() == page) {
+                        LinkPreviewCard(page) { browserUrl = page }
+                    }
                 }
-            },
-        )
+                Text(
+                    text = annotatedWithLinks,
+                    style = style.copy(color = color),
+                    softWrap = softWrap,
+                    overflow = overflow,
+                )
+            }
+        } else {
+            Text(
+                text = annotatedWithLinks,
+                style = style.copy(color = color),
+                softWrap = softWrap,
+                overflow = overflow,
+                modifier = modifier,
+            )
+        }
     }
 }
 

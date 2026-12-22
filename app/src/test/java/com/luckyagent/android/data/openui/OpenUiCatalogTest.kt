@@ -477,4 +477,21 @@ class OpenUiCatalogTest {
         assertEquals("List", delta?.nodes?.single()?.type)
         assertTrue(delta?.nodes?.single()?.props?.containsKey("items") == true)
     }
+
+    @Test
+    fun pieHitRejectsCornersOutsideCircleAndSupportsRightAxisAndMixScatter() {
+        val pieSlices = listOf(listOf(1f, 1f, 2f))
+        assertNull(openUiChartHit("pie", 1, 3, 0.05f, 0.05f, pieSlices))
+        assertEquals(0 to 0, openUiChartHit("pie", 1, 3, 0.55f, 0.25f, pieSlices))
+        assertEquals(0 to 2, openUiChartHit("pie", 1, 3, 0.25f, 0.50f, pieSlices))
+
+        val dualValues = listOf(listOf(1000f, 0f), listOf(0f, 10f))
+        val yAxes = listOf("left", "right")
+        assertEquals(1 to 1, openUiChartHit("line", 2, 2, 0.85f, 0.08f, dualValues, yAxes = yAxes))
+
+        val mixKinds = listOf("scatter", "line")
+        val mixValues = listOf(listOf(2f, 9f), listOf(8f, 1f))
+        val mixXs = listOf(listOf(10f, 90f), emptyList())
+        assertEquals(0 to 1, openUiChartMixHit(mixKinds, 2, 0.88f, 0.12f, mixValues, mixXs))
+    }
 }
