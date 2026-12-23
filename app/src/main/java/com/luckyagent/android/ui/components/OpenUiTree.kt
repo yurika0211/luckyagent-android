@@ -116,6 +116,7 @@ import com.luckyagent.android.data.openui.tableGrid
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.IonPalette
 import com.luckyagent.android.ui.theme.ionPalette
+import com.luckyagent.android.ui.theme.tabularDigits
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -324,7 +325,11 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
                         Text(
                             cells.getOrNull(col).orEmpty() + mark,
                             color = if (header && sortColumn == col && sortMode != OpenUiTableSortMode.None) ion.clayEmphasis else if (header) ion.text3 else ion.text,
-                            style = if (header) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+                            style = when {
+                                header -> MaterialTheme.typography.labelSmall
+                                numeric[col] -> MaterialTheme.typography.bodySmall.tabularDigits()
+                                else -> MaterialTheme.typography.bodySmall
+                            },
                             fontWeight = if (header) FontWeight.Medium else FontWeight.Normal,
                             textAlign = if (numeric[col] && !header) TextAlign.End else TextAlign.Start,
                             maxLines = 4,
@@ -582,7 +587,7 @@ private fun OpenUiChart(
                 Text(
                     readout.orEmpty(),
                     color = ion.clayEmphasis,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -849,9 +854,9 @@ private fun OpenUiChartCanvas(
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.End,
             ) {
-                Text(chartTickLabel(leftMax, unit), color = ion.text3, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End, maxLines = 1)
-                Text(formatChartTick(mid), color = ion.text3, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End, maxLines = 1)
-                Text(formatChartTick(leftMin), color = ion.text3, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End, maxLines = 1)
+                Text(chartTickLabel(leftMax, unit), color = ion.text3, style = MaterialTheme.typography.labelSmall.tabularDigits(), textAlign = TextAlign.End, maxLines = 1)
+                Text(formatChartTick(mid), color = ion.text3, style = MaterialTheme.typography.labelSmall.tabularDigits(), textAlign = TextAlign.End, maxLines = 1)
+                Text(formatChartTick(leftMin), color = ion.text3, style = MaterialTheme.typography.labelSmall.tabularDigits(), textAlign = TextAlign.End, maxLines = 1)
             }
         }
         Canvas(

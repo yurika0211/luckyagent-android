@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -40,7 +41,10 @@ import com.luckyagent.android.ui.components.HideSessionCardDialog
 import com.luckyagent.android.ui.components.MemoryGraphPanel
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.tabularDigits
 import kotlinx.coroutines.delay
 
 @Composable
@@ -91,20 +95,19 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
         }.distinct().mapNotNull { id -> nodes.firstOrNull { it.id == id } }.sortedByDescending { it.degree ?: 0 }
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item(key = "header") {
-            ScreenHeader(
-                eyebrow = "知识库",
-                title = appDestinationTitle(com.luckyagent.android.ui.AppDestination.Memory),
-                subtitle = "已连接电脑上的知识图谱和召回",
-                onBack = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
-                actions = { IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Refresh, "刷新") } },
-            )
-        }
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(
+            eyebrow = "知识库",
+            title = appDestinationTitle(com.luckyagent.android.ui.AppDestination.Memory),
+            subtitle = "已连接电脑上的知识图谱和召回",
+            onBack = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
+            actions = { IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Refresh, "刷新") } },
+        )
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = rememberScreenContentPadding(horizontal = 0.dp, top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
         item(key = "stats") {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatPill("展示节点", nodes.size.toString())
@@ -157,7 +160,7 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
                     Text(
                         "${if (playhead == 0) "起点" else "第 $playhead 跳"} / 共 $maxDepth 跳 · 已触达 ${revealedDepth.size}",
                         color = CloverTheme.colors.textTertiary,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.tabularDigits(),
                     )
                 }
             }
@@ -208,9 +211,11 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
             }
         }
         memoryRecallItems(state, vm)
+        }
     }
     if (liveDialog) AlertDialog(
         onDismissRequest = { liveDialog = false },
+        shape = RoundedCornerShape(CloverRadii.Sheet),
         title = { Text("实时召回轨迹") },
         text = {
             if (state.memoryLiveTraces.isEmpty()) Text("暂未观测到实时召回记录。在对话中提出涉及记忆的问题后会显示在这里。")
@@ -219,7 +224,7 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
                     TextButton(onClick = { vm.selectMemoryTrace(item.trace); selectedId = null; liveDialog = false }) {
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
                             Text(item.trace.query.ifBlank { "(空查询)" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("命中 ${item.trace.results.size} 条 · 深度 ${item.trace.graphDepth} · ${relativeTime(item.receivedAt)}", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                            Text("命中 ${item.trace.results.size} 条 · 深度 ${item.trace.graphDepth} · ${relativeTime(item.receivedAt)}", style = MaterialTheme.typography.labelSmall.tabularDigits(), color = CloverTheme.colors.textTertiary)
                         }
                     }
                 }
@@ -233,12 +238,13 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
 private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, neighbors: List<MemoryGraphNode>, onSelect: (String) -> Unit, modifier: Modifier = Modifier, bounded: Boolean = false) {
     val colors = CloverTheme.colors
     var showAllNeighbors by remember(node?.id) { mutableStateOf(false) }
+    val panelShape = RoundedCornerShape(CloverRadii.Card)
     Column(
         modifier
-            .shadow(2.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
+            .shadow(2.dp, panelShape)
+            .clip(panelShape)
             .background(colors.surface)
-            .border(1.dp, colors.border, RoundedCornerShape(20.dp))
+            .border(1.dp, colors.border, panelShape)
             .then(if (bounded) Modifier.verticalScroll(rememberScrollState()) else Modifier)
             .padding(16.dp),
     ) {
@@ -257,7 +263,7 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
             node.tier?.let { DetailValue("层级", it) }
             node.importance?.let { DetailValue("重要度", "%.2f".format(it)) }
             if (node.resolved == false) DetailValue("状态", "暂无笔记内容")
-            node.path?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary, modifier = Modifier.padding(vertical = 5.dp)) }
+            node.path?.let { Text(it, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textTertiary, modifier = Modifier.padding(vertical = 5.dp)) }
             FlowTags(node.tags)
         } else Text("未出现在当前图谱视图中", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
         if (traceNode != null) {
@@ -272,7 +278,7 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
             Column {
                 (if (showAllNeighbors) neighbors.take(40) else neighbors.take(6)).forEach { neighbor -> TextButton(onClick = { onSelect(neighbor.id) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                     Text(neighbor.title ?: neighbor.id, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start)
-                    Text("${neighbor.degree ?: 0}", color = colors.textTertiary)
+                    Text("${neighbor.degree ?: 0}", style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
                 } }
                 if (neighbors.size > 6) TextButton(onClick = { showAllNeighbors = !showAllNeighbors }) {
                     Text(if (showAllNeighbors) "收起部分" else "展开剩余 ${neighbors.size - 6} 个")
@@ -287,7 +293,7 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
     val colors = CloverTheme.colors
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, color = colors.textTertiary, style = MaterialTheme.typography.labelSmall)
-        Text(value, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, style = MaterialTheme.typography.labelSmall.tabularDigits(), fontWeight = FontWeight.Medium, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -339,7 +345,7 @@ private fun LazyListScope.memoryRecallItems(state: AppUiState, vm: AppViewModel)
             modifier = Modifier.weight(1f),
         )
         IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Search, contentDescription = "召回") }
-        Text("共 $count 条", style = MaterialTheme.typography.titleSmall, color = colors.textSecondary)
+        Text("共 $count 条", style = MaterialTheme.typography.titleSmall.tabularDigits(), color = colors.textSecondary)
     }
 }
 
@@ -356,7 +362,7 @@ private fun relativeTime(time: Long): String {
     val colors = CloverTheme.colors
     Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
+        Text(value, style = MaterialTheme.typography.titleMedium.tabularDigits(), fontWeight = FontWeight.SemiBold, color = colors.text)
     }
 }
 
@@ -397,6 +403,6 @@ internal fun memoryCardKey(entry: MemoryEntry, index: Int): String {
                 entry.tags.forEach { MetaChip(it) }; entry.stateKey?.let { MetaChip("$it=${entry.stateValue ?: "?"}") }
             }
         }
-        entry.id?.let { Text(it.take(12), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary) }
+        entry.id?.let { Text(it.take(12), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textTertiary) }
     }
 }

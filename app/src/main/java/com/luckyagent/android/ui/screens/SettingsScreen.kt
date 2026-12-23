@@ -2,11 +2,12 @@ package com.luckyagent.android.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,9 +19,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.rememberScrollState
@@ -49,6 +52,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +63,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalConfiguration
@@ -68,6 +74,7 @@ import com.luckyagent.android.data.api.SocketState
 import com.luckyagent.android.data.settings.AppearanceStore
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.data.settings.RuntimeEndpoint
+import com.luckyagent.android.data.settings.normalizeFontFamily
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
@@ -79,19 +86,28 @@ import androidx.core.content.ContextCompat
 import com.luckyagent.android.data.notification.ChatNotificationHelper
 import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.CloverSegmentedRow
-import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.DetailDisclosure
+import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
+import com.luckyagent.android.ui.components.LocalHasWallpaper
+import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.cloverImageOutline
 import com.luckyagent.android.ui.components.rememberAppearanceFile
+import com.luckyagent.android.ui.components.rememberCloverHaptics
+import com.luckyagent.android.ui.components.shouldTriggerSliderTick
+import com.luckyagent.android.ui.components.sliderHapticBucket
 import com.luckyagent.android.ui.components.socketStateLabel
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.normalizeThemeMode
+import com.luckyagent.android.ui.theme.tabularDigits
 
 @Composable
 fun SettingsScreen(
     state: AppUiState,
     vm: AppViewModel,
+    navigationOpen: Boolean = false,
     onBack: (() -> Unit)? = null,
     onScan: () -> Unit = {},
     onPickQrImage: () -> Unit = {},
@@ -100,7 +116,18 @@ fun SettingsScreen(
     val colors = CloverTheme.colors
     val useTwoColumns = LocalConfiguration.current.screenWidthDp >= 1000
     var showDetails by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showDetails) { showDetails = false }
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(showDetails) {
+        if (!showDetails) backProgress = 0f
+    }
+    PredictiveBackHandler(enabled = showDetails && !navigationOpen) { progress ->
+        try {
+            progress.collect { event -> backProgress = event.progress }
+            showDetails = false
+        } finally {
+            backProgress = 0f
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -110,31 +137,63 @@ fun SettingsScreen(
                 eyebrow = "连接与外观",
                 title = appDestinationTitle(AppDestination.Settings),
                 subtitle = "此设备的连接、外观与通知",
-                onBack = onBack,
+                onBack = if (showDetails) ({ showDetails = false }) else onBack,
             )
 
-            if (!showDetails) {
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    SettingsConnectionSummary(s, state.socketState, onOpen = { showDetails = true })
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(LocalContentHorizontalInsets.current)
+                    .graphicsLayer {
+                        if (backProgress > 0f) {
+                            val s = 1f - backProgress * 0.04f
+                            scaleX = s
+                            scaleY = s
+                            translationX = backProgress * 20.dp.toPx()
+                        }
+                    },
+            ) {
+                if (!showDetails) {
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        SettingsConnectionSummary(s, state.socketState, onOpen = { showDetails = true })
+                    }
+                    Spacer(Modifier.navigationBarsPadding().height(24.dp))
+                    return@Column
                 }
-                Spacer(Modifier.height(24.dp))
-                return@Column
-            }
 
-            if (useTwoColumns) {
-                Row(
-                    Modifier.padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1.25f)) {
+                if (useTwoColumns) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1.25f)) {
+                            SettingsSectionTitle("连接")
+                            StandaloneConnectionCard(state, s, vm)
+                            Spacer(Modifier.height(12.dp))
+                            SettingsEndpointCard(s, vm, onScan, onPickQrImage)
+                            Spacer(Modifier.height(12.dp))
+                            SettingsSessionCard(s, vm, state.hiddenSessionCards.size)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SettingsSectionTitle("状态与外观")
+                            SettingsLiveCard(state, vm)
+                            SettingsAppearanceCard(state, vm)
+                            SettingsSectionTitle("通知与版本")
+                            SettingsNotificationsCard(state, vm)
+                            SettingsPerformanceDiagnosticsCard(state, vm)
+                            SettingsUpdateCard(state, vm)
+                            SettingsAboutCard()
+                        }
+                    }
+                } else {
+                    Column(
+                        Modifier.padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         SettingsSectionTitle("连接")
                         StandaloneConnectionCard(state, s, vm)
-                        Spacer(Modifier.height(12.dp))
                         SettingsEndpointCard(s, vm, onScan, onPickQrImage)
-                        Spacer(Modifier.height(12.dp))
                         SettingsSessionCard(s, vm, state.hiddenSessionCards.size)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SettingsSectionTitle("状态与外观")
                         SettingsLiveCard(state, vm)
                         SettingsAppearanceCard(state, vm)
@@ -145,26 +204,8 @@ fun SettingsScreen(
                         SettingsAboutCard()
                     }
                 }
-            } else {
-                Column(
-                    Modifier.padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    SettingsSectionTitle("连接")
-                    StandaloneConnectionCard(state, s, vm)
-                    SettingsEndpointCard(s, vm, onScan, onPickQrImage)
-                    SettingsSessionCard(s, vm, state.hiddenSessionCards.size)
-                    SettingsSectionTitle("状态与外观")
-                    SettingsLiveCard(state, vm)
-                    SettingsAppearanceCard(state, vm)
-                    SettingsSectionTitle("通知与版本")
-                    SettingsNotificationsCard(state, vm)
-                    SettingsPerformanceDiagnosticsCard(state, vm)
-                    SettingsUpdateCard(state, vm)
-                    SettingsAboutCard()
-                }
+                Spacer(Modifier.navigationBarsPadding().height(24.dp))
             }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -190,7 +231,7 @@ private fun SettingsConnectionSummary(
         Text("连接", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
         Text("地址、密钥和外观先收着。打开详细设置后再改。", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         Text(host, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(url, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(url, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), maxLines = 2, overflow = TextOverflow.Ellipsis)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -266,6 +307,8 @@ private fun SettingsSectionTitle(title: String) {
 @Composable
 private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
     val colors = CloverTheme.colors
+    val haptics = rememberCloverHaptics()
+    val hasWallpaper = LocalHasWallpaper.current
     val s = state.settings
     val backgroundPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
@@ -308,15 +351,37 @@ private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
             if (background != null) TextButton(onClick = { vm.setChatBackground(null) }) { Text("恢复默认") }
         }
         if (background != null) {
-            Text("遮罩 ${s.chatBackgroundDim}", color = colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+            Text(
+                "遮罩 ${s.chatBackgroundDim}%",
+                color = colors.textTertiary,
+                style = MaterialTheme.typography.labelSmall.tabularDigits(),
+            )
+            var dimBucket by remember {
+                mutableIntStateOf(sliderHapticBucket(s.chatBackgroundDim.toFloat()))
+            }
             androidx.compose.material3.Slider(
                 value = s.chatBackgroundDim.toFloat(),
-                onValueChange = { vm.setChatBackgroundDim(it.toInt()) },
+                onValueChange = { raw ->
+                    val nextBucket = sliderHapticBucket(raw)
+                    if (shouldTriggerSliderTick(dimBucket, nextBucket)) {
+                        dimBucket = nextBucket
+                        haptics.tick()
+                    }
+                    vm.setChatBackgroundDim(raw.toInt())
+                },
                 valueRange = 0f..70f,
             )
         }
         Text("组件透明度", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.text)
-        Text("0 全透明，100 不透明。拖动后立刻生效。", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (hasWallpaper) {
+                "0 全透明，100 不透明。拖动后立刻生效。"
+            } else {
+                "当前未设背景，顶栏和卡片保持纯色纸面质感；设置背景后按以下透明度显示。"
+            },
+            color = colors.textSecondary,
+            style = MaterialTheme.typography.bodySmall,
+        )
         OpacitySlider("输入条", s.composerOpacity) { value -> vm.updateSettings { it.copy(composerOpacity = value) } }
         OpacitySlider("消息气泡", s.bubbleOpacity) { value -> vm.updateSettings { it.copy(bubbleOpacity = value) } }
         OpacitySlider("顶栏", s.chromeOpacity) { value -> vm.updateSettings { it.copy(chromeOpacity = value) } }
@@ -325,19 +390,55 @@ private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
         OpacitySlider("回顾", s.recapOpacity) { value -> vm.updateSettings { it.copy(recapOpacity = value) } }
         Text("阅读字体", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.text)
         Text(
-            "使用 Android 内置的 Noto CJK 字体，不联网下载。衬线体更适合长文本阅读。",
+            "使用 Android 内置字体，不联网下载。界面按钮保持无衬线体，正文可按习惯切换。",
             color = colors.textSecondary,
             style = MaterialTheme.typography.bodySmall,
         )
         CloverSegmentedRow(
-            options = listOf("serif" to "典雅衬线", "sans" to "现代无衬线"),
-            selected = if (s.fontFamily == "sans") "sans" else "serif",
+            options = listOf("serif" to "典雅衬线", "sans" to "现代无衬线", "mono" to "等宽代码"),
+            selected = normalizeFontFamily(s.fontFamily),
             onSelect = { font -> vm.updateSettings { it.copy(fontFamily = font) } },
         )
-        Text("字号 ${(s.fontScale * 100).toInt()}%", color = colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(CloverRadii.Nested))
+                .background(colors.surfaceAlt)
+                .border(1.dp, colors.border.copy(alpha = 0.65f), RoundedCornerShape(CloverRadii.Nested))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "CHROME · 界面无衬线",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "正文阅读示例：山风穿过四叶草的叶脉，数字 0123456789 清晰落定。",
+                    style = CloverTheme.prose.body.tabularDigits(),
+                    color = colors.text,
+                )
+            }
+        }
+        Text(
+            "字号 ${(s.fontScale * 100).toInt()}%",
+            color = colors.textTertiary,
+            style = MaterialTheme.typography.labelSmall.tabularDigits(),
+        )
+        var scaleBucket by remember {
+            mutableIntStateOf(sliderHapticBucket(s.fontScale * 100f))
+        }
         androidx.compose.material3.Slider(
             value = s.fontScale,
-            onValueChange = { value -> vm.updateSettings { it.copy(fontScale = value) } },
+            onValueChange = { value ->
+                val nextBucket = sliderHapticBucket(value * 100f)
+                if (shouldTriggerSliderTick(scaleBucket, nextBucket)) {
+                    scaleBucket = nextBucket
+                    haptics.tick()
+                }
+                vm.updateSettings { it.copy(fontScale = value) }
+            },
             valueRange = 0.85f..1.35f,
             steps = 0,
         )
@@ -360,10 +461,23 @@ private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
 
 @Composable
 private fun OpacitySlider(label: String, value: Int, onChange: (Int) -> Unit) {
-    Text("$label $value", color = CloverTheme.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+    val haptics = rememberCloverHaptics()
+    var lastBucket by remember { mutableIntStateOf(sliderHapticBucket(value.toFloat())) }
+    Text(
+        "$label $value%",
+        color = CloverTheme.colors.textTertiary,
+        style = MaterialTheme.typography.labelSmall.tabularDigits(),
+    )
     androidx.compose.material3.Slider(
         value = value.toFloat(),
-        onValueChange = { onChange(it.toInt().coerceIn(0, 100)) },
+        onValueChange = { raw ->
+            val nextBucket = sliderHapticBucket(raw)
+            if (shouldTriggerSliderTick(lastBucket, nextBucket)) {
+                lastBucket = nextBucket
+                haptics.tick()
+            }
+            onChange(raw.toInt().coerceIn(0, 100))
+        },
         valueRange = 0f..100f,
     )
 }
@@ -377,12 +491,13 @@ private fun AppearancePreview(
 ) {
     val colors = CloverTheme.colors
     val context = LocalContext.current
+    val previewShape = RoundedCornerShape(CloverRadii.Nested)
     Box(
         Modifier
             .size(72.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(previewShape)
             .background(colors.surfaceAlt)
-            .border(1.dp, colors.border, RoundedCornerShape(12.dp)),
+            .cloverImageOutline(previewShape),
         contentAlignment = Alignment.TopEnd,
     ) {
         if (background != null) {
@@ -399,7 +514,7 @@ private fun AppearancePreview(
                 .size(22.dp)
                 .clip(CircleShape)
                 .background(colors.bg)
-                .border(1.dp, colors.border, CircleShape),
+                .cloverImageOutline(CircleShape),
         ) {
             if (avatar != null) {
                 coil.compose.AsyncImage(
@@ -526,12 +641,19 @@ private fun NotificationToggle(
     onChecked: (Boolean) -> Unit,
 ) {
     val colors = CloverTheme.colors
+    val haptics = rememberCloverHaptics()
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, color = colors.text)
             Text(body, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(checked = checked, onCheckedChange = onChecked)
+        Switch(
+            checked = checked,
+            onCheckedChange = {
+                haptics.toggle(it)
+                onChecked(it)
+            },
+        )
     }
 }
 
@@ -547,7 +669,7 @@ private fun SettingsUpdateCard(state: AppUiState, vm: AppViewModel) {
     val update = state.update
     CloverCard {
         Text("应用更新", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
-        Text("当前版本 ${update.currentVersion}", color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
+        Text("当前版本 ${update.currentVersion}", color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium.tabularDigits())
         val status = when (update.phase) {
             UpdatePhase.Idle -> "可从 GitHub Releases 检查是否有新版本 APK。"
             UpdatePhase.Checking -> "正在检查 GitHub Releases…"
@@ -560,7 +682,7 @@ private fun SettingsUpdateCard(state: AppUiState, vm: AppViewModel) {
         Text(status, color = if (update.phase == UpdatePhase.Error) colors.danger else colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         if (update.phase == UpdatePhase.Downloading) {
             androidx.compose.material3.LinearProgressIndicator(progress = { (update.downloadProgress ?: 0).coerceIn(0, 100) / 100f }, modifier = Modifier.fillMaxWidth())
-            Text("${update.downloadProgress ?: 0}%", color = colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+            Text("${update.downloadProgress ?: 0}%", color = colors.textTertiary, style = MaterialTheme.typography.labelSmall.tabularDigits())
         }
         update.installBlockReason?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
         update.latest?.release?.body?.trim()?.takeIf { it.isNotBlank() }?.let { body ->
@@ -644,7 +766,7 @@ private fun SettingsEndpointCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    DetailDisclosure("完整地址", endpoint.apiBase, previewLines = 2)
+                    DetailDisclosure("完整地址", endpoint.apiBase, previewLines = 2, monospace = true)
                     if (active) StatusChip("connected", "当前使用")
                 }
                 if (!active) {
@@ -709,7 +831,7 @@ private fun SettingsSessionCard(s: ClientSettings, vm: AppViewModel, hiddenCards
                 onClick = vm::restoreHiddenSessionCards,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("恢复已隐藏卡片（$hiddenCardsCount）")
+                Text("恢复已隐藏卡片（$hiddenCardsCount）", style = MaterialTheme.typography.labelLarge.tabularDigits())
             }
         }
     }
@@ -722,6 +844,7 @@ private fun RuntimeEndpointDialog(
     onSave: (RuntimeEndpoint) -> Unit,
 ) {
     val colors = CloverTheme.colors
+    val haptics = rememberCloverHaptics()
     var name by remember(endpoint.id) { mutableStateOf(endpoint.name) }
     var apiBase by remember(endpoint.id) { mutableStateOf(endpoint.apiBase) }
     var apiKey by remember(endpoint.id) { mutableStateOf(endpoint.apiKey) }
@@ -760,7 +883,13 @@ private fun RuntimeEndpointDialog(
                         Text("使用 Bearer 鉴权", style = MaterialTheme.typography.bodyMedium, color = colors.text)
                         Text("关闭时改用 X-API-Key 请求头", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
                     }
-                    Switch(checked = useBearer, onCheckedChange = { useBearer = it })
+                    Switch(
+                        checked = useBearer,
+                        onCheckedChange = {
+                            haptics.toggle(it)
+                            useBearer = it
+                        },
+                    )
                 }
             }
         },
@@ -788,7 +917,7 @@ private fun SettingsField(label: String, value: String, onValueChange: (String) 
                 singleLine = true,
                 interactionSource = interaction,
                 cursorBrush = SolidColor(colors.accent),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text, fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

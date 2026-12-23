@@ -1,17 +1,29 @@
 package com.luckyagent.android.ui.components
 
+import android.graphics.Bitmap
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,11 +45,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -54,11 +74,47 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.luckyagent.android.data.settings.AppearanceStore
 import com.luckyagent.android.data.settings.ClientSettings
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
+
+fun shouldUseBackdropBlur(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= 31
+
+fun adaptiveWallpaperScrimAlpha(
+    dimPercent: Int,
+    blurSupported: Boolean,
+    isDark: Boolean,
+): Float {
+    val base = dimPercent.coerceIn(0, 70) / 100f
+    val bonus = when {
+        blurSupported && isDark -> 0.04f
+        blurSupported -> 0f
+        isDark -> 0.12f
+        else -> 0.08f
+    }
+    return (base + bonus).coerceIn(0f, 0.85f)
+}
+
+fun effectiveCardAlpha(hasWallpaper: Boolean, userCardOpacity: Float): Float =
+    if (hasWallpaper) userCardOpacity.coerceIn(0f, 1f) else 1f
+
+fun effectiveChromeAlpha(hasWallpaper: Boolean, userChromeOpacity: Float): Float =
+    if (hasWallpaper) userChromeOpacity.coerceIn(0f, 1f) else 1f
+
+private val cachedMicroGrainBitmap: ImageBitmap by lazy {
+    val side = 64
+    val pixels = IntArray(side * side)
+    var seed = 0x5F3759DF
+    for (i in pixels.indices) {
+        seed = seed * 1664525 + 1013904223
+        val v = (seed ushr 24) and 0xFF
+        pixels[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+    }
+    Bitmap.createBitmap(pixels, side, side, Bitmap.Config.ARGB_8888).asImageBitmap()
+}
 
 /**
  * Shared search input field styled with [CloverTheme.colors] and built-in clear button.
@@ -76,7 +132,7 @@ fun CloverSearchField(
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = CloverTheme.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(CloverRadii.Nested)
 
     Row(
         modifier = modifier
@@ -158,45 +214,141 @@ fun <T> CloverSegmentedRow(
     horizontalScroll: Boolean = false,
 ) {
     val colors = CloverTheme.colors
+    val haptics = rememberCloverHaptics()
+    val outerShape = RoundedCornerShape(CloverRadii.SegmentedOuter)
+    val innerShape = RoundedCornerShape(CloverRadii.SegmentedInner)
     Surface(
         modifier = modifier.let { if (horizontalScroll) it else it.fillMaxWidth() },
-        shape = RoundedCornerShape(12.dp),
+        shape = outerShape,
         color = colors.surfaceAlt,
         border = BorderStroke(1.dp, colors.border),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .selectableGroup()
-                .padding(3.dp)
-                .let { if (horizontalScroll) it.horizontalScroll(rememberScrollState()) else it.fillMaxWidth() },
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            options.forEach { (value, label) ->
-                val isSelected = value == selected
-                Box(
-                    modifier = (if (horizontalScroll) Modifier else Modifier.weight(1f))
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (isSelected) colors.accent else Color.Transparent)
-                        .selectable(
-                            selected = isSelected,
-                            role = Role.Tab,
-                            onClick = { onSelect(value) },
-                        )
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) colors.onAccent else colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+        val gap = CloverRadii.SegmentedPadding
+        if (horizontalScroll || options.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .selectableGroup()
+                    .padding(CloverRadii.SegmentedPadding)
+                    .let { if (horizontalScroll) it.horizontalScroll(rememberScrollState()) else it.fillMaxWidth() },
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                options.forEach { (value, label) ->
+                    val isSelected = value == selected
+                    val bgColor by animateColorAsState(
+                        targetValue = if (isSelected) colors.accent else Color.Transparent,
+                        label = "segmented-bg",
                     )
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) colors.onAccent else colors.textSecondary,
+                        label = "segmented-scroll-text",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .cloverPressScale(interactionSource = interactionSource)
+                            .clip(innerShape)
+                            .background(bgColor)
+                            .selectable(
+                                selected = isSelected,
+                                interactionSource = interactionSource,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = {
+                                    haptics.toggle()
+                                    onSelect(value)
+                                },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        } else {
+            val selectedIndex = options.indexOfFirst { it.first == selected }
+            val hasSelection = selectedIndex >= 0
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(CloverRadii.SegmentedPadding),
+            ) {
+                val segmentWidth = ((maxWidth - gap * (options.size - 1)) / options.size).coerceAtLeast(0.dp)
+                val indicatorOffset by animateDpAsState(
+                    targetValue = (segmentWidth + gap) * selectedIndex.coerceAtLeast(0),
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "segmented-indicator",
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                ) {
+                    if (hasSelection) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = indicatorOffset)
+                                .width(segmentWidth)
+                                .fillMaxHeight()
+                                .clip(innerShape)
+                                .background(colors.accent),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(gap),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        options.forEach { (value, label) ->
+                            val isSelected = value == selected
+                            val interactionSource = remember { MutableInteractionSource() }
+                            val textColor by animateColorAsState(
+                                targetValue = if (isSelected) colors.onAccent else colors.textSecondary,
+                                label = "segmented-text",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .cloverPressScale(interactionSource = interactionSource)
+                                    .clip(innerShape)
+                                    .selectable(
+                                        selected = isSelected,
+                                        interactionSource = interactionSource,
+                                        indication = null,
+                                        role = Role.Tab,
+                                        onClick = {
+                                            haptics.toggle()
+                                            onSelect(value)
+                                        },
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = textColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -237,16 +389,35 @@ fun CloverWallpaperBackdrop(settings: ClientSettings) {
         Box(Modifier.fillMaxSize().background(colors.bg))
         return
     }
+    val blurSupported = shouldUseBackdropBlur()
     AsyncImage(
         model = AppearanceStore.imageRequest(context, file, settings.chatBackgroundVersion),
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .let { if (blurSupported) it.blur(18.dp, BlurredEdgeTreatment.Rectangle) else it },
     )
     Box(
         Modifier
             .fillMaxSize()
-            .background(colors.bg.copy(alpha = settings.chatBackgroundDim.coerceIn(0, 70) / 100f)),
+            .background(
+                colors.bg.copy(
+                    alpha = adaptiveWallpaperScrimAlpha(
+                        dimPercent = settings.chatBackgroundDim,
+                        blurSupported = blurSupported,
+                        isDark = CloverTheme.isDark,
+                    ),
+                ),
+            ),
+    )
+    val grainBrush = remember {
+        ShaderBrush(ImageShader(cachedMicroGrainBitmap, TileMode.Repeated, TileMode.Repeated))
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(brush = grainBrush, alpha = 0.025f),
     )
 }
 

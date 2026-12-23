@@ -1,10 +1,8 @@
 package com.luckyagent.android.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -12,16 +10,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-
-private val CloverShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-)
 
 val LocalCloverColors = staticCompositionLocalOf { CloverLightColors }
 val LocalCloverIsDark = staticCompositionLocalOf { false }
+val LocalCloverProseTypography = staticCompositionLocalOf { cloverProseTypography() }
 
 private val LightColors = lightColorScheme(
     primary = CloverLightColors.accent,
@@ -111,6 +103,11 @@ object CloverTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalCloverIsDark.current
+
+    val prose: CloverProseTypography
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalCloverProseTypography.current
 }
 
 @Composable
@@ -121,13 +118,15 @@ fun CloverTheme(
     content: @Composable () -> Unit,
 ) {
     val cloverColors = if (darkTheme) CloverDarkColors else CloverLightColors
+    val proseTypography = cloverProseTypography(fontScale, cloverProseFontFamily(fontFamily))
     CompositionLocalProvider(
         LocalCloverColors provides cloverColors,
         LocalCloverIsDark provides darkTheme,
+        LocalCloverProseTypography provides proseTypography,
     ) {
         MaterialTheme(
             colorScheme = cloverColorScheme(darkTheme),
-            typography = cloverTypography(fontScale, cloverFontFamily(fontFamily)),
+            typography = cloverTypography(fontScale),
             shapes = CloverShapes,
             content = content,
         )

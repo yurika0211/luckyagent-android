@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -70,11 +72,14 @@ import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.HideSessionCardDialog
 import com.luckyagent.android.ui.components.LoadFailedState
+import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.components.statusChipLabel
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.tabularDigits
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -142,7 +147,8 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
 @Composable
 private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: AppViewModel) {
     val colors = CloverTheme.colors
-    state.tasksError?.let { ErrorLine(it) }
+    val horizontalInsets = LocalContentHorizontalInsets.current
+    state.tasksError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
 
     val filters = listOf(
         TaskFilter.All to "全部",
@@ -154,7 +160,9 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(horizontalInsets),
     ) {
         items(filters, key = { it.first.name }) { (filter, label) ->
             FilterChip(
@@ -171,6 +179,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
         placeholder = "搜索任务、代理或状态",
         modifier = Modifier
             .fillMaxWidth()
+            .windowInsetsPadding(horizontalInsets)
             .padding(horizontal = 16.dp, vertical = 8.dp),
     )
 
@@ -180,10 +189,10 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
 
     when {
         state.tasksLoading && state.tasks.isEmpty() -> {
-            Text("正在读取任务…", color = colors.textSecondary, modifier = Modifier.padding(16.dp))
+            Text("正在读取任务…", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp))
         }
         !state.tasksLoading && state.tasksError != null && state.tasks.isEmpty() -> {
-            LoadFailedState("任务", vm::refreshTasks, Modifier.padding(16.dp))
+            LoadFailedState("任务", vm::refreshTasks, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
         }
         !state.tasksLoading && tasks.isEmpty() -> {
             EmptyState(
@@ -193,7 +202,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
                 } else {
                     "换个筛选条件，或回到聊天继续这一轮。"
                 },
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
                 actionLabel = "回到聊天",
                 onAction = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
                 icon = {
@@ -209,7 +218,7 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
         }
         else -> {
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = rememberScreenContentPadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -260,7 +269,7 @@ private fun TaskOverviewCard(tasks: List<TaskSummary>) {
     val attention = tasks.count { it.status.taskNeedsAttention() }
     val active = tasks.count { it.status.taskIsActive() }
     val finished = tasks.count { it.status.equals("completed", ignoreCase = true) }
-    CloverCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+    CloverCard(Modifier.windowInsetsPadding(LocalContentHorizontalInsets.current).padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text("这一轮概览", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.text)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -276,7 +285,7 @@ private fun TaskOverviewCard(tasks: List<TaskSummary>) {
 @Composable
 private fun OverviewMetric(label: String, value: String, color: Color) {
     Column {
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = color)
+        Text(value, style = MaterialTheme.typography.titleLarge.tabularDigits(), fontWeight = FontWeight.Bold, color = color)
         Text(label, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
     }
 }
@@ -314,6 +323,7 @@ private fun TaskSummaryCard(
         CardTitleRow(
             title = task.description,
             subtitle = task.id,
+            monospaceSubtitle = true,
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onHide != null) {
@@ -362,7 +372,7 @@ private fun TaskSummaryCard(
             if (task.completedChildren > 0) TaskMetric("已完成", task.completedChildren.toString(), colors.success)
             if (task.failedChildren > 0) TaskMetric("失败", task.failedChildren.toString(), colors.danger)
             Spacer(Modifier.weight(1f))
-            Text(formatTaskTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+            Text(formatTaskTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
         }
     }
 }
@@ -374,7 +384,7 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
     val root = detail.root
     val summary = root.summary
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = rememberScreenContentPadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -389,7 +399,7 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(summary.description, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = colors.text)
-                        Text(summary.id, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                        Text(summary.id, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textTertiary)
                     }
                     StatusChip(summary.status, friendlyTaskStatus(summary.status))
                 }
@@ -539,14 +549,14 @@ private fun AgentMessagesCard(messages: List<AgentMessage>) {
                         color = colors.text,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(formatTaskTime(message.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                    Text(formatTaskTime(message.timestamp), style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
                 }
                 Text(
                     listOfNotNull(
                         message.from.takeIf { it.isNotBlank() }?.let { "来自 $it" },
                         message.to.takeIf { it.isNotBlank() }?.let { "发往 $it" },
                     ).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
                     color = colors.textTertiary,
                 )
                 agentMessageSummary(message)?.let {
@@ -554,7 +564,7 @@ private fun AgentMessagesCard(messages: List<AgentMessage>) {
                 }
                 if (message.correlation.isNotBlank()) Text(
                     "关联串：${message.correlation}",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
                     color = colors.textTertiary,
                 )
             }
@@ -632,7 +642,7 @@ internal fun TaskFlowStrip(
                             Text(
                                 (index + 1).toString(),
                                 color = colors.onAccent,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.tabularDigits(),
                                 fontWeight = FontWeight.Bold,
                             )
                         }
@@ -697,8 +707,8 @@ private fun PlannerDecisionCard(summary: TaskSummary, plannerTrace: kotlinx.seri
                             color = if (candidateMode == chosen) colors.accent else colors.textSecondary,
                         )
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("权重 ${candidate["decision_weight"]?.let(::jsonLabel).orEmpty()}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                            Text("Q ${candidate["mdp_q_value"]?.let(::jsonLabel).orEmpty()}", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                            Text("权重 ${candidate["decision_weight"]?.let(::jsonLabel).orEmpty()}", style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textSecondary)
+                            Text("Q ${candidate["mdp_q_value"]?.let(::jsonLabel).orEmpty()}", style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
                         }
                     }
                 }
@@ -729,7 +739,7 @@ private fun TaskNodeCard(node: TaskNode, onOpenSession: (TaskSummary) -> Unit) {
                         friendlyTaskStatus(node.summary.status),
                         node.summary.progress.takeIf { it > 0.0 }?.let { "${(it * 100).toInt()}%" },
                     ).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
                     color = colors.textTertiary,
                 )
             }
@@ -783,7 +793,7 @@ private fun TaskEventCard(event: TaskEvent) {
             StatusDot(event.status ?: event.type)
             Spacer(Modifier.width(8.dp))
             Text(localizedEventType(event.type), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.text, modifier = Modifier.weight(1f))
-            Text(formatTaskTime(event.time), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+            Text(formatTaskTime(event.time), style = MaterialTheme.typography.labelSmall.tabularDigits(), color = colors.textTertiary)
             if (hasDetails) {
                 IconButton(onClick = { expanded = !expanded }) {
                     Icon(
@@ -826,7 +836,7 @@ private fun TaskMetric(label: String, value: String, color: Color = CloverTheme.
     val colors = CloverTheme.colors
     Column {
         Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
-        Text(value, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
+        Text(value, style = MaterialTheme.typography.labelMedium.tabularDigits(), color = color, fontWeight = FontWeight.SemiBold)
     }
 }
 

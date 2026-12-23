@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -48,9 +50,11 @@ import com.luckyagent.android.ui.components.DetailDisclosure
 import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.LoadFailedState
+import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.theme.CloverTheme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -85,23 +89,24 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
             },
         )
 
+        val horizontalInsets = LocalContentHorizontalInsets.current
         if (state.skillsLoading) {
-            Text("正在读取技能", color = colors.textSecondary, modifier = Modifier.padding(horizontal = 16.dp))
+            Text("正在读取技能", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp))
         }
-        state.skillsError?.let { ErrorLine(it) }
+        state.skillsError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
 
         Text(
             "手机只查看已装技能。安装和启停仍在电脑上完成。",
             color = colors.textTertiary,
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp, vertical = 4.dp),
         )
 
         CloverSearchField(
             query = state.skillsQuery,
             onQueryChange = vm::updateSkillsQuery,
             placeholder = "搜索技能或工具",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp, vertical = 8.dp),
         )
 
         when {
@@ -109,19 +114,19 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
                 EmptyState(
                     title = "还没有技能",
                     body = "连上电脑后重试这一条。技能从已连接的服务读出来。",
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
                     actionLabel = "重试这一条",
                     onAction = vm::refreshSkills,
                 )
             }
             !state.skillsLoading && state.skillsError != null && state.skills.isEmpty() -> {
-                LoadFailedState("技能", vm::refreshSkills, Modifier.padding(16.dp))
+                LoadFailedState("技能", vm::refreshSkills, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
             }
             !state.skillsLoading && filtered.isEmpty() -> {
                 EmptyState(
                     title = "没有匹配的技能",
                     body = "没有技能匹配「${state.skillsQuery}」。换个关键词试试。",
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
                     actionLabel = "清除搜索",
                     onAction = { vm.updateSkillsQuery("") },
                 )
@@ -129,7 +134,7 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
             else -> {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 420.dp),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = rememberScreenContentPadding(horizontal = 16.dp, top = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
@@ -226,7 +231,7 @@ private fun SkillCard(skill: SkillSummary) {
                         if (tool.registered == false) append(" · 未注册")
                     }
                 }
-                DetailDisclosure("工具列表（${skill.tools.size}）", toolText, previewLines = 4)
+                DetailDisclosure("工具列表（${skill.tools.size}）", toolText, previewLines = 4, monospace = true)
             }
         }
         if (skill.unhealthyTools.isNotEmpty()) {

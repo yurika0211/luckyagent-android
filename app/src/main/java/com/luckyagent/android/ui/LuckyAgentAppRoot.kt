@@ -1,50 +1,60 @@
 package com.luckyagent.android.ui
 
-import androidx.compose.foundation.background
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.distinctUntilChanged
-import com.luckyagent.android.perf.PerfFrameTracker
-import com.luckyagent.android.perf.PerfProbe
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,67 +74,87 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.luckyagent.android.data.settings.AppearanceStore
+import com.luckyagent.android.perf.PerfFrameTracker
+import com.luckyagent.android.perf.PerfProbe
+import com.luckyagent.android.ui.components.CloverVectorMark
 import com.luckyagent.android.ui.components.CloverWallpaperBackdrop
 import com.luckyagent.android.ui.components.EmptyState
+import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
+import com.luckyagent.android.ui.components.LocalHasWallpaper
 import com.luckyagent.android.ui.components.LocalOpenNavigationDrawer
 import com.luckyagent.android.ui.components.ScreenHeader
+import com.luckyagent.android.ui.components.cloverImageOutline
 import com.luckyagent.android.ui.components.rememberAppearanceFile
-import com.luckyagent.android.ui.screens.ChatScreen
-import com.luckyagent.android.ui.screens.ComputerLink
-import com.luckyagent.android.ui.screens.FirstConnectionScreen
-import com.luckyagent.android.ui.screens.appDestinationTitle
-import com.luckyagent.android.ui.screens.computerNavDestinations
-import com.luckyagent.android.ui.screens.needsConnectionSetup
+import com.luckyagent.android.ui.components.rememberCloverHaptics
 import com.luckyagent.android.ui.screens.BackgroundScreen
+import com.luckyagent.android.ui.screens.ChatScreen
 import com.luckyagent.android.ui.screens.CronScreen
+import com.luckyagent.android.ui.screens.FirstConnectionScreen
 import com.luckyagent.android.ui.screens.GatewaysScreen
 import com.luckyagent.android.ui.screens.MemoryScreen
+import com.luckyagent.android.ui.screens.PluginsScreen
 import com.luckyagent.android.ui.screens.RuntimeConfigScreen
 import com.luckyagent.android.ui.screens.SettingsScreen
-import com.luckyagent.android.ui.screens.decodeQrUri
 import com.luckyagent.android.ui.screens.SkillsScreen
-import com.luckyagent.android.ui.screens.PluginsScreen
 import com.luckyagent.android.ui.screens.TasksScreen
 import com.luckyagent.android.ui.screens.TrajectoryScreen
+import com.luckyagent.android.ui.screens.appDestinationTitle
+import com.luckyagent.android.ui.screens.computerNavDestinations
+import com.luckyagent.android.ui.screens.decodeQrUri
+import com.luckyagent.android.ui.screens.needsConnectionSetup
 import com.luckyagent.android.ui.theme.CloverColors
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.tabularDigits
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 internal val AppNavRailWidth = 88.dp
 /** Minimum comfortable width reserved for primary chat/content when side panes are fixed. */
 internal val MinMainContentWidth = 420.dp
 
-private data class NavSpec(
+internal data class NavSpec(
     val dest: AppDestination,
     val label: String,
-    val icon: ImageVector,
+    val outlinedIcon: ImageVector,
+    val filledIcon: ImageVector,
 )
 
-private val navItems = listOf(
-    NavSpec(AppDestination.Chat, appDestinationTitle(AppDestination.Chat), Icons.Outlined.ChatBubbleOutline),
-    NavSpec(AppDestination.Cron, appDestinationTitle(AppDestination.Cron), Icons.Outlined.Schedule),
-    NavSpec(AppDestination.Gateways, appDestinationTitle(AppDestination.Gateways), Icons.Outlined.Hub),
-    NavSpec(AppDestination.Plugins, appDestinationTitle(AppDestination.Plugins), Icons.Outlined.Widgets),
-    NavSpec(AppDestination.Skills, appDestinationTitle(AppDestination.Skills), Icons.Outlined.Extension),
-    NavSpec(AppDestination.RuntimeConfig, appDestinationTitle(AppDestination.RuntimeConfig), Icons.Outlined.Code),
-    NavSpec(AppDestination.Settings, appDestinationTitle(AppDestination.Settings), Icons.Outlined.Settings),
+internal fun navDestinationIcon(spec: NavSpec, selected: Boolean): ImageVector =
+    if (selected) spec.filledIcon else spec.outlinedIcon
+
+internal val navItems = listOf(
+    NavSpec(AppDestination.Chat, appDestinationTitle(AppDestination.Chat), Icons.Outlined.ChatBubbleOutline, Icons.Filled.ChatBubble),
+    NavSpec(AppDestination.Cron, appDestinationTitle(AppDestination.Cron), Icons.Outlined.Schedule, Icons.Filled.Schedule),
+    NavSpec(AppDestination.Gateways, appDestinationTitle(AppDestination.Gateways), Icons.Outlined.Hub, Icons.Filled.Hub),
+    NavSpec(AppDestination.Plugins, appDestinationTitle(AppDestination.Plugins), Icons.Outlined.Widgets, Icons.Filled.Widgets),
+    NavSpec(AppDestination.Skills, appDestinationTitle(AppDestination.Skills), Icons.Outlined.Extension, Icons.Filled.Extension),
+    NavSpec(AppDestination.RuntimeConfig, appDestinationTitle(AppDestination.RuntimeConfig), Icons.Outlined.Code, Icons.Filled.Code),
+    NavSpec(AppDestination.Settings, appDestinationTitle(AppDestination.Settings), Icons.Outlined.Settings, Icons.Filled.Settings),
 )
 
 private fun nav(dest: AppDestination) = navItems.first { it.dest == dest }
@@ -165,6 +195,13 @@ private fun badgeColor(dest: AppDestination, state: AppUiState, colors: CloverCo
     else -> null
 }
 
+internal fun isCompactNavigationOpen(
+    useRail: Boolean,
+    setupRequired: Boolean,
+    destination: AppDestination,
+    pagerPage: Int,
+): Boolean = !useRail && !setupRequired && destination != AppDestination.Chat && pagerPage == 0
+
 /** Every page except chat and device settings reads from the connected computer. */
 private fun AppDestination.readsFromComputer(): Boolean =
     this != AppDestination.Chat && this != AppDestination.Settings
@@ -177,7 +214,10 @@ private fun StandaloneComputerPage(dest: AppDestination, vm: AppViewModel) {
         EmptyState(
             title = "独立聊天模式下看不到$title",
             body = "${title}从已连接的电脑读取。切回电脑模式后会自动读取；两种模式的设置互不覆盖。",
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .windowInsetsPadding(LocalContentHorizontalInsets.current)
+                .padding(16.dp)
+                .navigationBarsPadding(),
             actionLabel = "切回电脑模式",
             onAction = {
                 vm.useRuntimeConnection()
@@ -222,80 +262,70 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
         { scope.launch { navigationPager.animateScrollToPage(0) }; Unit }
     }
     val setupRequired = needsConnectionSetup(state.settings, state.computerLink)
-    val navigationOpen = !setupRequired && state.destination != AppDestination.Chat && navigationPager.currentPage == 0
-    BackHandler(enabled = navigationOpen) {
-        scope.launch { navigationPager.animateScrollToPage(1) }
-    }
-    BackHandler(
-        enabled = !setupRequired && !navigationOpen && (
-            state.destination != AppDestination.Chat ||
-                state.selectedTaskId != null ||
-                state.selectedBackgroundTaskId != null
-            ),
-    ) {
-        vm.handleSystemBack()
-    }
 
     // Chat owns a continuous navigation/chat/sessions pager on compact layouts.
     // Other destinations reuse the same full-page navigation beside their content.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 700.dp && maxWidth >= (AppNavRailWidth + MinMainContentWidth)
+        val navigationOpen = isCompactNavigationOpen(
+            useRail = useRail,
+            setupRequired = setupRequired,
+            destination = state.destination,
+            pagerPage = navigationPager.currentPage,
+        )
+        var drawerBackProgress by remember { mutableFloatStateOf(0f) }
+        var screenBackProgress by remember { mutableFloatStateOf(0f) }
 
-        if (useRail) {
-            // The first connection replaces every page, including the wide rail.
-            AppScaffold(
-                state = state,
-                vm = vm,
-                useRail = true,
-                openNavigation = null,
-            )
-        } else if (setupRequired || state.destination == AppDestination.Chat) {
-            AppScaffold(
-                state = state,
-                vm = vm,
-                useRail = false,
-                openNavigation = openNavigation,
-                navigationContent = { onSelect, onClose ->
-                    NavigationPage(state = state, onSelect = onSelect, onClose = onClose)
-                },
-            )
-        } else {
-            val focusManager = LocalFocusManager.current
-            val keyboard = LocalSoftwareKeyboardController.current
-            LaunchedEffect(navigationPager.settledPage, state.destination) {
-                focusManager.clearFocus()
-                keyboard?.hide()
-            }
-            HorizontalPager(
-                state = navigationPager,
-                modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1,
-                // Feature pages own their drag gestures (blackboard, memory graph,
-                // horizontal lists). Open navigation with the header button; its
-                // full-page menu still supports swiping back to the feature page.
-                userScrollEnabled = navigationPager.settledPage == 0,
-            ) { page ->
-                if (page == 0) {
-                    NavigationPage(
-                        state = state,
-                        onSelect = { destination ->
-                            scope.launch {
-                                navigationPager.scrollToPage(1)
-                                vm.navigate(destination)
-                            }
-                        },
-                        onClose = { scope.launch { navigationPager.animateScrollToPage(1) } },
-                    )
-                } else {
-                    AppScaffold(
-                        state = state,
-                        vm = vm,
-                        useRail = false,
-                        openNavigation = openNavigation,
-                    )
-                }
+        LaunchedEffect(useRail) {
+            if (useRail && navigationPager.currentPage != 1) {
+                navigationPager.scrollToPage(1)
             }
         }
+        LaunchedEffect(state.destination, navigationOpen) {
+            if (!navigationOpen) drawerBackProgress = 0f
+        }
+        LaunchedEffect(state.destination, state.selectedTaskId, state.selectedBackgroundTaskId) {
+            screenBackProgress = 0f
+        }
+
+        PredictiveBackHandler(enabled = navigationOpen) { progress ->
+            try {
+                progress.collect { event ->
+                    drawerBackProgress = event.progress
+                }
+                scope.launch { navigationPager.animateScrollToPage(1) }
+            } finally {
+                drawerBackProgress = 0f
+            }
+        }
+        PredictiveBackHandler(
+            enabled = !setupRequired && !navigationOpen && (
+                state.destination != AppDestination.Chat ||
+                    state.selectedTaskId != null ||
+                    state.selectedBackgroundTaskId != null
+                ),
+        ) { progress ->
+            try {
+                progress.collect { event ->
+                    screenBackProgress = event.progress
+                }
+                vm.handleSystemBack()
+            } finally {
+                screenBackProgress = 0f
+            }
+        }
+
+        AppScaffold(
+            state = state,
+            vm = vm,
+            useRail = useRail,
+            setupRequired = setupRequired,
+            navigationOpen = navigationOpen,
+            openNavigation = if (useRail) null else openNavigation,
+            navigationPager = navigationPager,
+            drawerBackProgress = drawerBackProgress,
+            screenBackProgress = screenBackProgress,
+        )
     }
 }
 
@@ -304,10 +334,16 @@ private fun AppScaffold(
     state: AppUiState,
     vm: AppViewModel,
     useRail: Boolean,
+    setupRequired: Boolean,
+    navigationOpen: Boolean,
     openNavigation: (() -> Unit)?,
-    navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
+    navigationPager: androidx.compose.foundation.pager.PagerState,
+    drawerBackProgress: Float,
+    screenBackProgress: Float,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberCloverHaptics()
     var scanningPairing by remember { mutableStateOf(false) }
     val cameraPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
@@ -317,8 +353,13 @@ private fun AppScaffold(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val text = runCatching { decodeQrUri(context, uri) }.getOrNull()
-        if (text.isNullOrBlank()) vm.reportPairingScanFailed()
-        else vm.applyPairingQr(text)
+        if (text.isNullOrBlank()) {
+            haptics.reject()
+            vm.reportPairingScanFailed()
+        } else {
+            haptics.confirm()
+            vm.applyPairingQr(text)
+        }
     }
     val startPairingScan = {
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -333,8 +374,7 @@ private fun AppScaffold(
         card = state.settings.cardOpacity.coerceIn(0, 100) / 100f,
         drawer = state.settings.drawerOpacity.coerceIn(0, 100) / 100f,
     )
-    val showRootSnackbar = needsConnectionSetup(state.settings, state.computerLink) ||
-        state.destination != AppDestination.Chat
+    val showRootSnackbar = setupRequired || state.destination != AppDestination.Chat
     val rootSnackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(showRootSnackbar, state.snackbarMessage) {
         if (!showRootSnackbar) return@LaunchedEffect
@@ -345,9 +385,20 @@ private fun AppScaffold(
             vm.consumeSnackbar()
         }
     }
+    val hasWallpaper = rememberAppearanceFile(
+        state.settings.chatBackgroundFile,
+        state.settings.chatBackgroundVersion,
+    ) { ctx, name ->
+        AppearanceStore.file(ctx, name).takeIf { it.exists() }
+    } != null
+    val contentHorizontalInsets = WindowInsets.safeDrawing.only(
+        if (useRail && !setupRequired) WindowInsetsSides.End else WindowInsetsSides.Horizontal,
+    )
     CompositionLocalProvider(
         LocalOpenNavigationDrawer provides openNavigation,
         com.luckyagent.android.ui.components.LocalSurfaceOpacity provides surfaceOpacity,
+        LocalHasWallpaper provides hasWallpaper,
+        LocalContentHorizontalInsets provides contentHorizontalInsets,
     ) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -355,16 +406,13 @@ private fun AppScaffold(
         ) { _ ->
             Box(Modifier.fillMaxSize()) {
             CloverWallpaperBackdrop(state.settings)
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
-            ) {
-                if (useRail && !needsConnectionSetup(state.settings, state.computerLink)) {
+            Row(Modifier.fillMaxSize()) {
+                if (useRail && !setupRequired) {
                     NavigationRail(
                         modifier = Modifier
                             .width(AppNavRailWidth)
                             .fillMaxHeight()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
                             .verticalScroll(rememberScrollState()),
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = surfaceOpacity.drawer),
                     ) {
@@ -387,7 +435,7 @@ private fun AppScaffold(
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     Box(Modifier.widthIn(max = 1440.dp).fillMaxSize()) {
-                        if (needsConnectionSetup(state.settings, state.computerLink)) {
+                        if (setupRequired) {
                             FirstConnectionScreen(
                                 state = state,
                                 onScan = startPairingScan,
@@ -402,42 +450,104 @@ private fun AppScaffold(
                                 onRetry = { vm.verifyComputerConnection() },
                                 onUseStandalone = vm::useStandaloneConnection,
                             )
-                        } else if (state.settings.connectionMode == "standalone" && state.destination.readsFromComputer()) {
-                            StandaloneComputerPage(state.destination, vm)
-                        } else when (state.destination) {
-                            AppDestination.Chat -> ChatScreen(
-                                state = state,
-                                vm = vm,
-                                railOccupied = useRail,
-                                onOpenSettings = { vm.navigate(AppDestination.Settings) },
-                                navigationContent = navigationContent,
-                            )
-                            AppDestination.Tasks -> TasksScreen(state = state, vm = vm)
-                            AppDestination.Background -> BackgroundScreen(state = state, vm = vm)
-                            AppDestination.Cron -> CronScreen(state = state, vm = vm)
-                            AppDestination.Trajectory -> TrajectoryScreen(state = state, vm = vm)
-                            AppDestination.Gateways -> GatewaysScreen(state = state, vm = vm)
-                            AppDestination.Skills -> SkillsScreen(state = state, vm = vm)
-                            AppDestination.Plugins -> PluginsScreen(state = state, vm = vm)
-                            AppDestination.Memory -> MemoryScreen(state = state, vm = vm)
-                            AppDestination.RuntimeConfig -> RuntimeConfigScreen(
-                                state = state,
-                                vm = vm,
-                                onBack = { vm.navigate(AppDestination.Chat) },
-                            )
-                            AppDestination.Settings -> SettingsScreen(
-                                state = state,
-                                vm = vm,
-                                onBack = { vm.navigate(AppDestination.Chat) },
-                                onScan = startPairingScan,
-                                onPickQrImage = {
-                                    qrImagePicker.launch(
-                                        androidx.activity.result.PickVisualMediaRequest(
-                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                        ),
-                                    )
+                        } else {
+                            AnimatedContent(
+                                targetState = state.destination,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        if (screenBackProgress > 0f) {
+                                            val s = 1f - screenBackProgress * 0.04f
+                                            scaleX = s
+                                            scaleY = s
+                                            translationX = screenBackProgress * 20.dp.toPx()
+                                        }
+                                    },
+                                transitionSpec = {
+                                    (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 20 })
+                                        .togetherWith(fadeOut(tween(140)))
+                                        .using(SizeTransform(clip = false))
                                 },
-                            )
+                                label = "dest-switch",
+                            ) { destination ->
+                                if (destination == AppDestination.Chat) {
+                                    ChatScreen(
+                                        state = state,
+                                        vm = vm,
+                                        railOccupied = useRail,
+                                        onOpenSettings = { vm.navigate(AppDestination.Settings) },
+                                        navigationContent = if (useRail) null else { onSelect, onClose ->
+                                            NavigationPage(state = state, onSelect = onSelect, onClose = onClose)
+                                        },
+                                    )
+                                } else if (useRail) {
+                                    SecondaryDestinationContent(
+                                        destination = destination,
+                                        state = state,
+                                        vm = vm,
+                                        onScan = startPairingScan,
+                                        onPickQrImage = {
+                                            qrImagePicker.launch(
+                                                androidx.activity.result.PickVisualMediaRequest(
+                                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                } else {
+                                    val focusManager = LocalFocusManager.current
+                                    val keyboard = LocalSoftwareKeyboardController.current
+                                    LaunchedEffect(navigationPager.settledPage, destination) {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                    }
+                                    HorizontalPager(
+                                        state = navigationPager,
+                                        modifier = Modifier.fillMaxSize(),
+                                        beyondViewportPageCount = 1,
+                                        // Feature pages own their drag gestures (blackboard, memory graph,
+                                        // horizontal lists). Open navigation with the header button; its
+                                        // full-page menu still supports swiping back to the feature page.
+                                        userScrollEnabled = navigationPager.settledPage == 0,
+                                    ) { page ->
+                                        if (page == 0) {
+                                            NavigationPage(
+                                                state = state,
+                                                onSelect = { target ->
+                                                    scope.launch {
+                                                        navigationPager.scrollToPage(1)
+                                                        vm.navigate(target)
+                                                    }
+                                                },
+                                                onClose = { scope.launch { navigationPager.animateScrollToPage(1) } },
+                                                modifier = Modifier.graphicsLayer {
+                                                    if (drawerBackProgress > 0f) {
+                                                        val s = 1f - drawerBackProgress * 0.04f
+                                                        scaleX = s
+                                                        scaleY = s
+                                                        translationX = drawerBackProgress * 20.dp.toPx()
+                                                    }
+                                                },
+                                            )
+                                        } else {
+                                            SecondaryDestinationContent(
+                                                destination = destination,
+                                                state = state,
+                                                vm = vm,
+                                                navigationOpen = navigationOpen,
+                                                onScan = startPairingScan,
+                                                onPickQrImage = {
+                                                    qrImagePicker.launch(
+                                                        androidx.activity.result.PickVisualMediaRequest(
+                                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                                        ),
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -448,7 +558,7 @@ private fun AppScaffold(
                     hostState = rootSnackbarHostState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom).union(contentHorizontalInsets))
                         .padding(16.dp),
                 ) { data ->
                     Snackbar(
@@ -467,7 +577,7 @@ private fun AppScaffold(
                     onDismiss = vm::dismissCronPopup,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                         .padding(top = 8.dp),
                 )
             }
@@ -475,6 +585,7 @@ private fun AppScaffold(
                 com.luckyagent.android.ui.screens.PairingScannerDialog(
                     onDismiss = { scanningPairing = false },
                     onScanned = { text ->
+                        haptics.confirm()
                         scanningPairing = false
                         vm.applyPairingQr(text)
                     },
@@ -486,15 +597,64 @@ private fun AppScaffold(
 }
 
 @Composable
+private fun SecondaryDestinationContent(
+    destination: AppDestination,
+    state: AppUiState,
+    vm: AppViewModel,
+    navigationOpen: Boolean = false,
+    onScan: () -> Unit,
+    onPickQrImage: () -> Unit,
+) {
+    if (state.settings.connectionMode == "standalone" && destination.readsFromComputer()) {
+        StandaloneComputerPage(destination, vm)
+        return
+    }
+    when (destination) {
+        AppDestination.Chat -> Unit
+        AppDestination.Tasks -> TasksScreen(state = state, vm = vm)
+        AppDestination.Background -> BackgroundScreen(state = state, vm = vm)
+        AppDestination.Cron -> CronScreen(state = state, vm = vm)
+        AppDestination.Trajectory -> TrajectoryScreen(state = state, vm = vm)
+        AppDestination.Gateways -> GatewaysScreen(state = state, vm = vm)
+        AppDestination.Skills -> SkillsScreen(state = state, vm = vm)
+        AppDestination.Plugins -> PluginsScreen(state = state, vm = vm)
+        AppDestination.Memory -> MemoryScreen(state = state, vm = vm)
+        AppDestination.RuntimeConfig -> RuntimeConfigScreen(
+            state = state,
+            vm = vm,
+            onBack = { vm.navigate(AppDestination.Chat) },
+        )
+        AppDestination.Settings -> SettingsScreen(
+            state = state,
+            vm = vm,
+            navigationOpen = navigationOpen,
+            onBack = { vm.navigate(AppDestination.Chat) },
+            onScan = onScan,
+            onPickQrImage = onPickQrImage,
+        )
+    }
+}
+
+@Composable
 private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel) {
     val badge = badgeColor(item.dest, state, CloverTheme.colors)
+    val selected = state.destination == item.dest
     NavigationRailItem(
-        selected = state.destination == item.dest,
+        selected = selected,
         onClick = { vm.navigate(item.dest) },
         icon = {
-            if (badge == null) Icon(item.icon, contentDescription = item.label)
+            val iconView: @Composable () -> Unit = {
+                Crossfade(
+                    targetState = selected,
+                    animationSpec = tween(160),
+                    label = "rail-icon-${item.dest.name}",
+                ) { isSelected ->
+                    Icon(navDestinationIcon(item, isSelected), contentDescription = item.label)
+                }
+            }
+            if (badge == null) iconView()
             else androidx.compose.material3.BadgedBox(badge = { androidx.compose.material3.Badge(containerColor = badge) }) {
-                Icon(item.icon, contentDescription = item.label)
+                iconView()
             }
         },
         label = { Text(item.label, maxLines = 1) },
@@ -506,21 +666,22 @@ private fun NavigationPage(
     state: AppUiState,
     onSelect: (AppDestination) -> Unit,
     onClose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = CloverTheme.colors
     val live = com.luckyagent.android.ui.components.socketStateLive(state.socketState)
     val drawerAlpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f
     Column(
-        Modifier
+        modifier
             .fillMaxSize()
-            .background(colors.surfaceMuted.copy(alpha = drawerAlpha))
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+            .background(colors.surfaceMuted.copy(alpha = drawerAlpha)),
     ) {
         // Keep the brand quiet and useful: the connection state sits in its own
         // compact surface so it reads as status instead of competing with nav.
         Row(
             Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -541,6 +702,7 @@ private fun NavigationPage(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(14.dp),
             color = colors.surface.copy(alpha = .58f),
@@ -571,7 +733,7 @@ private fun NavigationPage(
                     if (state.settings.apiBase.isNotBlank()) {
                         Text(
                             state.settings.apiBase,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = colors.textTertiary,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -583,6 +745,7 @@ private fun NavigationPage(
         Column(
             Modifier
                 .weight(1f)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 14.dp),
         ) {
@@ -596,11 +759,15 @@ private fun NavigationPage(
             )
             computerNavItems.forEach { DrawerNavItem(it, state, onSelect) }
         }
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Column(
+            Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
             state.hostResourceLines.take(3).forEach { line ->
                 Text(
                     line,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
                     color = colors.textTertiary,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -608,7 +775,11 @@ private fun NavigationPage(
             }
         }
         HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)
-        Box(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+        Box(
+            Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+        ) {
             DrawerNavItem(nav(AppDestination.Settings), state, onSelect)
         }
     }
@@ -629,7 +800,10 @@ private fun BrandMark(
             model = AppearanceStore.imageRequest(context, file, avatarVersion),
             contentDescription = "设置头像",
             contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size).clip(CircleShape),
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .cloverImageOutline(CircleShape),
         )
         return
     }
@@ -640,11 +814,9 @@ private fun BrandMark(
             .background(colors.accent),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            "✣",
-            color = colors.onAccent,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+        CloverVectorMark(
+            size = size * 0.68f,
+            monochromeTint = colors.onAccent,
         )
     }
 }
@@ -657,23 +829,30 @@ private fun DrawerNavItem(
 ) {
     val colors = CloverTheme.colors
     val badge = badgeColor(item.dest, state, colors)
+    val selected = state.destination == item.dest
     NavigationDrawerItem(
         label = { Text(item.label) },
         icon = {
             Box(
                 Modifier
                     .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (state.destination == item.dest) colors.accent.copy(alpha = .12f) else Color.Transparent),
+                    .clip(RoundedCornerShape(CloverRadii.SegmentedInner))
+                    .background(if (selected) colors.accent.copy(alpha = .12f) else Color.Transparent),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(item.icon, contentDescription = null)
+                Crossfade(
+                    targetState = selected,
+                    animationSpec = tween(160),
+                    label = "drawer-icon-${item.dest.name}",
+                ) { isSelected ->
+                    Icon(navDestinationIcon(item, isSelected), contentDescription = null)
+                }
             }
         },
         badge = badge?.let { color -> { Box(Modifier.size(8.dp).clip(CircleShape).background(color)) } },
-        selected = state.destination == item.dest,
+        selected = selected,
         onClick = { onSelect(item.dest) },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(CloverRadii.SegmentedOuter),
         colors = NavigationDrawerItemDefaults.colors(
             selectedContainerColor = colors.accent.copy(alpha = .10f),
             unselectedContainerColor = Color.Transparent,
