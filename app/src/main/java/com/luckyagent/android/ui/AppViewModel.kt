@@ -524,7 +524,9 @@ data class AppUiState(
     val runtimeConfigSaving: Boolean = false,
     val runtimeConfigError: String? = null,
     val runtimeConfigPreview: RuntimeConfigPatchResponse? = null,
+    val runtimeConfigPreviewIsDryRun: Boolean = true,
     val runtimeConfigEtag: String? = null,
+    val runtimeConfigRevision: Int = 0,
     val contextInspect: ContextInspectResponse? = null,
     val contextInspectLoading: Boolean = false,
     val contextInspectError: String? = null,
@@ -678,7 +680,10 @@ class AppViewModel(
                         runtimeConfig = if (endpointChanged) null else current.runtimeConfig,
                         runtimeConfigSchema = if (endpointChanged) null else current.runtimeConfigSchema,
                         runtimeConfigDraft = if (endpointChanged) null else current.runtimeConfigDraft,
+                        runtimeConfigPreview = if (endpointChanged) null else current.runtimeConfigPreview,
+                        runtimeConfigPreviewIsDryRun = if (endpointChanged) true else current.runtimeConfigPreviewIsDryRun,
                         runtimeConfigEtag = if (endpointChanged) null else current.runtimeConfigEtag,
+                        runtimeConfigRevision = if (endpointChanged) current.runtimeConfigRevision + 1 else current.runtimeConfigRevision,
                         runtimeConfigLoading = if (endpointChanged) false else current.runtimeConfigLoading,
                         runtimeConfigSaving = if (endpointChanged) false else current.runtimeConfigSaving,
                         runtimeConfigError = if (endpointChanged) null else current.runtimeConfigError,
@@ -950,7 +955,7 @@ class AppViewModel(
                         "stream_chunk", "assistant_delta", "delta", "chunk" -> {
                             if (!foreground) return@collect
                             val piece = extractText(env.data) ?: return@collect
-                            updatePhase("response", "Preparing response")
+                            updatePhase("response", "正在回复")
                             appendAssistant(piece)
                         }
                         "stream_end", "assistant_message", "final", "done", "chat_done", "message" -> {
@@ -1009,7 +1014,7 @@ class AppViewModel(
                                         liveSummary = null,
                                         processNotice = "已取消",
                                         progressSteps = it.progressSteps.map { step ->
-                                            if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
+                                            if (step.status == ProgressStatus.Active) step.copy(label = "已取消", status = ProgressStatus.Complete) else step
                                         },
                                     )
                                 }
@@ -1084,8 +1089,8 @@ class AppViewModel(
                             val message = extractField(env.data, "message") ?: extractText(env.data)
                             when (state?.lowercase()) {
                                 "approval_resolved" -> refreshApprovals()
-                                "thinking" -> if (foreground) updatePhase("thinking", "Thinking through the request")
-                                "executing" -> if (foreground) updatePhase("executing", "Working on your request")
+                                "thinking" -> if (foreground) updatePhase("thinking", "正在思考")
+                                "executing" -> if (foreground) updatePhase("executing", "正在执行")
                                 "lucky" -> if (event.sessionId == currentSessionId() && !message.isNullOrBlank()) {
                                     // Lucky acknowledgements have no active run ID,
                                     // so they are not foreground events. They still
@@ -1150,14 +1155,14 @@ class AppViewModel(
                             val content = extractField(env.data, "content").orEmpty()
                             if (stage == "continue") foldAssistantRound()
                             val label = when {
-                                summary.isNotEmpty() -> summary
-                                stage == "continue" -> "Reviewing tool results"
-                                else -> "Analyzing the request"
+                                summary.isNotEmpty() -> com.luckyagent.android.ui.screens.activityStatusLine(summary) ?: summary
+                                stage == "continue" -> "正在整理工具结果"
+                                else -> "正在分析请求"
                             }
                             if (stage == "content") {
                                 if (content.isNotEmpty()) upsertReasoningBubble(round, content, true)
                                 // Content stays in the sheet. Only a real summary replaces the fold.
-                                if (summary.isNotEmpty()) updatePhase("reasoning-${round ?: 0}", summary)
+                                if (summary.isNotEmpty()) updatePhase("reasoning-${round ?: 0}", label)
                             } else {
                                 upsertReasoningBubble(round, label, false)
                                 updatePhase("reasoning-${round ?: 0}", label)
@@ -1913,7 +1918,7 @@ class AppViewModel(
         env.error
             ?: extractField(env.data, "message")
             ?: extractText(env.data)
-            ?: "Unknown error"
+            ?: "未知错误"
 
     /** Shown after a failed turn so 「生成中」 is replaced by a next step. */
     private fun failureNextStep(message: String): String = when {
@@ -2139,12 +2144,12 @@ class AppViewModel(
         val message = extractField(data, "message")
             ?.takeIf { it.isNotBlank() }
             ?: when (phase) {
-                "start" -> "Compressing conversation context…"
-                "progress" -> "Compressing conversation context…"
-                "done" -> "Context compressed"
-                "degraded" -> "Context compressed (local fallback)"
-                "failed" -> "Context compression failed"
-                else -> "Compressing context…"
+                "start" -> "正在压缩对话上下文…"
+                "progress" -> "正在压缩对话上下文…"
+                "done" -> "对话上下文已压缩"
+                "degraded" -> "对话上下文已压缩（本地回退）"
+                "failed" -> "对话上下文压缩失败"
+                else -> "正在压缩上下文…"
             }
         val pre = extractField(data, "pre_token_estimate")?.toIntOrNull()
         val post = extractField(data, "post_token_estimate")?.toIntOrNull()
@@ -2235,8 +2240,9 @@ class AppViewModel(
         return if (detail.isNullOrBlank()) "已压缩「$title」" else "已压缩「$title」 · $detail"
     }
     private fun updatePhase(id: String, label: String) {
+        val normalizedLabel = com.luckyagent.android.ui.screens.activityStatusLine(label) ?: label
         _ui.update { current ->
-            if (current.progressSteps.any { it.id == "phase-$id" && it.label == label && it.status == ProgressStatus.Active }) {
+            if (current.progressSteps.any { it.id == "phase-$id" && it.label == normalizedLabel && it.status == ProgressStatus.Active }) {
                 return@update current
             }
             val previous = current.progressSteps.map { step ->
@@ -2246,11 +2252,11 @@ class AppViewModel(
                     step
                 }
             }
-            val next = upsertProgressStep(previous, ChatProgressStep("phase-$id", label, ProgressStatus.Active))
+            val next = upsertProgressStep(previous, ChatProgressStep("phase-$id", normalizedLabel, ProgressStatus.Active))
             current.copy(
                 isResponding = true,
-                activityLine = label,
-                liveSummary = label.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160),
+                activityLine = normalizedLabel,
+                liveSummary = normalizedLabel.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160),
                 processNotice = null,
                 progressSteps = next,
             )
@@ -2328,6 +2334,7 @@ class AppViewModel(
     }
 
     private fun upsertReasoningBubble(round: Int?, text: String, hasContent: Boolean) {
+        val normalizedText = if (!hasContent) com.luckyagent.android.ui.screens.activityStatusLine(text) ?: text else text
         val id = "reasoning-$currentTurnId-${round ?: 0}"
         val activeAssistantId = assistantBufferId
         _ui.update { state ->
@@ -2336,7 +2343,7 @@ class AppViewModel(
                     bubbles = state.bubbles,
                     bubbleId = id,
                     round = round,
-                    text = text,
+                    text = normalizedText,
                     hasContent = hasContent,
                     assistantBufferId = activeAssistantId,
                     maxChars = MAX_UI_MESSAGE_CHARS,
@@ -2652,12 +2659,8 @@ class AppViewModel(
             clearSelectedBackgroundTask()
             return true
         }
-        if (_ui.value.destination == AppDestination.RuntimeConfig) {
-            navigate(AppDestination.Settings)
-            return true
-        }
-        if (_ui.value.destination == AppDestination.Chat) return false
-        navigate(AppDestination.Chat)
+        val target = systemBackDestination(_ui.value.destination) ?: return false
+        navigate(target)
         return true
     }
 
@@ -2767,7 +2770,7 @@ class AppViewModel(
             }.onSuccess { file ->
                 val blockReason = container.updates.installBlockReason(file).fold(
                     onSuccess = { it },
-                    onFailure = { error -> error.message ?: "Unable to verify downloaded APK" },
+                    onFailure = { error -> error.message ?: "无法验证下载的安装包" },
                 )
                 _ui.update { it.copy(update = it.update.copy(phase = UpdatePhase.ReadyToInstall, downloadedPath = file.absolutePath, installBlockReason = blockReason, error = null)) }
             }.onFailure { error ->
@@ -3067,6 +3070,17 @@ class AppViewModel(
         _ui.update { it.copy(hiddenSessionCards = it.hiddenSessionCards + key) }
     }
 
+    /** Restores all session cards hidden locally on this phone. */
+    fun restoreHiddenSessionCards() {
+        container.settingsRepository.clearHiddenSessionCards()
+        _ui.update {
+            it.copy(
+                hiddenSessionCards = emptySet(),
+                snackbarMessage = "已恢复全部隐藏的会话卡片",
+            )
+        }
+    }
+
     fun openDestinationFromNotification(destination: String) {
         when (destination) {
             "tasks" -> navigate(AppDestination.Tasks)
@@ -3260,7 +3274,7 @@ class AppViewModel(
                     active.apiKey == endpointSnapshot.apiKey &&
                     active.useBearer == endpointSnapshot.useBearer
                 ) {
-                    _ui.update { it.copy(modelEffortLoading = false, modelEffortError = error.message ?: "读取思维强度失败") }
+                    _ui.update { it.copy(modelEffortLoading = false, modelEffortError = error.message ?: "读取推理强度失败") }
                 }
             }
         }
@@ -3282,7 +3296,7 @@ class AppViewModel(
                     active.apiKey == endpointSnapshot.apiKey &&
                     active.useBearer == endpointSnapshot.useBearer
                 ) {
-                    _ui.update { it.copy(modelEffort = next, modelEffortSaving = false, modelEffortError = null, snackbarMessage = "思维强度已更新") }
+                    _ui.update { it.copy(modelEffort = next, modelEffortSaving = false, modelEffortError = null, snackbarMessage = "推理强度已更新") }
                 }
             }.onFailure { error ->
                 val active = container.settingsRepository.snapshot()
@@ -3291,7 +3305,7 @@ class AppViewModel(
                     active.apiKey == endpointSnapshot.apiKey &&
                     active.useBearer == endpointSnapshot.useBearer
                 ) {
-                    _ui.update { it.copy(modelEffortSaving = false, modelEffortError = error.message ?: "保存思维强度失败") }
+                    _ui.update { it.copy(modelEffortSaving = false, modelEffortError = error.message ?: "保存推理强度失败") }
                 }
             }
         }
@@ -3301,19 +3315,44 @@ class AppViewModel(
         val current = _ui.value
         if (current.runtimeConfigLoading || (!force && current.runtimeConfig != null && current.runtimeConfigSchema != null)) return
         val endpointSnapshot = container.settingsRepository.snapshot()
+        val revisionSnapshot = current.runtimeConfigRevision
         _ui.update { it.copy(runtimeConfigLoading = true, runtimeConfigError = null) }
         viewModelScope.launch {
-            coroutineScope {
-                val config = async { container.api.getRuntimeConfig() }
-                val schema = async { container.api.getRuntimeConfigSchema() }
-                val c = config.await(); val s = schema.await()
-                val activeEndpoint = container.settingsRepository.snapshot()
-                if (activeEndpoint.apiBase != endpointSnapshot.apiBase || activeEndpoint.apiKey != endpointSnapshot.apiKey || activeEndpoint.useBearer != endpointSnapshot.useBearer) return@coroutineScope
+            fetchRuntimeConfig(endpointSnapshot, revisionSnapshot)
+        }
+    }
+
+    private suspend fun fetchRuntimeConfig(
+        endpointSnapshot: com.luckyagent.android.data.settings.ClientSettings,
+        revisionSnapshot: Int,
+    ) {
+        coroutineScope {
+            val config = async { container.api.getRuntimeConfig() }
+            val schema = async { container.api.getRuntimeConfigSchema() }
+            val c = config.await(); val s = schema.await()
+            val activeEndpoint = container.settingsRepository.snapshot()
+            _ui.update { state ->
+                if (!isCurrentRuntimeConfigSession(activeEndpoint, endpointSnapshot, state.runtimeConfigRevision, revisionSnapshot)) {
+                    return@update state
+                }
                 if (c.isSuccess && s.isSuccess) {
                     val snapshot = c.getOrThrow()
-                    _ui.update { it.copy(runtimeConfig = snapshot, runtimeConfigEtag = snapshot.etag, runtimeConfigSchema = s.getOrThrow(), runtimeConfigDraft = snapshot.config, runtimeConfigLoading = false, runtimeConfigError = null) }
+                    state.copy(
+                        runtimeConfig = snapshot,
+                        runtimeConfigEtag = snapshot.etag,
+                        runtimeConfigSchema = s.getOrThrow(),
+                        runtimeConfigDraft = snapshot.config,
+                        runtimeConfigPreview = null,
+                        runtimeConfigPreviewIsDryRun = true,
+                        runtimeConfigRevision = state.runtimeConfigRevision + 1,
+                        runtimeConfigLoading = false,
+                        runtimeConfigError = null,
+                    )
                 } else {
-                    _ui.update { it.copy(runtimeConfigLoading = false, runtimeConfigError = c.exceptionOrNull()?.message ?: s.exceptionOrNull()?.message ?: "加载配置失败") }
+                    state.copy(
+                        runtimeConfigLoading = false,
+                        runtimeConfigError = c.exceptionOrNull()?.message ?: s.exceptionOrNull()?.message ?: "加载配置失败",
+                    )
                 }
             }
         }
@@ -3329,7 +3368,7 @@ class AppViewModel(
             obj[part] = JsonObject(next); obj = next
         }
         if (value == null) obj.remove(parts.last()) else obj[parts.last()] = value
-        _ui.update { it.copy(runtimeConfigDraft = JsonObject(root), runtimeConfigPreview = null) }
+        _ui.update { it.copy(runtimeConfigDraft = JsonObject(root), runtimeConfigPreview = null, runtimeConfigPreviewIsDryRun = true) }
     }
 
     fun previewRuntimeConfig() = submitRuntimeConfig(dryRun = true)
@@ -3344,14 +3383,24 @@ class AppViewModel(
         viewModelScope.launch {
             container.api.patchRuntimeConfig(patch, clearSecrets, etagSnapshot, dryRun).onSuccess { result ->
                 val activeEndpoint = container.settingsRepository.snapshot()
-                if (activeEndpoint.apiBase != endpointSnapshot.apiBase || activeEndpoint.apiKey != endpointSnapshot.apiKey || activeEndpoint.useBearer != endpointSnapshot.useBearer) return@onSuccess
+                if (!sameRuntimeEndpoint(activeEndpoint, endpointSnapshot)) return@onSuccess
                 _ui.update { state ->
-                    if (dryRun) state.copy(runtimeConfigPreview = result, runtimeConfigSaving = false)
-                    else state.copy(runtimeConfig = result.config?.let { RuntimeConfigSnapshot(it, result.version) } ?: state.runtimeConfig, runtimeConfigEtag = result.version.ifBlank { state.runtimeConfigEtag }, runtimeConfigDraft = result.config ?: state.runtimeConfigDraft, runtimeConfigPreview = result, runtimeConfigSaving = false, runtimeConfigError = null, snackbarMessage = "配置已保存")
+                    if (dryRun) state.copy(runtimeConfigPreview = result, runtimeConfigPreviewIsDryRun = true, runtimeConfigSaving = false)
+                    else state.copy(
+                        runtimeConfig = result.config?.let { RuntimeConfigSnapshot(it, result.version) } ?: state.runtimeConfig,
+                        runtimeConfigEtag = result.version.ifBlank { state.runtimeConfigEtag },
+                        runtimeConfigDraft = result.config ?: state.runtimeConfigDraft,
+                        runtimeConfigRevision = state.runtimeConfigRevision + 1,
+                        runtimeConfigPreview = result,
+                        runtimeConfigPreviewIsDryRun = false,
+                        runtimeConfigSaving = false,
+                        runtimeConfigError = null,
+                        snackbarMessage = "配置已保存",
+                    )
                 }
             }.onFailure { error ->
                 val activeEndpoint = container.settingsRepository.snapshot()
-                if (activeEndpoint.apiBase == endpointSnapshot.apiBase && activeEndpoint.apiKey == endpointSnapshot.apiKey && activeEndpoint.useBearer == endpointSnapshot.useBearer) {
+                if (sameRuntimeEndpoint(activeEndpoint, endpointSnapshot)) {
                     _ui.update { it.copy(runtimeConfigSaving = false, runtimeConfigError = error.message ?: "保存配置失败（可能已被其他客户端修改）") }
                 }
             }
@@ -3359,9 +3408,30 @@ class AppViewModel(
     }
 
     fun reloadRuntimeConfig() {
+        val current = _ui.value
+        if (current.runtimeConfigLoading || current.runtimeConfigSaving) return
+        val endpointSnapshot = container.settingsRepository.snapshot()
+        val revisionSnapshot = current.runtimeConfigRevision
+        _ui.update { it.copy(runtimeConfigLoading = true, runtimeConfigError = null) }
         viewModelScope.launch {
-            container.api.reloadRuntimeConfig().onSuccess { loadRuntimeConfig(force = true) }
-                .onFailure { error -> _ui.update { it.copy(runtimeConfigError = error.message ?: "重载配置失败") } }
+            container.api.reloadRuntimeConfig().onSuccess {
+                val activeEndpoint = container.settingsRepository.snapshot()
+                if (!isCurrentRuntimeConfigSession(activeEndpoint, endpointSnapshot, _ui.value.runtimeConfigRevision, revisionSnapshot)) {
+                    return@onSuccess
+                }
+                fetchRuntimeConfig(endpointSnapshot, revisionSnapshot)
+            }.onFailure { error ->
+                val activeEndpoint = container.settingsRepository.snapshot()
+                _ui.update { state ->
+                    applyRuntimeConfigReloadFailure(
+                        state = state,
+                        activeEndpoint = activeEndpoint,
+                        endpointSnapshot = endpointSnapshot,
+                        revisionSnapshot = revisionSnapshot,
+                        errorMessage = error.message ?: "重载配置失败",
+                    )
+                }
+            }
         }
     }
 
@@ -3670,7 +3740,7 @@ class AppViewModel(
 
     fun saveRuntimeEndpoint(endpoint: RuntimeEndpoint) {
         val normalized = endpoint.copy(
-            name = endpoint.name.trim().ifBlank { "Runtime" },
+            name = endpoint.name.trim().ifBlank { "本机运行时" },
             apiBase = endpoint.apiBase.trim().trimEnd('/'),
             apiKey = endpoint.apiKey.trim(),
             wsUrl = endpoint.wsUrl.trim(),
@@ -3713,7 +3783,10 @@ class AppViewModel(
             uri = uri,
             fileName = com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE,
             maxEdge = 1600,
-            apply = { settings, savedName -> settings.copy(chatBackgroundFile = savedName) },
+            apply = { settings, savedName, nextVersion ->
+                settings.copy(chatBackgroundFile = savedName, chatBackgroundVersion = nextVersion)
+            },
+            versionOf = { it.chatBackgroundVersion },
             cleared = "已恢复默认聊天背景",
             saved = "聊天背景已更换，回到对话页就能看到",
             failed = "这张图片没能换成背景，换一张 JPG 或 PNG 再试",
@@ -3724,14 +3797,22 @@ class AppViewModel(
         updateSettings { it.copy(chatBackgroundDim = dim.coerceIn(0, 70)) }
     }
 
+    fun updateThemeMode(mode: String) {
+        val normalized = com.luckyagent.android.ui.theme.normalizeThemeMode(mode)
+        updateSettings { it.copy(themeMode = normalized) }
+    }
+
     fun setAvatar(uri: android.net.Uri?) {
         importAppearance(
             uri = uri,
             fileName = com.luckyagent.android.data.settings.AppearanceStore.AVATAR_FILE,
             maxEdge = 512,
-            apply = { settings, savedName -> settings.copy(avatarFile = savedName) },
+            apply = { settings, savedName, nextVersion ->
+                settings.copy(avatarFile = savedName, avatarVersion = nextVersion)
+            },
+            versionOf = { it.avatarVersion },
             cleared = "已恢复默认头像",
-            saved = "头像已更换，对话页顶栏和助手消息旁会显示",
+            saved = "头像已更换，顶栏与抽屉中会显示",
             failed = "这张图片没能换成头像，换一张 JPG 或 PNG 再试",
         )
     }
@@ -3740,7 +3821,8 @@ class AppViewModel(
         uri: android.net.Uri?,
         fileName: String,
         maxEdge: Int,
-        apply: (com.luckyagent.android.data.settings.ClientSettings, String) -> com.luckyagent.android.data.settings.ClientSettings,
+        apply: (com.luckyagent.android.data.settings.ClientSettings, String, Long) -> com.luckyagent.android.data.settings.ClientSettings,
+        versionOf: (com.luckyagent.android.data.settings.ClientSettings) -> Long,
         cleared: String,
         saved: String,
         failed: String,
@@ -3748,9 +3830,24 @@ class AppViewModel(
         if (_ui.value.appearanceBusy) return
         val context = container.appContext
         if (uri == null) {
-            com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
-            updateSettings { apply(it, "") }
-            _ui.update { it.copy(snackbarMessage = cleared) }
+            _ui.update { it.copy(appearanceBusy = true) }
+            viewModelScope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
+                    }
+                    coil.Coil.imageLoader(context).memoryCache?.clear()
+                    updateSettings { current ->
+                        apply(current, "", com.luckyagent.android.data.settings.nextAppearanceVersion(versionOf(current)))
+                    }
+                    _ui.update { it.copy(appearanceBusy = false, snackbarMessage = cleared) }
+                } catch (cancel: CancellationException) {
+                    _ui.update { it.copy(appearanceBusy = false) }
+                    throw cancel
+                } catch (_: Exception) {
+                    _ui.update { it.copy(appearanceBusy = false, snackbarMessage = failed) }
+                }
+            }
             return
         }
         _ui.update { it.copy(appearanceBusy = true, snackbarMessage = "正在处理图片…") }
@@ -3759,17 +3856,19 @@ class AppViewModel(
                 com.luckyagent.android.data.settings.AppearanceStore.importImage(context, uri, fileName, maxEdge)
             }
             if (ok) {
-            updateSettings { current ->
-                val applied = apply(current, fileName)
-                if (fileName == com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE &&
-                    current.chatBackgroundFile.isBlank()
-                ) {
-                    applied.copy(chatBackgroundDim = 12)
-                } else {
-                    applied
+                coil.Coil.imageLoader(context).memoryCache?.clear()
+                updateSettings { current ->
+                    val nextVersion = com.luckyagent.android.data.settings.nextAppearanceVersion(versionOf(current))
+                    val applied = apply(current, fileName, nextVersion)
+                    if (fileName == com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE &&
+                        current.chatBackgroundFile.isBlank()
+                    ) {
+                        applied.copy(chatBackgroundDim = 12)
+                    } else {
+                        applied
+                    }
                 }
             }
-        }
             _ui.update { it.copy(appearanceBusy = false, snackbarMessage = if (ok) saved else failed) }
         }
     }
@@ -4060,7 +4159,7 @@ class AppViewModel(
                 _ui.update {
                     it.copy(
                         sessionsLoading = false,
-                        sessionsError = if (keepCachedList) null else result.exceptionOrNull()?.message ?: "Failed to load sessions",
+                        sessionsError = if (keepCachedList) null else result.exceptionOrNull()?.message ?: "加载会话失败",
                         showingOfflineCache = keepCachedList,
                         activityLine = if (keepCachedList) SessionCachePolicy.OFFLINE_LABEL else it.activityLine,
                     )
@@ -5721,7 +5820,7 @@ class AppViewModel(
                 } else {
                     it.activityLine
                 },
-                progressSteps = listOf(ChatProgressStep("phase-thinking", "Thinking through the request", ProgressStatus.Active)),
+                progressSteps = listOf(ChatProgressStep("phase-thinking", "正在思考", ProgressStatus.Active)),
             )
         }
         // Only the dispatcher sends, and only after this row is durable. A
@@ -5949,10 +6048,10 @@ class AppViewModel(
             val catalogResult = container.api.listCommands()
             val commands = catalogResult.getOrNull()
             if (commands == null) {
-                val error = catalogResult.exceptionOrNull()?.message ?: "无法读取 Runtime 命令列表"
+                val error = catalogResult.exceptionOrNull()?.message ?: "无法读取运行时命令列表"
                 finishRuntimeCommand(
                     command = command.name,
-                    output = "无法读取 Runtime 命令列表：$error",
+                    output = "无法读取运行时命令列表：$error",
                     success = false,
                     error = error,
                 )
@@ -5964,7 +6063,7 @@ class AppViewModel(
             if (runtimeCommand == null) {
                 finishRuntimeCommand(
                     command = command.name,
-                    output = "未找到 Runtime 命令 /${command.name}。请检查命令名或当前服务支持的命令。",
+                    output = "未找到运行时命令 /${command.name}。请检查命令名或当前服务支持的命令。",
                     success = false,
                 )
                 return@launch
@@ -6048,7 +6147,7 @@ class AppViewModel(
                 liveSummary = null,
                 processNotice = "已取消",
                 progressSteps = it.progressSteps.map { step ->
-                    if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
+                    if (step.status == ProgressStatus.Active) step.copy(label = "已取消", status = ProgressStatus.Complete) else step
                 },
             )
         }
@@ -6159,8 +6258,8 @@ class AppViewModel(
             .sortedByDescending { it.lastActivityAt.orEmpty() })
         noteTaskProgress(merged)
         val errors = listOfNotNull(
-            unified.exceptionOrNull()?.message?.let { "tasks: $it" },
-            legacy.exceptionOrNull()?.message?.let { "legacy: $it" },
+            unified.exceptionOrNull()?.message?.let { "任务：$it" },
+            legacy.exceptionOrNull()?.message?.let { "旧版任务：$it" },
         )
         val hasData = unified.isSuccess || legacy.isSuccess
         val selectedId = _ui.value.selectedTaskId
@@ -6410,6 +6509,7 @@ class AppViewModel(
                 it.copy(
                     cronHistory = executions,
                     cronHistoryLoading = false,
+                    cronHistoryError = if (result.isFailure) result.exceptionOrNull()?.message ?: "没能读取定时执行" else null,
                     cronExecution = selected,
                     cronExecutionLoading = false,
                     cronExecutionError = when {
@@ -6448,6 +6548,17 @@ class AppViewModel(
                 cronHistory = emptyList(),
                 cronHistoryLoading = false,
                 cronHistoryError = null,
+                cronExecutionId = null,
+                cronExecution = null,
+                cronExecutionLoading = false,
+                cronExecutionError = null,
+            )
+        }
+    }
+
+    fun closeCronExecution() {
+        _ui.update {
+            it.copy(
                 cronExecutionId = null,
                 cronExecution = null,
                 cronExecutionLoading = false,
@@ -6660,7 +6771,7 @@ class AppViewModel(
                     commandExecution = result.getOrNull(),
                     commandsError = result.exceptionOrNull()?.message,
                     activityLine = result.getOrNull()?.let { execution ->
-                        if (execution.ok) "/${execution.command} completed" else "/${execution.command} returned an error"
+                        if (execution.ok) "/${execution.command} 已完成" else "/${execution.command} 执行出错"
                     } ?: it.activityLine,
                 )
             }
@@ -7028,6 +7139,7 @@ class AppViewModel(
         val name = platform.trim().lowercase()
         if (name.isBlank() || _ui.value.gatewayAction != null) return
         _ui.update { it.copy(gatewayAction = name, gatewayActionError = null, gatewaysError = null) }
+        val displayName = com.luckyagent.android.ui.screens.gatewayDisplayName(name)
         viewModelScope.launch {
             val result = container.api.startGateway(name, token)
             if (result.isSuccess) {
@@ -7036,7 +7148,7 @@ class AppViewModel(
                         gatewayAction = null,
                         gatewayActionError = null,
                         activityLine = "渠道已启动",
-                        snackbarMessage = "$name 已启动",
+                        snackbarMessage = "$displayName 已启动",
                     )
                 }
                 refreshGateways()
@@ -7044,7 +7156,7 @@ class AppViewModel(
                 _ui.update {
                     it.copy(
                         gatewayAction = null,
-                        gatewayActionError = result.exceptionOrNull()?.message ?: "没能启动 $name。重试这一条。",
+                        gatewayActionError = result.exceptionOrNull()?.message ?: "没能启动 $displayName。重试这一条。",
                         activityLine = "渠道没能启动。重试这一条。",
                     )
                 }
@@ -7055,6 +7167,7 @@ class AppViewModel(
     fun stopGateway(platform: String) {
         val name = platform.trim().lowercase()
         if (name.isBlank() || _ui.value.gatewayAction != null) return
+        val displayName = com.luckyagent.android.ui.screens.gatewayDisplayName(name)
         _ui.update { it.copy(gatewayAction = name, gatewayActionError = null, gatewaysError = null) }
         viewModelScope.launch {
             val result = container.api.stopGateway(name)
@@ -7064,7 +7177,7 @@ class AppViewModel(
                         gatewayAction = null,
                         gatewayActionError = null,
                         activityLine = "渠道已停止",
-                        snackbarMessage = "$name 已停止",
+                        snackbarMessage = "$displayName 已停止",
                     )
                 }
                 refreshGateways()
@@ -7072,7 +7185,7 @@ class AppViewModel(
                 _ui.update {
                     it.copy(
                         gatewayAction = null,
-                        gatewayActionError = result.exceptionOrNull()?.message ?: "没能停止 $name。重试这一条。",
+                        gatewayActionError = result.exceptionOrNull()?.message ?: "没能停止 $displayName。重试这一条。",
                         activityLine = "渠道没能停止。重试这一条。",
                     )
                 }
@@ -7170,4 +7283,31 @@ class AppViewModelFactory(
         }
         throw IllegalArgumentException("Unknown ViewModel: ${modelClass.name}")
     }
+}
+internal fun systemBackDestination(destination: AppDestination): AppDestination? =
+    if (destination == AppDestination.Chat) null else AppDestination.Chat
+
+internal fun sameRuntimeEndpoint(
+    a: com.luckyagent.android.data.settings.ClientSettings,
+    b: com.luckyagent.android.data.settings.ClientSettings,
+): Boolean = a.apiBase == b.apiBase && a.apiKey == b.apiKey && a.useBearer == b.useBearer
+
+internal fun isCurrentRuntimeConfigSession(
+    activeEndpoint: com.luckyagent.android.data.settings.ClientSettings,
+    endpointSnapshot: com.luckyagent.android.data.settings.ClientSettings,
+    currentRevision: Int,
+    revisionSnapshot: Int,
+): Boolean = sameRuntimeEndpoint(activeEndpoint, endpointSnapshot) && currentRevision == revisionSnapshot
+
+internal fun applyRuntimeConfigReloadFailure(
+    state: AppUiState,
+    activeEndpoint: com.luckyagent.android.data.settings.ClientSettings,
+    endpointSnapshot: com.luckyagent.android.data.settings.ClientSettings,
+    revisionSnapshot: Int,
+    errorMessage: String,
+): AppUiState {
+    if (!isCurrentRuntimeConfigSession(activeEndpoint, endpointSnapshot, state.runtimeConfigRevision, revisionSnapshot)) {
+        return state
+    }
+    return state.copy(runtimeConfigLoading = false, runtimeConfigError = errorMessage)
 }

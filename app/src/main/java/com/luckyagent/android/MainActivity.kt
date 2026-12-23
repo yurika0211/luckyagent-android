@@ -1,18 +1,22 @@
 package com.luckyagent.android
 
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.getValue
-import com.luckyagent.android.ui.LuckyAgentAppRoot
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.AppViewModelFactory
+import com.luckyagent.android.ui.LuckyAgentAppRoot
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.resolveDarkTheme
 
 class MainActivity : ComponentActivity() {
     private lateinit var appViewModel: AppViewModel
@@ -21,18 +25,38 @@ class MainActivity : ComponentActivity() {
         // Drop the starting window as soon as Compose can draw. Do not hold it for the session API.
         setTheme(R.style.Theme_LuckyAgent)
         super.onCreate(savedInstanceState)
-        // Screens draw on the light Clover background even when the system is in
-        // dark mode, so system bar icons must stay dark to remain visible.
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-        )
         val app = application as LuckyAgentApp
+        val systemNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val initialDark = resolveDarkTheme(app.container.settingsRepository.snapshot().themeMode, systemNight)
+        val initialBarStyle = if (initialDark) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(
+            statusBarStyle = initialBarStyle,
+            navigationBarStyle = initialBarStyle,
+        )
         appViewModel = ViewModelProvider(this, AppViewModelFactory(app.container))[AppViewModel::class.java]
         handleIntent(intent)
         setContent {
             val uiState by appViewModel.ui.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = resolveDarkTheme(uiState.settings.themeMode, systemDark)
+            DisposableEffect(darkTheme) {
+                val barStyle = if (darkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+                onDispose {}
+            }
             CloverTheme(
+                darkTheme = darkTheme,
                 fontScale = uiState.settings.fontScale,
                 fontFamily = uiState.settings.fontFamily,
             ) {

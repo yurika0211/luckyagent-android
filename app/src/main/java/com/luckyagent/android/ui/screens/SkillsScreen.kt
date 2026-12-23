@@ -1,6 +1,5 @@
 package com.luckyagent.android.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -8,16 +7,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Code
@@ -31,34 +27,36 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.SkillSummary
+import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.CloverCard
-import com.luckyagent.android.ui.components.EmptyState
-import com.luckyagent.android.ui.components.LoadFailedState
-import com.luckyagent.android.ui.components.ErrorLine
-import com.luckyagent.android.ui.components.MetaChip
+import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.components.DetailDisclosure
+import com.luckyagent.android.ui.components.EmptyState
+import com.luckyagent.android.ui.components.ErrorLine
+import com.luckyagent.android.ui.components.LoadFailedState
+import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverSurface2
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.theme.CloverTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
+    val colors = CloverTheme.colors
     val filtered = remember(state.skills, state.skillsQuery) {
         val q = state.skillsQuery.trim().lowercase()
         if (q.isEmpty()) state.skills
@@ -75,13 +73,10 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize(),
-    ) {
+    Column(Modifier.fillMaxSize()) {
         ScreenHeader(
-            eyebrow = "Capabilities",
-            title = "技能",
+            eyebrow = "扩展能力",
+            title = appDestinationTitle(AppDestination.Skills),
             subtitle = state.skillsDir?.let { "目录 · $it" } ?: "已连接电脑上装好的技能",
             actions = {
                 IconButton(onClick = vm::refreshSkills) {
@@ -91,35 +86,22 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
         )
 
         if (state.skillsLoading) {
-            Text("正在读取技能", color = CloverText2, modifier = Modifier.padding(horizontal = 16.dp))
+            Text("正在读取技能", color = colors.textSecondary, modifier = Modifier.padding(horizontal = 16.dp))
         }
         state.skillsError?.let { ErrorLine(it) }
 
         Text(
             "手机只查看已装技能。安装和启停仍在电脑上完成。",
-            color = CloverText3,
+            color = colors.textTertiary,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
 
-        BasicTextField(
-            value = state.skillsQuery,
-            onValueChange = vm::updateSkillsQuery,
-            singleLine = true,
-            cursorBrush = SolidColor(CloverAccent),
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(CloverSurface2)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            decorationBox = { inner ->
-                if (state.skillsQuery.isEmpty()) {
-                    Text("搜索技能或工具", color = CloverText3)
-                }
-                inner()
-            },
+        CloverSearchField(
+            query = state.skillsQuery,
+            onQueryChange = vm::updateSkillsQuery,
+            placeholder = "搜索技能或工具",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
 
         when {
@@ -138,10 +120,10 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
             !state.skillsLoading && filtered.isEmpty() -> {
                 EmptyState(
                     title = "没有匹配的技能",
-                    body = "没有技能匹配「${state.skillsQuery}」。换个词，或回到聊天。",
+                    body = "没有技能匹配「${state.skillsQuery}」。换个关键词试试。",
                     modifier = Modifier.padding(16.dp),
-                    actionLabel = "回到聊天",
-                    onAction = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
+                    actionLabel = "清除搜索",
+                    onAction = { vm.updateSkillsQuery("") },
                 )
             }
             else -> {
@@ -152,7 +134,7 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(filtered, key = { it.name }) { skill ->
+                    itemsIndexed(filtered, key = { index, item -> "${index}_${item.name}" }) { _, skill ->
                         SkillCard(skill)
                     }
                 }
@@ -178,28 +160,48 @@ private fun skillIcon(skill: SkillSummary): androidx.compose.ui.graphics.vector.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SkillCard(skill: SkillSummary) {
+    val colors = CloverTheme.colors
     CloverCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 skillIcon(skill),
                 contentDescription = null,
-                tint = CloverAccent,
+                tint = colors.accent,
                 modifier = Modifier.size(28.dp),
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                skill.name.ifBlank { "(unnamed)" },
+                skill.name.ifBlank { "未命名技能" },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                color = colors.text,
                 modifier = Modifier.weight(1f),
             )
-            skill.state?.takeIf { it.isNotBlank() }?.let { MetaChip(it) }
+            skill.state?.takeIf { it.isNotBlank() }?.let { StatusChip(it) }
         }
         val blurb = skill.summary?.takeIf { it.isNotBlank() } ?: skill.description
         if (!blurb.isNullOrBlank()) {
-            Text(blurb, color = CloverText2, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
-            if (skill.description != null && skill.description != blurb) {
-                DetailDisclosure("完整说明", skill.description, previewLines = 3)
+            var expanded by remember(skill.name) { mutableStateOf(false) }
+            var truncated by remember(skill.name, blurb) { mutableStateOf(false) }
+            Text(
+                blurb,
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = if (expanded) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { result -> if (!expanded) truncated = result.hasVisualOverflow },
+            )
+            if (expanded || truncated) {
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                ) {
+                    Text(if (expanded) "收起摘要" else "展开全文")
+                }
+            }
+            val fullDesc = skill.description?.takeIf { it.isNotBlank() }
+            if (fullDesc != null && fullDesc.trim() != blurb.trim()) {
+                DetailDisclosure("完整说明", fullDesc)
             }
         }
         FlowRow(
@@ -209,19 +211,19 @@ private fun SkillCard(skill: SkillSummary) {
             skill.version?.takeIf { it.isNotBlank() }?.let { MetaChip("v$it") }
             skill.author?.takeIf { it.isNotBlank() }?.let { MetaChip(it) }
             val toolCount = skill.toolCount ?: skill.tools.size
-            MetaChip("$toolCount tools")
-            if (skill.managed == true) MetaChip("managed")
-            if (skill.available == false) MetaChip("unavailable")
+            MetaChip("$toolCount 个工具")
+            if (skill.managed == true) MetaChip("托管")
+            if (skill.available == false) MetaChip("不可用")
             skill.aliases.take(4).forEach { MetaChip(it) }
         }
         if (skill.tools.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Tools", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                Text("包含工具", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
                 val toolText = skill.tools.joinToString("\n") { tool ->
                     buildString {
                         append(tool.fullName ?: tool.name)
-                        if (tool.enabled == false) append(" · off")
-                        if (tool.registered == false) append(" · missing")
+                        if (tool.enabled == false) append(" · 已停用")
+                        if (tool.registered == false) append(" · 未注册")
                     }
                 }
                 DetailDisclosure("工具列表（${skill.tools.size}）", toolText, previewLines = 4)
@@ -229,13 +231,13 @@ private fun SkillCard(skill: SkillSummary) {
         }
         if (skill.unhealthyTools.isNotEmpty()) {
             Text(
-                "Unhealthy: ${skill.unhealthyTools.joinToString()}",
-                color = CloverError,
+                "异常工具：${skill.unhealthyTools.joinToString()}",
+                color = colors.danger,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
         if (!skill.error.isNullOrBlank()) {
-            Text(skill.error, color = CloverError, style = MaterialTheme.typography.bodyMedium)
+            Text(skill.error, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

@@ -5,16 +5,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.luckyagent.android.ui.theme.CloverLine
+import com.luckyagent.android.ui.theme.CloverTheme
 
 @Composable
 internal fun NativeHtmlContent(
@@ -82,6 +84,7 @@ private fun HtmlElementView(
     node: HtmlNode.Element, color: Color, headers: Map<String, String>, baseUrl: String, parent: TextStyle,
     details: HtmlDetailsContext,
 ) {
+    val cloverColors = CloverTheme.colors
     val palette = htmlColorPalette()
     val span = htmlSpanStyle(node, palette)
     val css = htmlCss(node)
@@ -104,7 +107,7 @@ private fun HtmlElementView(
     val foreground = span.color.takeIf { it != Color.Unspecified } ?: color
     when (node.tag) {
         "img" -> MarkdownImage(node.attributes["src"].orEmpty(), node.attributes["alt"].orEmpty(), headers, baseUrl)
-        "hr" -> HorizontalDivider(Modifier.padding(vertical = 8.dp), color = CloverLine)
+        "hr" -> HorizontalDivider(Modifier.padding(vertical = 8.dp), color = cloverColors.border)
         "pre" -> CodeText(htmlLiteralText(node.children))
         "details" -> {
             val summary = node.children.firstOrNull { it is HtmlNode.Element && it.tag == "summary" } as? HtmlNode.Element
@@ -137,7 +140,7 @@ private fun HtmlElementView(
                 else -> null
             }
             val modifier = Modifier.fillMaxWidth().padding(vertical = if (heading != null) 6.dp else 2.dp)
-                .then(if (node.tag == "blockquote") Modifier.border(1.dp, CloverLine).padding(8.dp) else Modifier)
+                .then(if (node.tag == "blockquote") Modifier.border(1.dp, cloverColors.border, RoundedCornerShape(8.dp)).padding(8.dp) else Modifier)
                 .then(if (span.background != Color.Unspecified) Modifier.background(span.background).padding(4.dp) else Modifier)
             Column(modifier) { HtmlFlow(node.children, foreground, headers, baseUrl,
                 if (heading != null) style.copy(fontSize = heading.fontSize, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) else style, details) }
@@ -153,15 +156,66 @@ private fun HtmlTable(
     fun rows(nodes: List<HtmlNode>): List<HtmlNode.Element> = nodes.filterIsInstance<HtmlNode.Element>().flatMap {
         when (it.tag) { "tr" -> listOf(it); "thead", "tbody", "tfoot" -> rows(it.children); else -> emptyList() }
     }
+    val cloverColors = CloverTheme.colors
+    val grid = cloverColors.border
     val rows = remember(node, details) { rows(node.children) }
-    Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
-        rows.forEach { row -> Row {
-            row.children.filterIsInstance<HtmlNode.Element>().filter { it.tag == "td" || it.tag == "th" }.forEach { cell ->
-                val colspan = (cell.attributes["colspan"]?.toIntOrNull() ?: 1).coerceIn(1, 8)
-                Box(Modifier.width((160 * colspan).dp).border(1.dp, CloverLine).padding(8.dp)) {
-                    HtmlElementView(cell, color, headers, baseUrl, style, details)
+    val rowTexts = remember(rows) {
+        rows.map { row ->
+            row.children.filterIsInstance<HtmlNode.Element>()
+                .filter { it.tag == "td" || it.tag == "th" }
+                .map { htmlLiteralText(it.children).trim() }
+        }
+    }
+    val maxCols = rowTexts.maxOfOrNull { it.size } ?: 0
+    val colWidths = remember(rowTexts, maxCols) {
+        markdownTableDisplayColumnWidths(rowTexts, maxCols)
+    }
+    val totalWidthDp = tableTotalWidthDp(colWidths)
+    val shape = RoundedCornerShape(8.dp)
+    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+        Column(
+            Modifier
+                .width(totalWidthDp)
+                .clip(shape)
+                .border(1.dp, grid, shape),
+        ) {
+            rows.forEachIndexed { rowIndex, row ->
+                if (rowIndex > 0) {
+                    HorizontalDivider(
+                        modifier = Modifier.width(totalWidthDp),
+                        thickness = 1.dp,
+                        color = grid,
+                    )
+                }
+                val cells = row.children.filterIsInstance<HtmlNode.Element>().filter { it.tag == "td" || it.tag == "th" }
+                val isHeaderRow = rowIndex == 0 && cells.any { it.tag == "th" }
+                val cellWidths = buildList(cells.size) {
+                    var colCursor = 0
+                    cells.forEach { cell ->
+                        val colspan = (cell.attributes["colspan"]?.toIntOrNull() ?: 1).coerceIn(1, 8)
+                        val spanned = if (colCursor < colWidths.size) {
+                            colWidths.subList(colCursor, (colCursor + colspan).coerceAtMost(colWidths.size))
+                        } else emptyList()
+                        val width = if (spanned.isEmpty()) {
+                            (140 * colspan).dp
+                        } else {
+                            tableTotalWidthDp(spanned).coerceIn(72.dp, (200 * colspan).dp + (colspan - 1).coerceAtLeast(0).dp)
+                        }
+                        add(width)
+                        colCursor += colspan
+                    }
+                }
+                TableRowWithDividers(
+                    cellCount = cells.size,
+                    dividerColor = grid,
+                    modifier = if (isHeaderRow) Modifier.background(cloverColors.surfaceAlt) else Modifier,
+                ) { cellIndex ->
+                    val cell = cells[cellIndex]
+                    Box(Modifier.width(cellWidths[cellIndex]).padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        HtmlElementView(cell, color, headers, baseUrl, style, details)
+                    }
                 }
             }
-        } }
+        }
     }
 }

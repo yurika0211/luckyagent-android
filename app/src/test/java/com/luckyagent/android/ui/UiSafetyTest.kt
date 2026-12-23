@@ -78,4 +78,10 @@ class UiSafetyTest {
         assertEquals(listOf(first), result)
         assertSame(first, result.single())
     }
+
+    @Test
+    fun fixedSessionGroupLabelsAreLocalizedChinese() {
+        assertEquals("委托任务", SESSION_GROUP_DELEGATED)
+        assertEquals("后台节点", SESSION_GROUP_WORKER)
+    }
 }
