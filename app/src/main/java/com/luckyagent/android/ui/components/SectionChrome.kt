@@ -6,18 +6,30 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -41,12 +53,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -64,6 +79,28 @@ data class SurfaceOpacity(
 )
 
 val LocalSurfaceOpacity = compositionLocalOf { SurfaceOpacity() }
+val LocalHasWallpaper = compositionLocalOf { false }
+val LocalContentHorizontalInsets = compositionLocalOf { WindowInsets(0, 0, 0, 0) }
+
+@Composable
+fun rememberBottomBarContentPadding(extraBottom: Dp = 16.dp): Dp =
+    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + extraBottom
+
+@Composable
+fun rememberScreenContentPadding(
+    horizontal: Dp = 16.dp,
+    top: Dp = 8.dp,
+    extraBottom: Dp = 16.dp,
+): PaddingValues {
+    val layoutDirection = LocalLayoutDirection.current
+    val horizontalInsets = LocalContentHorizontalInsets.current.asPaddingValues()
+    return PaddingValues(
+        start = horizontal + horizontalInsets.calculateStartPadding(layoutDirection),
+        end = horizontal + horizontalInsets.calculateEndPadding(layoutDirection),
+        top = top,
+        bottom = rememberBottomBarContentPadding(extraBottom),
+    )
+}
 
 /**
  * Shared top bar for every non-chat page: [nav or back] title/subtitle [actions].
@@ -80,13 +117,18 @@ fun ScreenHeader(
 ) {
     val openNavigation = LocalOpenNavigationDrawer.current
     val colors = CloverTheme.colors
+    val chromeAlpha = effectiveChromeAlpha(LocalHasWallpaper.current, LocalSurfaceOpacity.current.chrome)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = colors.surface.copy(alpha = LocalSurfaceOpacity.current.chrome),
+        color = colors.surface.copy(alpha = chromeAlpha),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
-        Column {
+        Column(
+            Modifier.windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Top).union(LocalContentHorizontalInsets.current),
+            ),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -150,9 +192,12 @@ fun CloverCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = CloverTheme.colors
-    val shape = MaterialTheme.shapes.medium
-    val color = colors.surface.copy(alpha = LocalSurfaceOpacity.current.card)
+    val isDark = CloverTheme.isDark
+    val hasWallpaper = LocalHasWallpaper.current
+    val shape = RoundedCornerShape(CloverRadii.Card)
+    val color = colors.surface.copy(alpha = effectiveCardAlpha(hasWallpaper, LocalSurfaceOpacity.current.card))
     val border = BorderStroke(1.dp, colors.border.copy(alpha = .55f))
+    val sheenModifier = Modifier.cloverTopSheen(shape, isDark, hasWallpaper)
     val body: @Composable () -> Unit = {
         Column(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -161,9 +206,29 @@ fun CloverCard(
         )
     }
     if (onClick != null) {
-        Surface(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, color = color, border = border, content = body)
+        val interactionSource = remember { MutableInteractionSource() }
+        Surface(
+            onClick = onClick,
+            interactionSource = interactionSource,
+            modifier = modifier
+                .fillMaxWidth()
+                .cloverPressScale(interactionSource = interactionSource)
+                .then(sheenModifier),
+            shape = shape,
+            color = color,
+            border = border,
+            content = body,
+        )
     } else {
-        Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = color, border = border, content = body)
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .then(sheenModifier),
+            shape = shape,
+            color = color,
+            border = border,
+            content = body,
+        )
     }
 }
 
@@ -174,6 +239,7 @@ fun CardTitleRow(
     subtitle: String? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    monospaceSubtitle: Boolean = false,
 ) {
     val colors = CloverTheme.colors
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -193,7 +259,7 @@ fun CardTitleRow(
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = if (monospaceSubtitle) MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.labelSmall,
                     color = colors.textTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -285,7 +351,13 @@ fun LoadFailedState(what: String, onRetry: () -> Unit, modifier: Modifier = Modi
 
 /** Collapsed by default; the full value remains selectable and copyable. */
 @Composable
-fun DetailDisclosure(label: String, value: String?, json: Boolean = false, previewLines: Int = 0) {
+fun DetailDisclosure(
+    label: String,
+    value: String?,
+    json: Boolean = false,
+    previewLines: Int = 0,
+    monospace: Boolean = false,
+) {
     if (value.isNullOrBlank()) return
     val colors = CloverTheme.colors
     val formatted = remember(value, json) {
@@ -312,6 +384,7 @@ fun DetailDisclosure(label: String, value: String?, json: Boolean = false, previ
                     maxLines = previewLines,
                     overflow = TextOverflow.Ellipsis,
                     color = colors.textSecondary,
+                    style = if (monospace || json) MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyMedium,
                     onTextLayout = { result -> hasVisualOverflow = result.hasVisualOverflow },
                 )
             }
@@ -344,7 +417,7 @@ fun DetailDisclosure(label: String, value: String?, json: Boolean = false, previ
                     formatted,
                     modifier = Modifier.fillMaxWidth(),
                     color = colors.text,
-                    style = if (json) MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyMedium,
+                    style = if (json || monospace) MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyMedium,
                 )
             }
         }
@@ -359,6 +432,7 @@ fun HideSessionCardDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(CloverRadii.Sheet),
         title = { Text("从当前会话拿掉$name") },
         text = { Text("只从这台手机的当前会话拿掉。电脑上的记录还在。") },
         confirmButton = { TextButton(onClick = onConfirm) { Text("隐藏") } },

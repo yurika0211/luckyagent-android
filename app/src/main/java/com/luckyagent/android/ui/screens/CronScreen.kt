@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -39,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.CronExecution
@@ -54,8 +56,11 @@ import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.components.statusChipLabel
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.tabularDigits
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -92,7 +97,7 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
         )
 
         LazyColumn(
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = rememberScreenContentPadding(horizontal = 0.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -190,6 +195,7 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
     deleteTarget?.let { job ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
+            shape = RoundedCornerShape(CloverRadii.Sheet),
             title = { Text("删除定时任务？") },
             text = {
                 Text(
@@ -207,6 +213,7 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
     pauseTarget?.let { job ->
         AlertDialog(
             onDismissRequest = { pauseTarget = null },
+            shape = RoundedCornerShape(CloverRadii.Sheet),
             title = { Text("暂停定时任务？") },
             text = {
                 Text(
@@ -255,7 +262,7 @@ private fun CronSingleExecutionCard(
                     Text(
                         formatCronTimestamp(execution.scheduledAt),
                         color = colors.textSecondary,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.tabularDigits(),
                     )
                 }
                 execution.result.ifBlank { execution.error }.takeIf { it.isNotBlank() }?.let {
@@ -284,6 +291,7 @@ private fun CronJobCard(
         CardTitleRow(
             title = job.name.ifBlank { job.id.ifBlank { "定时任务" } },
             subtitle = job.schedule.ifBlank { null },
+            monospaceSubtitle = true,
             trailing = { StatusChip(job.status.ifBlank { "unknown" }) },
         )
         job.description.takeIf { it.isNotBlank() }?.let {
@@ -294,14 +302,14 @@ private fun CronJobCard(
             job.lastRun?.let { "上次 ${formatCronTimestamp(it)}" },
         ).joinToString(" · ")
         if (timing.isNotBlank()) {
-            Text(timing, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+            Text(timing, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall.tabularDigits())
         }
         job.metadata["session_id"]?.takeIf { it.isNotBlank() }?.let { sessionId ->
             val platform = localizedCronTarget(job.metadata["platform"])
             Text(
                 "结果发到 $platform · $sessionId",
                 color = colors.textTertiary,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -411,7 +419,7 @@ private fun CronHistoryRow(execution: CronExecution, highlighted: Boolean) {
             Text(
                 text = formatCronTimestamp(execution.scheduledAt),
                 color = if (highlighted) colors.accent else colors.textSecondary,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.tabularDigits(),
             )
             StatusChip(execution.status)
             if (highlighted) {
@@ -419,7 +427,7 @@ private fun CronHistoryRow(execution: CronExecution, highlighted: Boolean) {
             }
         }
         execution.finishedAt?.takeIf { it.isNotBlank() }?.let {
-            Text("结束 ${formatCronTimestamp(it)}", color = colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+            Text("结束 ${formatCronTimestamp(it)}", color = colors.textTertiary, style = MaterialTheme.typography.labelSmall.tabularDigits())
         }
         detail.takeIf { it.isNotBlank() }?.let {
             Text(it, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -462,6 +470,7 @@ private fun CronCreateDialog(
     val canCreate = schedule.isNotBlank() && command.isNotBlank()
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(CloverRadii.Sheet),
         title = { Text("新建定时") },
         text = {
             Column(
