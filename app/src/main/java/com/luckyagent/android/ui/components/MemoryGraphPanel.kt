@@ -25,8 +25,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -35,6 +38,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -52,6 +56,7 @@ import com.luckyagent.android.ui.graph.*
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -86,20 +91,27 @@ fun MemoryGraphPanel(
     var optionsOpen by remember { mutableStateOf(false) }
     var browserOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    var paused by remember {
-        mutableStateOf(Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f)
+    val motionReduced = remember(context) {
+        startupMotionReduced(
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f),
+        )
     }
+    var paused by remember { mutableStateOf(motionReduced) }
     var reheat by remember { mutableIntStateOf(0) }
     var layoutActive by remember { mutableStateOf(false) }
     var dragged by remember { mutableStateOf<GraphPin?>(null) }
     // Keep hidden nodes' positions so switching search/local views does not reshuffle the vault.
     var positions by remember { mutableStateOf(emptyMap<String, GraphPoint>()) }
     var camera by remember { mutableStateOf(GraphCamera()) }
+    var cameraVelocity by remember { mutableStateOf(GraphCameraVelocity()) }
+    var hasInitialAutoFit by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var autoFit by remember { mutableStateOf(true) }
     val density = LocalDensity.current
     val padding = with(density) { 32.dp.toPx() }
     val hitRadius = with(density) { 24.dp.toPx() }
+    val minNodeRadiusPx = with(density) { 4.dp.toPx() }
+    val maxNodeRadiusPx = with(density) { 36.dp.toPx() }
     val labelFontSize = MaterialTheme.typography.labelMedium.fontSize
     val labelSize = with(density) { labelFontSize.toPx() }
     val labelWidth = with(density) { 160.dp.toPx() }
@@ -131,6 +143,9 @@ fun MemoryGraphPanel(
     val standingLabels = remember(graph) {
         graph.nodeIds.sortedByDescending { nodeMap[it]?.degree ?: 0 }.take(if (graph.nodeIds.size > 40) 14 else 40).toSet()
     }
+    val macroHubLabels = remember(graph, nodeMap) {
+        graph.nodeIds.sortedByDescending { nodeMap[it]?.degree ?: 0 }.take(6).toSet()
+    }
     val labelPaint = remember {
         TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textAlign = android.graphics.Paint.Align.CENTER }
     }
@@ -139,6 +154,10 @@ fun MemoryGraphPanel(
         nodes.associate { node ->
             node.id to TextUtils.ellipsize(node.title ?: node.id, labelPaint, labelWidth, TextUtils.TruncateAt.END).toString()
         }
+    }
+    val labelWidths = remember(labels, labelSize) {
+        labelPaint.textSize = labelSize
+        labels.mapValues { (_, text) -> labelPaint.measureText(text) }
     }
 
     LaunchedEffect(graph, forces, paused, reheat, dragged?.id) {
@@ -183,19 +202,79 @@ fun MemoryGraphPanel(
             layoutActive = false
         }
     }
-    LaunchedEffect(positions, graph, viewport, autoFit, padding) {
-        if (autoFit && viewport.width > 0 && viewport.height > 0) {
-            camera = GraphCamera.fit(
-                positions.filterKeys { it in visibleIds }.values,
-                viewport.width.toFloat(),
-                viewport.height.toFloat(),
-                padding,
+    val targetFitCamera = remember(positions, graph, viewport, autoFit, padding) {
+        if (!autoFit || viewport.width <= 0 || viewport.height <= 0) null
+        else {
+            val visiblePositions = positions.filterKeys { it in visibleIds }.values
+            if (visiblePositions.isEmpty()) null
+            else GraphCamera.fit(visiblePositions, viewport.width.toFloat(), viewport.height.toFloat(), padding)
+        }
+    }
+    LaunchedEffect(graph.nodeIds.isEmpty()) {
+        if (graph.nodeIds.isEmpty()) hasInitialAutoFit = false
+    }
+    val latestTargetFitState = rememberUpdatedState(targetFitCamera)
+    LaunchedEffect(autoFit, targetFitCamera != null, motionReduced) {
+        if (!autoFit || latestTargetFitState.value == null) return@LaunchedEffect
+        cameraVelocity = GraphCameraVelocity()
+        var lastNanos = 0L
+        while (autoFit) {
+            val target = latestTargetFitState.value ?: break
+            if (!hasInitialAutoFit || motionReduced) {
+                camera = target
+                hasInitialAutoFit = true
+                lastNanos = 0L
+                snapshotFlow { latestTargetFitState.value }.first { it != target }
+                continue
+            }
+            val dx = abs(camera.center.x - target.center.x)
+            val dy = abs(camera.center.y - target.center.y)
+            val ds = abs(camera.scale - target.scale)
+            if (dx < 0.25f && dy < 0.25f && ds < 0.002f) {
+                camera = target
+                lastNanos = 0L
+                snapshotFlow { latestTargetFitState.value }.first { it != target }
+                continue
+            }
+            val now = withFrameNanos { it }
+            if (lastNanos == 0L) {
+                lastNanos = now
+                continue
+            }
+            val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastNanos = now
+            camera = camera.lerpTowards(target, dt)
+        }
+    }
+    val isFlinging = !cameraVelocity.isZero
+    LaunchedEffect(isFlinging, viewport, motionReduced) {
+        if (motionReduced || !isFlinging || viewport.width <= 0 || viewport.height <= 0) {
+            if (motionReduced && !cameraVelocity.isZero) cameraVelocity = GraphCameraVelocity()
+            return@LaunchedEffect
+        }
+        var lastNanos = 0L
+        while (!cameraVelocity.isZero) {
+            val now = withFrameNanos { it }
+            if (lastNanos == 0L) {
+                lastNanos = now
+                continue
+            }
+            val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastNanos = now
+            val (nextCam, nextVel) = camera.stepInertia(
+                velocity = cameraVelocity,
+                dtSeconds = dt,
+                width = viewport.width.toFloat(),
+                height = viewport.height.toFloat(),
             )
+            camera = nextCam
+            cameraVelocity = nextVel
         }
     }
 
     fun zoom(factor: Float) {
         autoFit = false
+        cameraVelocity = GraphCameraVelocity()
         camera = camera.transform(
             GraphPoint(viewport.width / 2f, viewport.height / 2f),
             GraphPoint(0f, 0f),
@@ -207,7 +286,11 @@ fun MemoryGraphPanel(
 
     fun browseSelect(id: String) {
         onSelect(id)
-        positions[id]?.let { camera = camera.copy(center = it, scale = max(camera.scale, .9f)); autoFit = false }
+        positions[id]?.let {
+            cameraVelocity = GraphCameraVelocity()
+            camera = camera.copy(center = it, scale = max(camera.scale, .9f))
+            autoFit = false
+        }
         browserOpen = false
     }
 
@@ -272,7 +355,7 @@ fun MemoryGraphPanel(
                 )
             }
         } else Canvas(
-            Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewport = it }
+            Modifier.weight(1f).fillMaxWidth().clipToBounds().onSizeChanged { viewport = it }
                 .semantics {
                     contentDescription = "记忆图谱，共 ${graph.nodeIds.size} 个节点和 ${graph.links.size} 条关联。可通过“笔记列表”直接选择节点。"
                     customActions = listOf(
@@ -286,12 +369,20 @@ fun MemoryGraphPanel(
                         positions[id]?.let { p ->
                             val screen = camera.toScreen(p, size.width.toFloat(), size.height.toFloat())
                             val distance = hypot(screen.x - point.x, screen.y - point.y)
-                            val radius = ForceSimulation.nodeRadius(latestNodeMap[id]?.degree ?: 0) * camera.scale
+                            val radius = ForceSimulation.visualRadiusPx(
+                                degree = latestNodeMap[id]?.degree ?: 0,
+                                cameraScale = camera.scale,
+                                minRadiusPx = minNodeRadiusPx,
+                                maxRadiusPx = maxNodeRadiusPx,
+                            )
                             if (distance <= max(radius, hitRadius)) id to distance else null
                         }
                     }.minByOrNull { it.second }?.first
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        cameraVelocity = GraphCameraVelocity()
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
                         val hitId = hit(down.position)
                         val startPoint = hitId?.let { positions[it] }
                         val downWorld = world(down.position)
@@ -313,6 +404,7 @@ fun MemoryGraphPanel(
                                     if (event.changes.count { it.pressed } > 1) {
                                         multiTouch = true
                                         dragged = null
+                                        velocityTracker.resetTracking()
                                     }
                                     if (!moved) moved = totalPan.getDistance() > viewConfiguration.touchSlop ||
                                         abs(1f - totalZoom) * event.calculateCentroidSize(false) > viewConfiguration.touchSlop
@@ -326,6 +418,9 @@ fun MemoryGraphPanel(
                                             dragged = GraphPin(hitId, pin)
                                             positions = positions + (hitId to pin)
                                         } else {
+                                            if (!multiTouch && pointer != null) {
+                                                velocityTracker.addPosition(pointer.uptimeMillis, pointer.position)
+                                            }
                                             val centroid = event.calculateCentroid(false)
                                             if (centroid != Offset.Unspecified) camera = camera.transform(
                                                 GraphPoint(centroid.x, centroid.y),
@@ -336,12 +431,19 @@ fun MemoryGraphPanel(
                                             )
                                         }
                                         event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    } else if (!multiTouch) {
+                                        event.changes.firstOrNull { it.id == down.id && it.pressed }?.let { pointer ->
+                                            velocityTracker.addPosition(pointer.uptimeMillis, pointer.position)
+                                        }
                                     }
                                 }
                                 if (!event.changes.any { it.pressed }) {
                                     if (!canceled && !moved && !multiTouch) {
                                         latestOnSelect(if (hitId == latestSelected) null else hitId)
                                         event.changes.forEach { it.consume() }
+                                    } else if (!canceled && moved && !multiTouch && hitId == null && !motionReduced) {
+                                        val velocity = velocityTracker.calculateVelocity()
+                                        cameraVelocity = GraphCameraVelocity(velocity.x, velocity.y)
                                     }
                                     break
                                 }
@@ -374,38 +476,108 @@ fun MemoryGraphPanel(
                 drawLine(color, a, b, strokeWidth = (edge.weight.coerceIn(1, 4) * .65f).dp.toPx())
             }
             labelPaint.textSize = labelSize
+            val lod = resolveGraphZoomLod(camera.scale)
+            val labelPadX = 4.dp.toPx()
+            val labelPadY = 2.dp.toPx()
+            val labelHeightPx = labelSize + labelPadY * 2f
+            val labelCandidates = ArrayList<GraphLabelCandidate>()
+            val visibleAlphas = HashMap<String, Float>()
             graph.nodeIds.forEach { id ->
                 val node = nodeMap[id] ?: return@forEach
                 val point = positions[id] ?: return@forEach
                 val p = screen(point)
-                val radius = max(ForceSimulation.nodeRadius(node.degree ?: 0) * camera.scale, 4.dp.toPx())
+                val radius = ForceSimulation.visualRadiusPx(
+                    degree = node.degree ?: 0,
+                    cameraScale = camera.scale,
+                    minRadiusPx = minNodeRadiusPx,
+                    maxRadiusPx = maxNodeRadiusPx,
+                )
                 if (p.x + radius + 80.dp.toPx() < 0 || p.x - radius - 80.dp.toPx() > width ||
                     p.y + radius + labelSize * 2 < 0 || p.y - radius - labelSize * 2 > height
                 ) return@forEach
                 val fill = revealed[id]?.let { memoryTraceColor(it, isDark) }
                     ?: memoryNodeColor(node.degree ?: 0, isDark, cloverColors.accent)
                 val alpha = if (focusIds.isNotEmpty() && id !in focusIds && id !in revealed) .3f else 1f
-                if (node.resolved != false) drawCircle(fill.copy(alpha = alpha), radius, p)
-                else drawCircle(
-                    cloverColors.accent.copy(alpha = alpha),
-                    radius,
-                    p,
-                    style = Stroke(
-                        2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
-                    ),
-                )
-                if (id == selected || id == localRoot) drawCircle(cloverColors.accent, radius + 4.dp.toPx(), p, style = Stroke(2.dp.toPx()))
-                if (id == selected || id == localRoot || id in revealed || id in standingLabels || camera.scale > 1.5f) {
-                    labelPaint.color = cloverColors.textSecondary.copy(alpha = alpha).toArgb()
-                    drawIntoCanvas { canvas ->
-                        canvas.nativeCanvas.drawText(
-                            labels.getValue(id),
-                            p.x,
-                            p.y + radius + labelSize + 4.dp.toPx(),
-                            labelPaint,
+                visibleAlphas[id] = alpha
+                val isFocused = id == selected || id == localRoot
+                if (node.resolved != false) {
+                    drawCircle(fill.copy(alpha = alpha), radius, p)
+                    drawCircle(
+                        cloverColors.surface.copy(alpha = alpha),
+                        radius + 0.75.dp.toPx(),
+                        p,
+                        style = Stroke(1.5.dp.toPx()),
+                    )
+                    drawCircle(
+                        (if (isFocused) cloverColors.accent else cloverColors.borderStrong).copy(alpha = alpha),
+                        radius,
+                        p,
+                        style = Stroke(1.dp.toPx()),
+                    )
+                } else {
+                    drawCircle(
+                        cloverColors.accent.copy(alpha = alpha),
+                        radius,
+                        p,
+                        style = Stroke(
+                            2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
+                        ),
+                    )
+                }
+                if (isFocused) drawCircle(cloverColors.accent, radius + 4.dp.toPx(), p, style = Stroke(2.dp.toPx()))
+                val forceVisible = isFocused || id in revealed
+                val eligibleByLod = when (lod) {
+                    GraphZoomLod.Macro -> forceVisible || id in macroHubLabels
+                    GraphZoomLod.Standard -> forceVisible || id in standingLabels
+                    GraphZoomLod.Detail -> true
+                }
+                if (eligibleByLod) {
+                    val labelText = labels[id].orEmpty()
+                    val textW = labelWidths[id] ?: labelPaint.measureText(labelText)
+                    if (labelText.isNotBlank()) {
+                        labelCandidates += GraphLabelCandidate(
+                            id = id,
+                            text = labelText,
+                            centerX = p.x,
+                            topY = p.y + radius + 4.dp.toPx(),
+                            widthPx = textW + labelPadX * 2f,
+                            heightPx = labelHeightPx,
+                            priority = (node.degree ?: 0) + if (id in standingLabels) 100 else 0,
+                            forceVisible = forceVisible,
                         )
                     }
+                }
+            }
+            val maxVisibleLabels = when (lod) {
+                GraphZoomLod.Macro -> 10
+                GraphZoomLod.Standard -> 24
+                GraphZoomLod.Detail -> 36
+            }
+            val placedLabels = cullGraphLabels(
+                candidates = labelCandidates,
+                viewportWidth = width,
+                viewportHeight = height,
+                paddingPx = 6.dp.toPx(),
+                maxVisible = maxVisibleLabels,
+            )
+            val corner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            placedLabels.forEach { placement ->
+                val alpha = visibleAlphas[placement.id] ?: 1f
+                drawRoundRect(
+                    color = cloverColors.surface.copy(alpha = 0.84f * alpha),
+                    topLeft = Offset(placement.left, placement.top),
+                    size = Size(placement.right - placement.left, placement.bottom - placement.top),
+                    cornerRadius = corner,
+                )
+                labelPaint.color = cloverColors.textSecondary.copy(alpha = alpha).toArgb()
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawText(
+                        placement.text,
+                        placement.centerX,
+                        placement.top + labelPadY + labelSize * 0.86f,
+                        labelPaint,
+                    )
                 }
             }
         }

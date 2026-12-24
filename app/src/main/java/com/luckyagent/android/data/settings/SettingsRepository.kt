@@ -50,7 +50,7 @@ data class ClientSettings(
     /** Restrict performance diagnostic uploads to unmetered networks. */
     val performanceDiagnosticsWifiOnly: Boolean = false,
     val chatBackgroundFile: String = "",
-    val chatBackgroundDim: Int = 12,
+    val chatBackgroundDim: Int = 0,
     val chatBackgroundVersion: Long = 0L,
     val avatarFile: String = "",
     val avatarVersion: Long = 0L,
@@ -142,7 +142,7 @@ class SettingsRepository internal constructor(
             performanceDiagnosticsEnabled = prefs.getBoolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, false),
             performanceDiagnosticsWifiOnly = prefs.getBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, false),
             chatBackgroundFile = prefs.getString(KEY_CHAT_BACKGROUND, "") ?: "",
-            chatBackgroundDim = prefs.getInt(KEY_CHAT_BACKGROUND_DIM, 12).coerceIn(0, 70),
+            chatBackgroundDim = prefs.getInt(KEY_CHAT_BACKGROUND_DIM, 0).coerceIn(0, 70),
             chatBackgroundVersion = prefs.getLong(KEY_CHAT_BACKGROUND_VERSION, 0L),
             avatarFile = prefs.getString(KEY_AVATAR, "") ?: "",
             avatarVersion = prefs.getLong(KEY_AVATAR_VERSION, 0L),

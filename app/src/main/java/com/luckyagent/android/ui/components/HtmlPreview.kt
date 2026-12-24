@@ -125,49 +125,65 @@ internal const val HTML_RENDER_CRASH_MESSAGE = "这段 HTML 把预览进程打�
  * page is not running twice.
  */
 @Composable
-internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<String, String>) {
+internal fun InlineHtmlPreview(
+    source: String,
+    baseUrl: String,
+    headers: Map<String, String>,
+    active: Boolean = true,
+) {
     var show by remember(source) { mutableStateOf(false) }
     var crashed by remember(source) { mutableStateOf(false) }
     var contentHeight by remember(source) { mutableIntStateOf(0) }
     val render = inlineHtmlShouldRender(source) && !crashed
     val viewport = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
-    // JS offsetHeight is a CSS pixel. With width=device-width that matches 1 dp, so do not divide by density again.
-    val height = if (!render) {
-        96.dp
-    } else {
-        inlineHtmlCardHeight(contentHeight, viewport).dp
-    }
     val scrolls = render && inlineHtmlCardScrolls(contentHeight, viewport)
     val loader = remember(headers, baseUrl, source) { HtmlResourceLoader(headers, baseUrl) }
     DisposableEffect(loader) { onDispose { loader.close() } }
     val colors = CloverTheme.colors
-    val shape = RoundedCornerShape(10.dp)
+    val isDark = CloverTheme.isDark
     val paperColor = CloverLightColors.surface
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .height(height)
-            .clip(shape)
-            .background(if (render && !show) paperColor else colors.surfaceAlt)
-            .border(1.dp, colors.border, shape)
-            .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+    val measuredHeightDp = when {
+        !render -> 96f
+        contentHeight > 0 -> inlineHtmlCardHeight(contentHeight, viewport)
+        else -> null
+    }
+    val liveContent = active && !show
+    RichArtifactFrame(
+        active = liveContent,
+        label = "网页预览",
+        contentHash = source.hashCode(),
+        contentLength = source.length,
+        isDark = isDark,
+        measuredHeightDpForWidth = { measuredHeightDp },
+        fallbackHeightDpForWidth = { if (!render) 96f else 140f },
+        backgroundColor = if (render && liveContent) paperColor else colors.surfaceAlt,
+        expandButtonBackground = (if (render && liveContent) paperColor else colors.surfaceAlt).copy(alpha = 0.85f),
+        expandContentDescription = "全屏查看 HTML",
+        onExpand = { show = true },
+        minHeightDp = 24f,
+        maxHeightDp = 1000f,
     ) {
-        if (render && !show) {
-            HtmlPageView(
-                source = source,
-                baseUrl = baseUrl,
-                loader = loader,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (scrolls) Modifier.height(contentHeight.dp) else Modifier.fillMaxHeight()),
-                visible = true,
-                zoomable = false,
-                onContentHeight = { contentHeight = it },
-                onRenderCrashed = { crashed = true },
-            )
+        if (render) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+            ) {
+                HtmlPageView(
+                    source = source,
+                    baseUrl = baseUrl,
+                    loader = loader,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (scrolls) Modifier.height(contentHeight.dp) else Modifier.fillMaxHeight()),
+                    visible = true,
+                    zoomable = false,
+                    onContentHeight = { contentHeight = it },
+                    onRenderCrashed = { crashed = true },
+                )
+            }
         } else {
-            Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Text(
                     if (crashed) HTML_RENDER_CRASH_MESSAGE else "这段 HTML 较大，点右上角再预览。",
                     style = MaterialTheme.typography.bodySmall,
@@ -175,20 +191,6 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
                     maxLines = 2,
                 )
             }
-        }
-        IconButton(
-            onClick = { show = true },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(4.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background((if (render && !show) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
-        ) {
-            Icon(
-                Icons.Outlined.OpenInFull,
-                contentDescription = "全屏查看 HTML",
-                tint = if (render && !show) CloverLightColors.text else colors.text,
-            )
         }
     }
     if (show) {
@@ -203,8 +205,13 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
 }
 
 @Composable
-internal fun HtmlPreviewCard(source: String, baseUrl: String, headers: Map<String, String>) {
-    InlineHtmlPreview(source = source, baseUrl = baseUrl, headers = headers)
+internal fun HtmlPreviewCard(
+    source: String,
+    baseUrl: String,
+    headers: Map<String, String>,
+    active: Boolean = true,
+) {
+    InlineHtmlPreview(source = source, baseUrl = baseUrl, headers = headers, active = active)
 }
 
 /** One full-page viewer used by both fenced HTML and file attachments. */

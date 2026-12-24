@@ -111,3 +111,10 @@ fun bubbleNeighborEdges(
         }
     }
 }
+
+/**
+ * Extra top spacing above a bubble row when paired with a 4.dp list arrangement gap:
+ * same-sender neighbors stay 4.dp apart while speaker turns breathe at 12.dp.
+ */
+fun bubbleExtraTopSpacingDp(flatTop: Boolean, isFirstRow: Boolean): Int =
+    if (isFirstRow || flatTop) 0 else 8

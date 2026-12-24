@@ -2,6 +2,7 @@ package com.luckyagent.android.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -50,12 +51,15 @@ import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.CardTitleRow
 import com.luckyagent.android.ui.components.CloverCard
+import com.luckyagent.android.ui.components.CloverMasterDetailLayout
 import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.WorkspaceSkeletonList
+import com.luckyagent.android.ui.components.WorkspaceSkeletonStyle
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.components.statusChipLabel
 import com.luckyagent.android.ui.theme.CloverRadii
@@ -76,110 +80,155 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
     var showCreate by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<CronJob?>(null) }
     var pauseTarget by remember { mutableStateOf<CronJob?>(null) }
-    Column(Modifier.fillMaxSize()) {
-        ScreenHeader(
-            eyebrow = "定时调度",
-            title = appDestinationTitle(AppDestination.Cron),
-            subtitle = when {
-                state.cronLoading -> "正在读取定时任务"
-                state.cronError != null && state.cronJobs.isEmpty() -> "没能读到定时任务。重试这一条。"
-                state.cronRunning -> "定时已开启 · ${state.cronCount} 项"
-                else -> "定时已停止 · ${state.cronCount} 项"
-            },
-            actions = {
-                IconButton(onClick = { showCreate = true }) {
-                    Icon(Icons.Outlined.Add, contentDescription = "新建定时")
-                }
-                IconButton(onClick = vm::refreshCron, enabled = !state.cronLoading) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
-                }
-            },
-        )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val useMasterDetail = maxWidth >= 760.dp
+        val detailKey = state.cronHistoryTaskId ?: state.cronExecutionId
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader(
+                eyebrow = "定时调度",
+                title = appDestinationTitle(AppDestination.Cron),
+                subtitle = when {
+                    state.cronLoading -> "正在读取定时任务"
+                    state.cronError != null && state.cronJobs.isEmpty() -> "没能读到定时任务。重试这一条。"
+                    state.cronRunning -> "定时已开启 · ${state.cronCount} 项"
+                    else -> "定时已停止 · ${state.cronCount} 项"
+                },
+                actions = {
+                    IconButton(onClick = { showCreate = true }) {
+                        Icon(Icons.Outlined.Add, contentDescription = "新建定时")
+                    }
+                    IconButton(onClick = vm::refreshCron, enabled = !state.cronLoading) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
+                    }
+                },
+            )
 
-        LazyColumn(
-            contentPadding = rememberScreenContentPadding(horizontal = 0.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            state.cronError?.let { error ->
-                item(key = "cron-error") {
-                    ErrorLine(error)
-                }
-            }
+            CloverMasterDetailLayout(
+                selectedItem = if (useMasterDetail) detailKey else null,
+                useMasterDetail = useMasterDetail,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                emptyDetailTitle = "选择一条定时任务",
+                emptyDetailBody = "在左侧列表中点选定时任务，即可在这里查看执行历史与最近运行结果。",
+                masterContent = { applyHorizontalInsets ->
+                    LazyColumn(
+                        contentPadding = rememberScreenContentPadding(
+                            horizontal = 0.dp,
+                            applyHorizontalInsets = applyHorizontalInsets,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        state.cronError?.let { error ->
+                            item(key = "cron-error") {
+                                ErrorLine(error)
+                            }
+                        }
 
-            if (state.cronExecutionId != null) {
-                item(key = "cron-execution") {
-                    Box(Modifier.padding(horizontal = 16.dp)) {
-                        CronSingleExecutionCard(
-                            state = state,
-                            onClose = vm::closeCronExecution,
-                        )
-                    }
-                }
-            }
+                        if (!useMasterDetail && state.cronExecutionId != null) {
+                            item(key = "cron-execution") {
+                                Box(Modifier.padding(horizontal = 16.dp)) {
+                                    CronSingleExecutionCard(
+                                        state = state,
+                                        onClose = vm::closeCronExecution,
+                                    )
+                                }
+                            }
+                        }
 
-            if (state.cronHistoryTaskId != null) {
-                item(key = "cron-history") {
-                    Box(Modifier.padding(horizontal = 16.dp)) {
-                        CronHistoryCard(
-                            state = state,
-                            onClose = vm::closeCronTaskHistory,
-                            onRefresh = vm::refreshCronHistory,
-                        )
-                    }
-                }
-            }
+                        if (!useMasterDetail && state.cronHistoryTaskId != null) {
+                            item(key = "cron-history") {
+                                Box(Modifier.padding(horizontal = 16.dp)) {
+                                    CronHistoryCard(
+                                        state = state,
+                                        onClose = vm::closeCronTaskHistory,
+                                        onRefresh = vm::refreshCronHistory,
+                                    )
+                                }
+                            }
+                        }
 
-            when {
-                state.cronLoading && state.cronJobs.isEmpty() -> {
-                    item(key = "cron-loading") {
-                        Text(
-                            "正在读取定时任务",
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
-                }
-                !state.cronLoading && state.cronError != null && state.cronJobs.isEmpty() -> {
-                    item(key = "cron-load-failed") {
-                        LoadFailedState("定时任务", vm::refreshCron, Modifier.padding(16.dp))
-                    }
-                }
-                !state.cronLoading && state.cronJobs.isEmpty() -> {
-                    item(key = "cron-empty") {
-                        EmptyState(
-                            title = "还没有定时任务",
-                            body = "在这台电脑上创建一个以后执行的提醒。电脑关机或服务停止时不会运行。",
-                            modifier = Modifier.padding(16.dp),
-                            actionLabel = "新建定时",
-                            onAction = { showCreate = true },
-                            icon = {
-                                Icon(
-                                    Icons.Outlined.EventBusy,
-                                    contentDescription = null,
-                                    tint = colors.textTertiary,
-                                    modifier = Modifier.size(48.dp),
-                                )
-                            },
-                            centered = false,
-                        )
-                    }
-                }
-                else -> {
-                    items(state.cronJobs, key = { it.id }) { job ->
-                        Box(Modifier.padding(horizontal = 16.dp)) {
-                            CronJobCard(
-                                job = job,
-                                onOpen = { vm.openCronTaskHistory(job.id) },
-                                onPause = { pauseTarget = job },
-                                onResume = { vm.resumeCronJob(job.id) },
-                                onDelete = { deleteTarget = job },
-                                busy = state.cronLoading,
-                            )
+                        when {
+                            state.cronLoading && state.cronJobs.isEmpty() -> {
+                                item(key = "cron-loading") {
+                                    WorkspaceSkeletonList(
+                                        style = WorkspaceSkeletonStyle.Card,
+                                        rows = 4,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            !state.cronLoading && state.cronError != null && state.cronJobs.isEmpty() -> {
+                                item(key = "cron-load-failed") {
+                                    LoadFailedState("定时任务", vm::refreshCron, Modifier.padding(16.dp))
+                                }
+                            }
+                            !state.cronLoading && state.cronJobs.isEmpty() -> {
+                                item(key = "cron-empty") {
+                                    EmptyState(
+                                        title = "还没有定时任务",
+                                        body = "在这台电脑上创建一个以后执行的提醒。电脑关机或服务停止时不会运行。",
+                                        modifier = Modifier.padding(16.dp),
+                                        actionLabel = "新建定时",
+                                        onAction = { showCreate = true },
+                                        icon = {
+                                            Icon(
+                                                Icons.Outlined.EventBusy,
+                                                contentDescription = null,
+                                                tint = colors.textTertiary,
+                                                modifier = Modifier.size(48.dp),
+                                            )
+                                        },
+                                        centered = false,
+                                    )
+                                }
+                            }
+                            else -> {
+                                items(state.cronJobs, key = { it.id }) { job ->
+                                    Box(Modifier.padding(horizontal = 16.dp)) {
+                                        CronJobCard(
+                                            job = job,
+                                            selected = useMasterDetail && job.id == state.cronHistoryTaskId,
+                                            onOpen = { vm.openCronTaskHistory(job.id) },
+                                            onPause = { pauseTarget = job },
+                                            onResume = { vm.resumeCronJob(job.id) },
+                                            onDelete = { deleteTarget = job },
+                                            busy = state.cronLoading,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            }
+                },
+                detailContent = { _, applyHorizontalInsets ->
+                    LazyColumn(
+                        contentPadding = rememberScreenContentPadding(
+                            horizontal = 16.dp,
+                            applyHorizontalInsets = applyHorizontalInsets,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (state.cronExecutionId != null) {
+                            item(key = "cron-execution-detail") {
+                                CronSingleExecutionCard(
+                                    state = state,
+                                    onClose = vm::closeCronExecution,
+                                )
+                            }
+                        }
+                        if (state.cronHistoryTaskId != null) {
+                            item(key = "cron-history-detail") {
+                                CronHistoryCard(
+                                    state = state,
+                                    onClose = vm::closeCronTaskHistory,
+                                    onRefresh = vm::refreshCronHistory,
+                                )
+                            }
+                        }
+                    }
+                },
+            )
         }
     }
 
@@ -280,6 +329,7 @@ private fun CronSingleExecutionCard(
 @Composable
 private fun CronJobCard(
     job: CronJob,
+    selected: Boolean = false,
     onOpen: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -287,7 +337,7 @@ private fun CronJobCard(
     busy: Boolean,
 ) {
     val colors = CloverTheme.colors
-    CloverCard(onClick = onOpen) {
+    CloverCard(onClick = onOpen, selected = selected) {
         CardTitleRow(
             title = job.name.ifBlank { job.id.ifBlank { "定时任务" } },
             subtitle = job.schedule.ifBlank { null },

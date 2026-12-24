@@ -1,7 +1,5 @@
 package com.luckyagent.android.ui.components
 
-import android.graphics.Bitmap
-import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -48,16 +46,9 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.ImageShader
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -81,40 +72,14 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
-fun shouldUseBackdropBlur(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= 31
-
-fun adaptiveWallpaperScrimAlpha(
-    dimPercent: Int,
-    blurSupported: Boolean,
-    isDark: Boolean,
-): Float {
-    val base = dimPercent.coerceIn(0, 70) / 100f
-    val bonus = when {
-        blurSupported && isDark -> 0.04f
-        blurSupported -> 0f
-        isDark -> 0.12f
-        else -> 0.08f
-    }
-    return (base + bonus).coerceIn(0f, 0.85f)
-}
+fun wallpaperScrimAlpha(dimPercent: Int): Float =
+    dimPercent.coerceIn(0, 70) / 100f
 
 fun effectiveCardAlpha(hasWallpaper: Boolean, userCardOpacity: Float): Float =
     if (hasWallpaper) userCardOpacity.coerceIn(0f, 1f) else 1f
 
 fun effectiveChromeAlpha(hasWallpaper: Boolean, userChromeOpacity: Float): Float =
     if (hasWallpaper) userChromeOpacity.coerceIn(0f, 1f) else 1f
-
-private val cachedMicroGrainBitmap: ImageBitmap by lazy {
-    val side = 64
-    val pixels = IntArray(side * side)
-    var seed = 0x5F3759DF
-    for (i in pixels.indices) {
-        seed = seed * 1664525 + 1013904223
-        val v = (seed ushr 24) and 0xFF
-        pixels[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
-    }
-    Bitmap.createBitmap(pixels, side, side, Bitmap.Config.ARGB_8888).asImageBitmap()
-}
 
 /**
  * Shared search input field styled with [CloverTheme.colors] and built-in clear button.
@@ -376,7 +341,7 @@ internal fun rememberAppearanceFile(
 }
 
 /**
- * Full-screen wallpaper and theme-matched dim scrim shared across the app chrome.
+ * Full-screen wallpaper and optional theme-matched dim scrim shared across the app chrome.
  */
 @Composable
 fun CloverWallpaperBackdrop(settings: ClientSettings) {
@@ -389,36 +354,20 @@ fun CloverWallpaperBackdrop(settings: ClientSettings) {
         Box(Modifier.fillMaxSize().background(colors.bg))
         return
     }
-    val blurSupported = shouldUseBackdropBlur()
     AsyncImage(
         model = AppearanceStore.imageRequest(context, file, settings.chatBackgroundVersion),
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        modifier = Modifier
-            .fillMaxSize()
-            .let { if (blurSupported) it.blur(18.dp, BlurredEdgeTreatment.Rectangle) else it },
+        modifier = Modifier.fillMaxSize(),
     )
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(
-                colors.bg.copy(
-                    alpha = adaptiveWallpaperScrimAlpha(
-                        dimPercent = settings.chatBackgroundDim,
-                        blurSupported = blurSupported,
-                        isDark = CloverTheme.isDark,
-                    ),
-                ),
-            ),
-    )
-    val grainBrush = remember {
-        ShaderBrush(ImageShader(cachedMicroGrainBitmap, TileMode.Repeated, TileMode.Repeated))
+    val scrimAlpha = wallpaperScrimAlpha(settings.chatBackgroundDim)
+    if (scrimAlpha > 0f) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(colors.bg.copy(alpha = scrimAlpha)),
+        )
     }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(brush = grainBrush, alpha = 0.025f),
-    )
 }
 
 internal fun tableTotalWidthDp(widths: List<Dp>, dividerThickness: Dp = 1.dp): Dp =

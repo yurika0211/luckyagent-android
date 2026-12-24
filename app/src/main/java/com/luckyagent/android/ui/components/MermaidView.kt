@@ -30,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,9 +64,9 @@ private val RENDER_KEY = "mermaid-render-key".hashCode()
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun MermaidView(source: String) {
+internal fun MermaidView(source: String, active: Boolean = true) {
     var failed by remember(source) { mutableStateOf(false) }
-    var heightPx by remember(source) { mutableIntStateOf(0) }
+    var heightCssPx by remember(source) { mutableIntStateOf(0) }
     var expanded by remember(source) { mutableStateOf(false) }
     if (failed || source.isBlank()) {
         SourceBlock(source)
@@ -78,39 +79,46 @@ internal fun MermaidView(source: String) {
     val accentSoft = colors.accentSoft.toArgb()
     val foreground = colors.text.toArgb()
     val line = colors.borderStrong.toArgb()
-    val density = LocalDensity.current
-    val heightModifier = if (heightPx > 0) {
-        val dp = with(density) { heightPx.toDp() }.coerceAtMost(480.dp)
-        Modifier.height(dp)
-    } else {
-        Modifier.heightIn(min = 48.dp, max = 480.dp)
-    }
+    // getBoundingClientRect().height is reported in CSS pixels (width=device-width => 1 CSS px = 1 dp).
+    val measuredHeightDp = if (heightCssPx > 0) heightCssPx.toFloat().coerceIn(48f, 480f) else null
     // The diagram lives in a WebView, which swallows the parent clickable.
     // A page tap calls MermaidBridge.onTapped; pinch-zoom stays in the preview.
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .then(heightModifier)
-            .background(colors.surfaceAlt, RoundedCornerShape(8.dp))
-            .border(1.dp, colors.border, RoundedCornerShape(8.dp))
-            .verticalScroll(rememberScrollState()),
+    RichArtifactFrame(
+        active = active && !expanded,
+        label = "流程图",
+        contentHash = source.hashCode(),
+        contentLength = source.length,
+        isDark = isDark,
+        measuredHeightDpForWidth = { measuredHeightDp },
+        fallbackHeightDpForWidth = { 160f },
+        backgroundColor = colors.surfaceAlt,
+        expandButtonBackground = colors.surfaceElevated.copy(alpha = 0.85f),
+        expandContentDescription = "全屏查看流程图",
+        onExpand = { expanded = true },
+        minHeightDp = 48f,
+        maxHeightDp = 480f,
     ) {
-        MermaidWebView(
-            source = source,
-            isDark = isDark,
-            background = background,
-            raised = raised,
-            accentSoft = accentSoft,
-            foreground = foreground,
-            line = line,
-            zoomable = false,
-            fit = true,
-            modifier = Modifier.fillMaxWidth(),
-            onRendered = { heightPx = it },
-            onFailed = { failed = true },
-            onClick = { expanded = true },
-        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            MermaidWebView(
+                source = source,
+                isDark = isDark,
+                background = background,
+                raised = raised,
+                accentSoft = accentSoft,
+                foreground = foreground,
+                line = line,
+                zoomable = false,
+                fit = true,
+                modifier = Modifier.fillMaxWidth(),
+                onRendered = { heightCssPx = it },
+                onFailed = { failed = true },
+                onClick = { expanded = true },
+            )
+        }
     }
     if (expanded) {
         Dialog(
@@ -208,6 +216,15 @@ private fun MermaidWebView(
                 settings.javaScriptEnabled = true
                 settings.allowFileAccess = true
                 settings.blockNetworkLoads = true
+                isNestedScrollingEnabled = false
+                setOnTouchListener { view, event ->
+                    if (!zoomable) {
+                        view.parent?.requestDisallowInterceptTouchEvent(
+                            event.actionMasked != android.view.MotionEvent.ACTION_MOVE,
+                        )
+                    }
+                    false
+                }
                 if (zoomable) {
                     settings.setSupportZoom(true)
                     settings.builtInZoomControls = true

@@ -407,6 +407,7 @@ data class AppUiState(
     val healthOk: Boolean? = null,
     /** Sidebar host readings. Missing server fields stay as dashes. */
     val hostResourceLines: List<String> = formatHostResources(null).lines,
+    val hostTelemetry: HostTelemetry = formatHostTelemetry(null),
     /** Shown by the first-connection step. Null when that step has nothing new to say. */
     val connectionNotice: String? = null,
     /** Ready only after an authenticated request succeeds in this session. */
@@ -449,6 +450,8 @@ data class AppUiState(
     val skillsQuery: String = "",
     val pluginManager: PluginManagerUiState = PluginManagerUiState(),
     val commands: List<RuntimeCommand> = emptyList(),
+    val commandsLoaded: Boolean = false,
+    val commandsLoading: Boolean = false,
     val commandsError: String? = null,
     val commandExecuting: Boolean = false,
     val commandExecution: CommandExecution? = null,
@@ -558,8 +561,10 @@ data class AppUiState(
     val runtimeConfigSaving: Boolean = false,
     val runtimeConfigError: String? = null,
     val runtimeConfigPreview: RuntimeConfigPatchResponse? = null,
+    val runtimeConfigPreviewIsDryRun: Boolean = true,
     val configRevision: Long = 0,
     val runtimeConfigEtag: String? = null,
+    val runtimeConfigRevision: Int = 0,
     val contextInspect: ContextInspectResponse? = null,
     val contextInspectLoading: Boolean = false,
     val contextInspectError: String? = null,
@@ -683,6 +688,7 @@ class AppViewModel(
     internal val chatPickerRequests = ChatPickerRequests()
     private var pluginsLoadJob: Job? = null
     private var pluginsMutationJob: Job? = null
+    private var commandsLoadJob: Job? = null
     /** In-flight slash command; cancelled when the phone leaves the computer connection. */
     private var runtimeCommandJob: Job? = null
     /** The standalone reply in flight, if any. */
@@ -746,6 +752,10 @@ class AppViewModel(
                         pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
                         models = if (modelConnectionChanged) emptyList() else current.models,
                         activeModels = if (modelConnectionChanged) emptyMap() else current.activeModels,
+                        commands = if (endpointChanged) emptyList() else current.commands,
+                        commandsLoaded = if (endpointChanged) false else current.commandsLoaded,
+                        commandsLoading = if (endpointChanged) false else current.commandsLoading,
+                        commandsError = if (endpointChanged) null else current.commandsError,
                         modelsLoaded = !modelConnectionChanged && current.modelsLoaded,
                         modelsLoading = !modelConnectionChanged && current.modelsLoading,
                         modelsError = if (modelConnectionChanged) null else current.modelsError,
@@ -754,6 +764,16 @@ class AppViewModel(
                         modelEffortLoading = !modelConnectionChanged && current.modelEffortLoading,
                         modelEffortSaving = !modelConnectionChanged && current.modelEffortSaving,
                         modelEffortError = if (modelConnectionChanged) null else current.modelEffortError,
+                        runtimeConfig = if (endpointChanged) null else current.runtimeConfig,
+                        runtimeConfigSchema = if (endpointChanged) null else current.runtimeConfigSchema,
+                        runtimeConfigDraft = if (endpointChanged) null else current.runtimeConfigDraft,
+                        runtimeConfigPreview = if (endpointChanged) null else current.runtimeConfigPreview,
+                        runtimeConfigPreviewIsDryRun = if (endpointChanged) true else current.runtimeConfigPreviewIsDryRun,
+                        runtimeConfigEtag = if (endpointChanged) null else current.runtimeConfigEtag,
+                        runtimeConfigRevision = if (endpointChanged) current.runtimeConfigRevision + 1 else current.runtimeConfigRevision,
+                        runtimeConfigLoading = if (endpointChanged) false else current.runtimeConfigLoading,
+                        runtimeConfigSaving = if (endpointChanged) false else current.runtimeConfigSaving,
+                        runtimeConfigError = if (endpointChanged) null else current.runtimeConfigError,
                     )
                 }
                 if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
@@ -823,6 +843,7 @@ class AppViewModel(
             // Keep the composer chip useful as soon as the runtime is reachable; this is
             // asynchronous and never gates sending a chat message.
             loadModels()
+            loadCommands()
         }
     }
 
@@ -831,6 +852,10 @@ class AppViewModel(
         if (settings.connectionMode == "standalone") return
         pluginsLoadJob?.cancel()
         pluginsMutationJob?.cancel()
+        commandsLoadJob?.cancel()
+        commandsLoadJob = null
+        hostResourceJob?.cancel()
+        hostResourceJob = null
         _ui.update { it.copy(pluginManager = PluginManagerUiState()) }
         cronFingerprints.clear()
         when (_ui.value.destination) {
@@ -870,6 +895,12 @@ class AppViewModel(
                 isResponding = false,
                 outboundQueue = outboundChatQueue.items(target),
                 pendingQuote = null,
+                commands = emptyList(),
+                commandsLoaded = false,
+                commandsLoading = false,
+                commandsError = null,
+                hostResourceLines = formatHostResources(null).lines,
+                hostTelemetry = formatHostTelemetry(null),
                 contextInspect = null,
                 contextInspectError = null,
                 contextInspectLoading = true,
@@ -886,6 +917,8 @@ class AppViewModel(
         restoreOutboundQueue()
         loadHistory(target)
         refreshContextInspect(target)
+        loadCommands()
+        startHostResourceWatch()
     }
 
     private fun handleApprovalEvent(event: WsEvent) {
@@ -1074,7 +1107,7 @@ class AppViewModel(
                         "stream_chunk", "assistant_delta", "delta", "chunk" -> {
                             if (!foreground) return@collect
                             val piece = extractText(env.data) ?: return@collect
-                            updatePhase("response", "Preparing response")
+                            updatePhase("response", "正在回复")
                             appendAssistant(piece)
                         }
                         "stream_end", "assistant_message", "final", "done", "chat_done", "message" -> {
@@ -1133,7 +1166,7 @@ class AppViewModel(
                                         liveSummary = null,
                                         processNotice = "已取消",
                                         progressSteps = it.progressSteps.map { step ->
-                                            if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
+                                            if (step.status == ProgressStatus.Active) step.copy(label = "已取消", status = ProgressStatus.Complete) else step
                                         },
                                     )
                                 }
@@ -1208,8 +1241,8 @@ class AppViewModel(
                             val message = extractField(env.data, "message") ?: extractText(env.data)
                             when (state?.lowercase()) {
                                 "approval_resolved" -> handleApprovalResolved(event)
-                                "thinking" -> if (foreground) updatePhase("thinking", "Thinking through the request")
-                                "executing" -> if (foreground) updatePhase("executing", "Working on your request")
+                                "thinking" -> if (foreground) updatePhase("thinking", "正在思考")
+                                "executing" -> if (foreground) updatePhase("executing", "正在执行")
                                 "lucky" -> if (event.sessionId == currentSessionId() && !message.isNullOrBlank()) {
                                     // Lucky acknowledgements have no active run ID,
                                     // so they are not foreground events. They still
@@ -1274,14 +1307,14 @@ class AppViewModel(
                             val content = extractField(env.data, "content").orEmpty()
                             if (stage == "continue") foldAssistantRound()
                             val label = when {
-                                summary.isNotEmpty() -> summary
-                                stage == "continue" -> "Reviewing tool results"
-                                else -> "Analyzing the request"
+                                summary.isNotEmpty() -> com.luckyagent.android.ui.screens.activityStatusLine(summary) ?: summary
+                                stage == "continue" -> "正在整理工具结果"
+                                else -> "正在分析请求"
                             }
                             if (stage == "content") {
                                 if (content.isNotEmpty()) upsertReasoningBubble(round, content, true)
                                 // Content stays in the sheet. Only a real summary replaces the fold.
-                                if (summary.isNotEmpty()) updatePhase("reasoning-${round ?: 0}", summary)
+                                if (summary.isNotEmpty()) updatePhase("reasoning-${round ?: 0}", label)
                             } else {
                                 upsertReasoningBubble(round, label, false)
                                 updatePhase("reasoning-${round ?: 0}", label)
@@ -2050,7 +2083,7 @@ class AppViewModel(
         env.error
             ?: extractField(env.data, "message")
             ?: extractText(env.data)
-            ?: "Unknown error"
+            ?: "未知错误"
 
     /** Shown after a failed turn so 「生成中」 is replaced by a next step. */
     private fun failureNextStep(message: String): String = when {
@@ -2276,12 +2309,12 @@ class AppViewModel(
         val message = extractField(data, "message")
             ?.takeIf { it.isNotBlank() }
             ?: when (phase) {
-                "start" -> "Compressing conversation context…"
-                "progress" -> "Compressing conversation context…"
-                "done" -> "Context compressed"
-                "degraded" -> "Context compressed (local fallback)"
-                "failed" -> "Context compression failed"
-                else -> "Compressing context…"
+                "start" -> "正在压缩对话上下文…"
+                "progress" -> "正在压缩对话上下文…"
+                "done" -> "对话上下文已压缩"
+                "degraded" -> "对话上下文已压缩（本地回退）"
+                "failed" -> "对话上下文压缩失败"
+                else -> "正在压缩上下文…"
             }
         val pre = extractField(data, "pre_token_estimate")?.toIntOrNull()
         val post = extractField(data, "post_token_estimate")?.toIntOrNull()
@@ -2372,8 +2405,9 @@ class AppViewModel(
         return if (detail.isNullOrBlank()) "已压缩「$title」" else "已压缩「$title」 · $detail"
     }
     private fun updatePhase(id: String, label: String) {
+        val normalizedLabel = com.luckyagent.android.ui.screens.activityStatusLine(label) ?: label
         _ui.update { current ->
-            if (current.progressSteps.any { it.id == "phase-$id" && it.label == label && it.status == ProgressStatus.Active }) {
+            if (current.progressSteps.any { it.id == "phase-$id" && it.label == normalizedLabel && it.status == ProgressStatus.Active }) {
                 return@update current
             }
             val previous = current.progressSteps.map { step ->
@@ -2383,11 +2417,11 @@ class AppViewModel(
                     step
                 }
             }
-            val next = upsertProgressStep(previous, ChatProgressStep("phase-$id", label, ProgressStatus.Active))
+            val next = upsertProgressStep(previous, ChatProgressStep("phase-$id", normalizedLabel, ProgressStatus.Active))
             current.copy(
                 isResponding = true,
-                activityLine = label,
-                liveSummary = label.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160),
+                activityLine = normalizedLabel,
+                liveSummary = normalizedLabel.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160),
                 processNotice = null,
                 progressSteps = next,
             )
@@ -2465,6 +2499,7 @@ class AppViewModel(
     }
 
     private fun upsertReasoningBubble(round: Int?, text: String, hasContent: Boolean) {
+        val normalizedText = if (!hasContent) com.luckyagent.android.ui.screens.activityStatusLine(text) ?: text else text
         val id = "reasoning-$currentTurnId-${round ?: 0}"
         val activeAssistantId = assistantBufferId
         _ui.update { state ->
@@ -2473,7 +2508,7 @@ class AppViewModel(
                     bubbles = state.bubbles,
                     bubbleId = id,
                     round = round,
-                    text = text,
+                    text = normalizedText,
                     hasContent = hasContent,
                     assistantBufferId = activeAssistantId,
                     maxChars = MAX_UI_MESSAGE_CHARS,
@@ -2790,20 +2825,17 @@ class AppViewModel(
      * Pages are siblings reached from the drawer, so there is no deeper history to walk.
      */
     fun handleSystemBack(): Boolean {
-        if (_ui.value.selectedTaskId != null) {
+        val current = _ui.value
+        if (current.destination == AppDestination.Tasks && current.selectedTaskId != null) {
             clearSelectedTask()
             return true
         }
-        if (_ui.value.destination == AppDestination.Background && _ui.value.selectedBackgroundTaskId != null) {
+        if (current.destination == AppDestination.Background && current.selectedBackgroundTaskId != null) {
             clearSelectedBackgroundTask()
             return true
         }
-        if (_ui.value.destination == AppDestination.RuntimeConfig) {
-            navigate(AppDestination.Settings)
-            return true
-        }
-        if (_ui.value.destination == AppDestination.Chat) return false
-        navigate(AppDestination.Chat)
+        val target = systemBackDestination(current.destination) ?: return false
+        navigate(target)
         return true
     }
 
@@ -2914,7 +2946,7 @@ class AppViewModel(
             }.onSuccess { file ->
                 val blockReason = container.updates.installBlockReason(file).fold(
                     onSuccess = { it },
-                    onFailure = { error -> error.message ?: "Unable to verify downloaded APK" },
+                    onFailure = { error -> error.message ?: "无法验证下载的安装包" },
                 )
                 _ui.update { it.copy(update = it.update.copy(phase = UpdatePhase.ReadyToInstall, downloadedPath = file.absolutePath, installBlockReason = blockReason, error = null)) }
             }.onFailure { error ->
@@ -3214,6 +3246,17 @@ class AppViewModel(
         _ui.update { it.copy(hiddenSessionCards = it.hiddenSessionCards + key) }
     }
 
+    /** Restores all session cards hidden locally on this phone. */
+    fun restoreHiddenSessionCards() {
+        container.settingsRepository.clearHiddenSessionCards()
+        _ui.update {
+            it.copy(
+                hiddenSessionCards = emptySet(),
+                snackbarMessage = "已恢复全部隐藏的会话卡片",
+            )
+        }
+    }
+
     fun openDestinationFromNotification(destination: String) {
         when (destination) {
             "tasks" -> navigate(AppDestination.Tasks)
@@ -3347,6 +3390,43 @@ class AppViewModel(
         _ui.update { it.copy(snackbarMessage = message) }
     }
 
+    fun loadCommands(force: Boolean = false) {
+        if (isStandaloneConnection()) return
+        val snapshot = container.settingsRepository.snapshot()
+        if (snapshot.apiBase.isBlank() || snapshot.apiKey.isBlank()) return
+        if (!force && (_ui.value.commandsLoaded || commandsLoadJob?.isActive == true)) return
+        commandsLoadJob?.cancel()
+        _ui.update { it.copy(commandsLoading = true, commandsError = null) }
+        commandsLoadJob = viewModelScope.launch {
+            val job = coroutineContext[Job]
+            val result = container.api.listCommands()
+            val current = container.settingsRepository.snapshot()
+            if (!isActive || commandsLoadJob !== job || isStandaloneConnection() || !sameRuntimeEndpoint(current, snapshot)) {
+                if (commandsLoadJob === job) {
+                    _ui.update { it.copy(commandsLoading = false) }
+                }
+                return@launch
+            }
+            result.onSuccess { list ->
+                _ui.update {
+                    it.copy(
+                        commands = list,
+                        commandsLoaded = true,
+                        commandsLoading = false,
+                        commandsError = null,
+                    )
+                }
+            }.onFailure { err ->
+                _ui.update {
+                    it.copy(
+                        commandsLoading = false,
+                        commandsError = err.message ?: "无法读取运行时命令列表",
+                    )
+                }
+            }
+        }
+    }
+
     fun loadModels(force: Boolean = false) {
         if (isStandaloneConnection()) return
         val origin = _ui.value
@@ -3399,7 +3479,7 @@ class AppViewModel(
                 _ui.update { it.copy(modelEffort = effort, modelEffortLoading = false, modelEffortError = null) }
             }.onFailure { error ->
                 if (!taskConnectionMatches(origin)) return@onFailure
-                _ui.update { it.copy(modelEffortLoading = false, modelEffortError = error.message ?: "读取思维强度失败") }
+                _ui.update { it.copy(modelEffortLoading = false, modelEffortError = error.message ?: "读取推理强度失败") }
             }
         }
     }
@@ -3417,11 +3497,11 @@ class AppViewModel(
             container.api.setModelEffort(effort, origin.settings).onSuccess { next ->
                 if (!taskConnectionMatches(origin)) return@onSuccess
                 _ui.update {
-                    it.copy(modelEffort = next, modelEffortSaving = false, modelEffortError = null, snackbarMessage = "思维强度已更新")
+                    it.copy(modelEffort = next, modelEffortSaving = false, modelEffortError = null, snackbarMessage = "推理强度已更新")
                 }
             }.onFailure { error ->
                 if (!taskConnectionMatches(origin)) return@onFailure
-                _ui.update { it.copy(modelEffortSaving = false, modelEffortError = error.message ?: "保存思维强度失败") }
+                _ui.update { it.copy(modelEffortSaving = false, modelEffortError = error.message ?: "保存推理强度失败") }
             }
         }
     }
@@ -3430,18 +3510,48 @@ class AppViewModel(
         val current = _ui.value
         if (current.runtimeConfigSaving || current.runtimeConfigLoading || (!force && current.runtimeConfig != null && current.runtimeConfigSchema != null)) return
         if (!taskConnectionMatches(current)) return
+        val endpointSnapshot = container.settingsRepository.snapshot()
+        val revisionSnapshot = current.runtimeConfigRevision
         _ui.update { it.copy(runtimeConfigLoading = true, runtimeConfigError = null) }
         viewModelScope.launch {
-            coroutineScope {
-                val config = async { container.api.getRuntimeConfig() }
-                val schema = async { container.api.getRuntimeConfigSchema() }
-                val c = config.await(); val s = schema.await()
-                if (!taskConnectionMatches(current)) return@coroutineScope
+            fetchRuntimeConfig(current, endpointSnapshot, revisionSnapshot)
+        }
+    }
+
+    private suspend fun fetchRuntimeConfig(
+        origin: AppUiState,
+        endpointSnapshot: com.luckyagent.android.data.settings.ClientSettings,
+        revisionSnapshot: Int,
+    ) {
+        coroutineScope {
+            val config = async { container.api.getRuntimeConfig() }
+            val schema = async { container.api.getRuntimeConfigSchema() }
+            val c = config.await(); val s = schema.await()
+            if (!taskConnectionMatches(origin)) return@coroutineScope
+            val activeEndpoint = container.settingsRepository.snapshot()
+            _ui.update { state ->
+                if (!isCurrentRuntimeConfigSession(activeEndpoint, endpointSnapshot, state.runtimeConfigRevision, revisionSnapshot)) {
+                    return@update state
+                }
                 if (c.isSuccess && s.isSuccess) {
                     val snapshot = c.getOrThrow()
-                    _ui.update { it.copy(runtimeConfig = snapshot, configRevision = it.configRevision + 1, runtimeConfigPreview = null, runtimeConfigEtag = snapshot.etag, runtimeConfigSchema = s.getOrThrow(), runtimeConfigDraft = snapshot.config, runtimeConfigLoading = false, runtimeConfigError = null) }
+                    state.copy(
+                        runtimeConfig = snapshot,
+                        configRevision = state.configRevision + 1,
+                        runtimeConfigEtag = snapshot.etag,
+                        runtimeConfigSchema = s.getOrThrow(),
+                        runtimeConfigDraft = snapshot.config,
+                        runtimeConfigPreview = null,
+                        runtimeConfigPreviewIsDryRun = true,
+                        runtimeConfigRevision = state.runtimeConfigRevision + 1,
+                        runtimeConfigLoading = false,
+                        runtimeConfigError = null,
+                    )
                 } else {
-                    _ui.update { it.copy(runtimeConfigLoading = false, runtimeConfigError = c.exceptionOrNull()?.message ?: s.exceptionOrNull()?.message ?: "加载配置失败") }
+                    state.copy(
+                        runtimeConfigLoading = false,
+                        runtimeConfigError = c.exceptionOrNull()?.message ?: s.exceptionOrNull()?.message ?: "加载配置失败",
+                    )
                 }
             }
         }
@@ -3457,7 +3567,7 @@ class AppViewModel(
             obj[part] = JsonObject(next); obj = next
         }
         if (value == null) obj.remove(parts.last()) else obj[parts.last()] = value
-        _ui.update { it.copy(runtimeConfigDraft = JsonObject(root), runtimeConfigPreview = null) }
+        _ui.update { it.copy(runtimeConfigDraft = JsonObject(root), runtimeConfigPreview = null, runtimeConfigPreviewIsDryRun = true) }
     }
 
     fun previewRuntimeConfig() = submitRuntimeConfig(dryRun = true)
@@ -3484,15 +3594,18 @@ class AppViewModel(
                 val idle = current.copy(runtimeConfigSaving = false, runtimeConfigLoading = false)
                 when {
                     result == null || (!dryRun && result.dryRun) -> idle.copy(
-                        runtimeConfigError = if (edits == null) response.exceptionOrNull()?.message ?: "保存配置失败"
+                        runtimeConfigError = if (edits == null) response.exceptionOrNull()?.message ?: "保存配置失败（可能已被其他客户端修改）"
                             else "配置提交失败，请核对修改或刷新后重试",
                     )
-                    dryRun -> idle.copy(runtimeConfigPreview = result)
+                    dryRun -> idle.copy(runtimeConfigPreview = result, runtimeConfigPreviewIsDryRun = true)
                     else -> idle.copy(
                         runtimeConfig = result.config?.let { RuntimeConfigSnapshot(it, result.version) } ?: current.runtimeConfig,
                         runtimeConfigEtag = result.version.ifBlank { current.runtimeConfigEtag },
                         runtimeConfigDraft = result.config ?: current.runtimeConfigDraft,
-                        runtimeConfigPreview = result, configRevision = current.configRevision + 1,
+                        runtimeConfigPreview = result,
+                        runtimeConfigPreviewIsDryRun = false,
+                        configRevision = current.configRevision + 1,
+                        runtimeConfigRevision = current.runtimeConfigRevision + 1,
                         snackbarMessage = "配置已保存",
                     )
                 }
@@ -3504,12 +3617,30 @@ class AppViewModel(
     fun reloadRuntimeConfig() {
         val origin = _ui.value
         if (origin.runtimeConfigLoading || origin.runtimeConfigSaving || !taskConnectionMatches(origin)) return
+        val endpointSnapshot = container.settingsRepository.snapshot()
+        val revisionSnapshot = origin.runtimeConfigRevision
         _ui.update { it.copy(runtimeConfigLoading = true, runtimeConfigError = null, runtimeConfigPreview = null) }
         viewModelScope.launch {
-            val response = container.api.reloadRuntimeConfig()
-            if (!taskConnectionMatches(origin)) return@launch
-            _ui.update { it.copy(runtimeConfigLoading = false, runtimeConfigError = if (response.isFailure) "重载配置失败" else null) }
-            if (response.isSuccess) loadRuntimeConfig(force = true)
+            container.api.reloadRuntimeConfig().onSuccess {
+                if (!taskConnectionMatches(origin)) return@onSuccess
+                val activeEndpoint = container.settingsRepository.snapshot()
+                if (!isCurrentRuntimeConfigSession(activeEndpoint, endpointSnapshot, _ui.value.runtimeConfigRevision, revisionSnapshot)) {
+                    return@onSuccess
+                }
+                fetchRuntimeConfig(origin, endpointSnapshot, revisionSnapshot)
+            }.onFailure { error ->
+                if (!taskConnectionMatches(origin)) return@onFailure
+                val activeEndpoint = container.settingsRepository.snapshot()
+                _ui.update { state ->
+                    applyRuntimeConfigReloadFailure(
+                        state = state,
+                        activeEndpoint = activeEndpoint,
+                        endpointSnapshot = endpointSnapshot,
+                        revisionSnapshot = revisionSnapshot,
+                        errorMessage = error.message ?: "重载配置失败",
+                    )
+                }
+            }
         }
     }
 
@@ -3867,7 +3998,7 @@ class AppViewModel(
 
     fun saveRuntimeEndpoint(endpoint: RuntimeEndpoint) {
         val normalized = endpoint.copy(
-            name = endpoint.name.trim().ifBlank { "Runtime" },
+            name = endpoint.name.trim().ifBlank { "本机运行时" },
             apiBase = endpoint.apiBase.trim().trimEnd('/'),
             apiKey = endpoint.apiKey.trim(),
             wsUrl = endpoint.wsUrl.trim(),
@@ -3910,7 +4041,10 @@ class AppViewModel(
             uri = uri,
             fileName = com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE,
             maxEdge = 1600,
-            apply = { settings, savedName -> settings.copy(chatBackgroundFile = savedName) },
+            apply = { settings, savedName, nextVersion ->
+                settings.copy(chatBackgroundFile = savedName, chatBackgroundVersion = nextVersion)
+            },
+            versionOf = { it.chatBackgroundVersion },
             cleared = "已恢复默认聊天背景",
             saved = "聊天背景已更换，回到对话页就能看到",
             failed = "这张图片没能换成背景，换一张 JPG 或 PNG 再试",
@@ -3921,14 +4055,22 @@ class AppViewModel(
         updateSettings { it.copy(chatBackgroundDim = dim.coerceIn(0, 70)) }
     }
 
+    fun updateThemeMode(mode: String) {
+        val normalized = com.luckyagent.android.ui.theme.normalizeThemeMode(mode)
+        updateSettings { it.copy(themeMode = normalized) }
+    }
+
     fun setAvatar(uri: android.net.Uri?) {
         importAppearance(
             uri = uri,
             fileName = com.luckyagent.android.data.settings.AppearanceStore.AVATAR_FILE,
             maxEdge = 512,
-            apply = { settings, savedName -> settings.copy(avatarFile = savedName) },
+            apply = { settings, savedName, nextVersion ->
+                settings.copy(avatarFile = savedName, avatarVersion = nextVersion)
+            },
+            versionOf = { it.avatarVersion },
             cleared = "已恢复默认头像",
-            saved = "头像已更换，对话页顶栏和助手消息旁会显示",
+            saved = "头像已更换，顶栏与抽屉中会显示",
             failed = "这张图片没能换成头像，换一张 JPG 或 PNG 再试",
         )
     }
@@ -3937,7 +4079,8 @@ class AppViewModel(
         uri: android.net.Uri?,
         fileName: String,
         maxEdge: Int,
-        apply: (com.luckyagent.android.data.settings.ClientSettings, String) -> com.luckyagent.android.data.settings.ClientSettings,
+        apply: (com.luckyagent.android.data.settings.ClientSettings, String, Long) -> com.luckyagent.android.data.settings.ClientSettings,
+        versionOf: (com.luckyagent.android.data.settings.ClientSettings) -> Long,
         cleared: String,
         saved: String,
         failed: String,
@@ -3945,9 +4088,24 @@ class AppViewModel(
         if (_ui.value.appearanceBusy) return
         val context = container.appContext
         if (uri == null) {
-            com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
-            updateSettings { apply(it, "") }
-            _ui.update { it.copy(snackbarMessage = cleared) }
+            _ui.update { it.copy(appearanceBusy = true) }
+            viewModelScope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
+                    }
+                    coil.Coil.imageLoader(context).memoryCache?.clear()
+                    updateSettings { current ->
+                        apply(current, "", com.luckyagent.android.data.settings.nextAppearanceVersion(versionOf(current)))
+                    }
+                    _ui.update { it.copy(appearanceBusy = false, snackbarMessage = cleared) }
+                } catch (cancel: CancellationException) {
+                    _ui.update { it.copy(appearanceBusy = false) }
+                    throw cancel
+                } catch (_: Exception) {
+                    _ui.update { it.copy(appearanceBusy = false, snackbarMessage = failed) }
+                }
+            }
             return
         }
         _ui.update { it.copy(appearanceBusy = true, snackbarMessage = "正在处理图片…") }
@@ -3956,17 +4114,19 @@ class AppViewModel(
                 com.luckyagent.android.data.settings.AppearanceStore.importImage(context, uri, fileName, maxEdge)
             }
             if (ok) {
-            updateSettings { current ->
-                val applied = apply(current, fileName)
-                if (fileName == com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE &&
-                    current.chatBackgroundFile.isBlank()
-                ) {
-                    applied.copy(chatBackgroundDim = 12)
-                } else {
-                    applied
+                coil.Coil.imageLoader(context).memoryCache?.clear()
+                updateSettings { current ->
+                    val nextVersion = com.luckyagent.android.data.settings.nextAppearanceVersion(versionOf(current))
+                    val applied = apply(current, fileName, nextVersion)
+                    if (fileName == com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE &&
+                        current.chatBackgroundFile.isBlank()
+                    ) {
+                        applied.copy(chatBackgroundDim = 0)
+                    } else {
+                        applied
+                    }
                 }
             }
-        }
             _ui.update { it.copy(appearanceBusy = false, snackbarMessage = if (ok) saved else failed) }
         }
     }
@@ -4007,6 +4167,8 @@ class AppViewModel(
                 contextInspectJob?.cancel()
                 pluginsLoadJob?.cancel()
                 pluginsMutationJob?.cancel()
+                commandsLoadJob?.cancel()
+                commandsLoadJob = null
                 runtimeCommandJob?.cancel()
                 runtimeCommandJob = null
                 historySessionId = null
@@ -4026,6 +4188,9 @@ class AppViewModel(
                         historyLoadingMore = false,
                         historyHasMore = false,
                         isResponding = false,
+                        commands = emptyList(),
+                        commandsLoaded = false,
+                        commandsLoading = false,
                         commandExecuting = false,
                         commandExecution = null,
                         commandsError = null,
@@ -4046,6 +4211,7 @@ class AppViewModel(
                         healthText = null,
                         healthOk = null,
                         hostResourceLines = formatHostResources(null).lines,
+                        hostTelemetry = formatHostTelemetry(null),
                         pendingApprovals = emptyList(),
                         approvalsLoading = false,
                         approvalsError = null,
@@ -4093,6 +4259,7 @@ class AppViewModel(
                 connectSocket()
                 startApprovalPolling()
                 loadModels()
+                loadCommands(force = true)
             }
         }
         if (settingsChanged && next.connectionMode == "runtime" && !connectionModeChanged) {
@@ -4117,13 +4284,14 @@ class AppViewModel(
         if (isStandaloneConnection()) return
         viewModelScope.launch {
             val result = container.api.healthLive()
-            val resources = readHostResources()
+            val telemetry = readHostTelemetry()
             if (isStandaloneConnection()) return@launch
             _ui.update {
                 it.copy(
                     healthOk = result.isSuccess,
                     healthText = result.getOrElse { error -> error.message ?: "没能连上这台电脑" },
-                    hostResourceLines = resources.lines,
+                    hostResourceLines = telemetry.summaryLines,
+                    hostTelemetry = telemetry,
                     activityLine = if (result.isSuccess) "已连接" else "未连接。重新连接后再试。",
                 )
             }
@@ -4131,16 +4299,16 @@ class AppViewModel(
     }
 
     /** Reads optional process RSS, CPU, disk, and Go heap. Missing keys stay as dashes. */
-    private suspend fun readHostResources(): HostResourceLines {
+    private suspend fun readHostTelemetry(): HostTelemetry {
         val detail = container.api.healthDetailTimed()
         return detail.getOrNull()?.let { reading ->
             runCatching {
-                hostResourcesFromDetail(
+                hostTelemetryFromDetail(
                     Json { ignoreUnknownKeys = true }.parseToJsonElement(reading.body) as? JsonObject,
                     reading.rttMs,
                 )
-            }.getOrNull()
-        } ?: formatHostResources(null)
+            }.getOrNull() ?: formatHostTelemetry(null, reading.rttMs)
+        } ?: formatHostTelemetry(null)
     }
 
     /**
@@ -4176,7 +4344,10 @@ class AppViewModel(
                     healthText = result.exceptionOrNull()?.message ?: it.healthText,
                 )
             }
-            if (result.isSuccess) connectSocket(force = true)
+            if (result.isSuccess) {
+                connectSocket(force = true)
+                loadCommands(force = true)
+            }
         }
     }
 
@@ -4262,7 +4433,7 @@ class AppViewModel(
                 _ui.update {
                     it.copy(
                         sessionsLoading = false,
-                        sessionsError = if (keepCachedList) null else result.exceptionOrNull()?.message ?: "Failed to load sessions",
+                        sessionsError = if (keepCachedList) null else result.exceptionOrNull()?.message ?: "加载会话失败",
                         showingOfflineCache = keepCachedList,
                         activityLine = if (keepCachedList) SessionCachePolicy.OFFLINE_LABEL else it.activityLine,
                     )
@@ -5957,7 +6128,7 @@ class AppViewModel(
                 } else {
                     it.activityLine
                 },
-                progressSteps = listOf(ChatProgressStep("phase-thinking", "Thinking through the request", ProgressStatus.Active)),
+                progressSteps = listOf(ChatProgressStep("phase-thinking", "正在思考", ProgressStatus.Active)),
             )
         }
         // Only the dispatcher sends, and only after this row is durable. A
@@ -6189,22 +6360,22 @@ class AppViewModel(
             val catalogResult = container.api.listCommands()
             val commands = catalogResult.getOrNull()
             if (commands == null) {
-                val error = catalogResult.exceptionOrNull()?.message ?: "无法读取 Runtime 命令列表"
+                val error = catalogResult.exceptionOrNull()?.message ?: "无法读取运行时命令列表"
                 finishRuntimeCommand(
                     command = command.name,
-                    output = "无法读取 Runtime 命令列表：$error",
+                    output = "无法读取运行时命令列表：$error",
                     success = false,
                     error = error,
                 )
                 return@launch
             }
-            _ui.update { it.copy(commands = commands, commandsError = null) }
+            _ui.update { it.copy(commands = commands, commandsLoaded = true, commandsError = null) }
 
             val runtimeCommand = commands.firstOrNull { it.name == command.name }
             if (runtimeCommand == null) {
                 finishRuntimeCommand(
                     command = command.name,
-                    output = "未找到 Runtime 命令 /${command.name}。请检查命令名或当前服务支持的命令。",
+                    output = "未找到运行时命令 /${command.name}。请检查命令名或当前服务支持的命令。",
                     success = false,
                 )
                 return@launch
@@ -6269,6 +6440,10 @@ class AppViewModel(
         }
     }
 
+    fun stopResponse() {
+        if (isStandaloneConnection()) stopStandalone() else cancelRun()
+    }
+
     fun cancelRun() {
         val sessionId = currentSessionId()
         activeRuns[sessionId]?.keys?.forEach { inboundEventGate.markCancelled(sessionId, it) }
@@ -6289,7 +6464,7 @@ class AppViewModel(
                 liveSummary = null,
                 processNotice = "已取消",
                 progressSteps = it.progressSteps.map { step ->
-                    if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
+                    if (step.status == ProgressStatus.Active) step.copy(label = "已取消", status = ProgressStatus.Complete) else step
                 },
             )
         }
@@ -6426,8 +6601,8 @@ class AppViewModel(
             .sortedByDescending { it.lastActivityAt.orEmpty() })
         noteTaskProgress(merged)
         val errors = listOfNotNull(
-            unified.exceptionOrNull()?.message?.let { "tasks: $it" },
-            legacy.exceptionOrNull()?.message?.let { "legacy: $it" },
+            unified.exceptionOrNull()?.message?.let { "任务：$it" },
+            legacy.exceptionOrNull()?.message?.let { "旧版任务：$it" },
         )
         val hasData = unified.isSuccess || legacy.isSuccess
         val selectedId = _ui.value.selectedTaskId
@@ -6480,9 +6655,16 @@ class AppViewModel(
         if (hostResourceJob?.isActive == true) return
         hostResourceJob = viewModelScope.launch {
             while (isActive && appInForeground && !isStandaloneConnection()) {
-                val lines = readHostResources().lines
+                val telemetry = readHostTelemetry()
                 _ui.update { state ->
-                    if (state.hostResourceLines == lines) state else state.copy(hostResourceLines = lines)
+                    if (state.hostResourceLines == telemetry.summaryLines && state.hostTelemetry == telemetry) {
+                        state
+                    } else {
+                        state.copy(
+                            hostResourceLines = telemetry.summaryLines,
+                            hostTelemetry = telemetry,
+                        )
+                    }
                 }
                 delay(HOST_RESOURCE_INTERVAL_MS)
             }
@@ -7004,7 +7186,7 @@ class AppViewModel(
                     commandExecution = result.getOrNull(),
                     commandsError = result.exceptionOrNull()?.message,
                     activityLine = result.getOrNull()?.let { execution ->
-                        if (execution.ok) "/${execution.command} completed" else "/${execution.command} returned an error"
+                        if (execution.ok) "/${execution.command} 已完成" else "/${execution.command} 执行出错"
                     } ?: it.activityLine,
                 )
             }
@@ -7411,6 +7593,7 @@ class AppViewModel(
         val name = platform.trim().lowercase()
         if (name.isBlank() || _ui.value.gatewayAction != null) return
         _ui.update { it.copy(gatewayAction = name, gatewayActionError = null, gatewaysError = null) }
+        val displayName = com.luckyagent.android.ui.screens.gatewayDisplayName(name)
         viewModelScope.launch {
             val origin = _ui.value
             val result = container.api.startGateway(name, token)
@@ -7421,7 +7604,7 @@ class AppViewModel(
                         gatewayAction = null,
                         gatewayActionError = null,
                         activityLine = "渠道已启动",
-                        snackbarMessage = "$name 已启动",
+                        snackbarMessage = "$displayName 已启动",
                     )
                 }
                 refreshGateways()
@@ -7429,7 +7612,7 @@ class AppViewModel(
                 _ui.update {
                     it.copy(
                         gatewayAction = null,
-                        gatewayActionError = result.exceptionOrNull()?.message ?: "没能启动 $name。重试这一条。",
+                        gatewayActionError = result.exceptionOrNull()?.message ?: "没能启动 $displayName。重试这一条。",
                         activityLine = "渠道没能启动。重试这一条。",
                     )
                 }
@@ -7440,6 +7623,7 @@ class AppViewModel(
     fun stopGateway(platform: String) {
         val name = platform.trim().lowercase()
         if (name.isBlank() || _ui.value.gatewayAction != null) return
+        val displayName = com.luckyagent.android.ui.screens.gatewayDisplayName(name)
         _ui.update { it.copy(gatewayAction = name, gatewayActionError = null, gatewaysError = null) }
         viewModelScope.launch {
             val origin = _ui.value
@@ -7451,7 +7635,7 @@ class AppViewModel(
                         gatewayAction = null,
                         gatewayActionError = null,
                         activityLine = "渠道已停止",
-                        snackbarMessage = "$name 已停止",
+                        snackbarMessage = "$displayName 已停止",
                     )
                 }
                 refreshGateways()
@@ -7459,7 +7643,7 @@ class AppViewModel(
                 _ui.update {
                     it.copy(
                         gatewayAction = null,
-                        gatewayActionError = result.exceptionOrNull()?.message ?: "没能停止 $name。重试这一条。",
+                        gatewayActionError = result.exceptionOrNull()?.message ?: "没能停止 $displayName。重试这一条。",
                         activityLine = "渠道没能停止。重试这一条。",
                     )
                 }
@@ -7563,4 +7747,45 @@ class AppViewModelFactory(
         }
         throw IllegalArgumentException("Unknown ViewModel: ${modelClass.name}")
     }
+}
+internal fun systemBackDestination(destination: AppDestination): AppDestination? =
+    if (destination == AppDestination.Chat) null else AppDestination.Chat
+
+internal fun hasActiveDetailBackTarget(
+    destination: AppDestination,
+    selectedTaskId: String?,
+    selectedBackgroundTaskId: String?,
+): Boolean = (destination == AppDestination.Tasks && selectedTaskId != null) ||
+    (destination == AppDestination.Background && selectedBackgroundTaskId != null)
+
+internal fun canHandleSystemBack(
+    destination: AppDestination,
+    selectedTaskId: String?,
+    selectedBackgroundTaskId: String?,
+): Boolean = hasActiveDetailBackTarget(destination, selectedTaskId, selectedBackgroundTaskId) ||
+    systemBackDestination(destination) != null
+
+internal fun sameRuntimeEndpoint(
+    a: com.luckyagent.android.data.settings.ClientSettings,
+    b: com.luckyagent.android.data.settings.ClientSettings,
+): Boolean = a.apiBase == b.apiBase && a.apiKey == b.apiKey && a.useBearer == b.useBearer
+
+internal fun isCurrentRuntimeConfigSession(
+    activeEndpoint: com.luckyagent.android.data.settings.ClientSettings,
+    endpointSnapshot: com.luckyagent.android.data.settings.ClientSettings,
+    currentRevision: Int,
+    revisionSnapshot: Int,
+): Boolean = sameRuntimeEndpoint(activeEndpoint, endpointSnapshot) && currentRevision == revisionSnapshot
+
+internal fun applyRuntimeConfigReloadFailure(
+    state: AppUiState,
+    activeEndpoint: com.luckyagent.android.data.settings.ClientSettings,
+    endpointSnapshot: com.luckyagent.android.data.settings.ClientSettings,
+    revisionSnapshot: Int,
+    errorMessage: String,
+): AppUiState {
+    if (!isCurrentRuntimeConfigSession(activeEndpoint, endpointSnapshot, state.runtimeConfigRevision, revisionSnapshot)) {
+        return state
+    }
+    return state.copy(runtimeConfigLoading = false, runtimeConfigError = errorMessage)
 }

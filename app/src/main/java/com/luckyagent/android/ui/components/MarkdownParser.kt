@@ -130,14 +130,15 @@ internal fun splitMarkdownBlocks(
             i++
             continue
         }
-        if (line.trimStart().startsWith("```")) {
+        val opener = parseFenceOpener(line)
+        if (opener != null) {
             flushPara()
-            val lang = fenceLang(line)
+            val lang = opener.lang
             i++
             val code = StringBuilder()
             var closed = false
             while (i < lines.size) {
-                if (isClosingFence(lines[i])) {
+                if (isClosingFence(lines[i], opener.marker, opener.length)) {
                     closed = true
                     i++
                     break
@@ -343,14 +344,40 @@ private fun looksLikeImageUrl(source: String): Boolean {
 
 /** First word of a fence opener: ```mermaid title -> mermaid. */
 
-/** A closing fence is a line of backticks and nothing else. */
-internal fun isClosingFence(line: String): Boolean {
+internal data class FenceOpener(
+    val marker: Char,
+    val length: Int,
+    val lang: String,
+)
+
+internal fun parseFenceOpener(line: String): FenceOpener? {
+    val trimmedStart = line.trimStart()
+    val marker = when {
+        trimmedStart.startsWith("```") -> '`'
+        trimmedStart.startsWith("~~~") -> '~'
+        else -> return null
+    }
+    val count = trimmedStart.takeWhile { it == marker }.length
+    if (count < 3) return null
+    val rest = trimmedStart.substring(count)
+    if (marker == '`' && rest.contains('`')) return null
+    val lang = rest.trim().substringBefore(' ').substringBefore('\t').lowercase()
+    return FenceOpener(marker = marker, length = count, lang = lang)
+}
+
+/** A closing fence is a line of at least [minLength] matching fence markers and nothing else. */
+internal fun isClosingFence(
+    line: String,
+    marker: Char = '`',
+    minLength: Int = 3,
+): Boolean {
     val token = line.trim()
-    return token == "```"
+    return token.length >= minLength && token.all { it == marker }
 }
 
 internal fun fenceLang(opener: String): String =
-    opener.trim().removePrefix("```").trim().substringBefore(' ').substringBefore('\t').lowercase()
+    parseFenceOpener(opener)?.lang
+        ?: opener.trim().trimStart('`', '~').trim().substringBefore(' ').substringBefore('\t').lowercase()
 
 /** Tags are scanned once per line, without copying the accumulated prefix. */
 private val htmlBlockTag = Regex("""^\s*<(?:!doctype\s+html|([a-z][a-z0-9]*))\b""", RegexOption.IGNORE_CASE)
@@ -372,7 +399,7 @@ private fun takeHtmlBlock(lines: List<String>, start: Int): Pair<String, Int>? {
     val token = StringBuilder()
     while (end < lines.size) {
         val line = lines[end]
-        if (end > start && !inTag && rawTextTag == null && line.trimStart().startsWith("```")) break
+        if (end > start && !inTag && rawTextTag == null && parseFenceOpener(line) != null) break
         for (index in line.indices) {
             val char = line[index]
             if (!inTag) {
@@ -415,4 +442,241 @@ private fun takeHtmlBlock(lines: List<String>, start: Int): Pair<String, Int>? {
     }
     // HTML5 tree repair keeps incomplete streaming blocks in the same rendering branch.
     return lines.subList(start, end).joinToString("\n") to end
+}
+
+internal data class StreamingMarkdownSplit(
+    val stablePrefix: String,
+    val activeTail: String,
+)
+
+private val streamingHeadingRegex = Regex("""^(#{1,6})\s+(.*)$""")
+
+/**
+ * Single-pass line scanner that partitions streaming Markdown into a committed
+ * [stablePrefix] (closed headings, blank-line-terminated blocks, closed fences,
+ * closed display math, closed HTML blocks, and blank-line-terminated tables)
+ * and the still-growing [activeTail].
+ */
+internal fun splitMarkdownStreamingContent(source: String): StreamingMarkdownSplit {
+    if (source.isEmpty()) return StreamingMarkdownSplit("", "")
+    val normalized = if ('\r' in source) source.replace("\r\n", "\n") else source
+
+    var commitEnd = 0
+    var fenceChar: Char? = null
+    var fenceLen = 0
+    var inMath = false
+    var inTable = false
+    var pendingTable = false
+    var inParagraph = false
+
+    var inHtml = false
+    var htmlTag = ""
+    var htmlDepth = 0
+    var htmlSawRoot = false
+    var htmlInTag = false
+    var htmlQuote: Char? = null
+    var htmlComment = false
+    var htmlRawTextTag: String? = null
+    val htmlToken = StringBuilder()
+
+    fun resetHtml() {
+        inHtml = false
+        htmlTag = ""
+        htmlDepth = 0
+        htmlSawRoot = false
+        htmlInTag = false
+        htmlQuote = null
+        htmlComment = false
+        htmlRawTextTag = null
+        htmlToken.clear()
+    }
+
+    fun scanHtmlLine(line: String) {
+        for (index in line.indices) {
+            val char = line[index]
+            if (!htmlInTag) {
+                if (
+                    char != '<' ||
+                    (htmlRawTextTag != null && !line.regionMatches(index, "</$htmlRawTextTag", 0, htmlRawTextTag!!.length + 2, true))
+                ) {
+                    continue
+                }
+                htmlInTag = true
+                htmlToken.clear()
+            }
+            htmlToken.append(char)
+            if (htmlToken.length == 4 && htmlToken.toString() == "<!--") htmlComment = true
+            if (htmlComment) {
+                if (htmlToken.length >= 3 && htmlToken[htmlToken.length - 3] == '-' && htmlToken[htmlToken.length - 2] == '-' && char == '>') {
+                    htmlInTag = false
+                    htmlComment = false
+                }
+                continue
+            }
+            if (htmlQuote != null) {
+                if (char == htmlQuote) htmlQuote = null
+                continue
+            }
+            if (char == '\'' || char == '"') {
+                htmlQuote = char
+                continue
+            }
+            if (char != '>') continue
+            val value = htmlToken.toString()
+            val match = htmlTagName.find(value)
+            if (match != null) {
+                val name = match.groupValues[2].lowercase()
+                val closing = match.groupValues[1].isNotEmpty()
+                if (name == htmlTag) {
+                    if (closing) {
+                        htmlDepth--
+                    } else {
+                        htmlSawRoot = true
+                        htmlDepth++
+                        if (htmlTag in setOf("img", "hr") || value.endsWith("/>")) htmlDepth--
+                    }
+                }
+                if (name in setOf("script", "style")) {
+                    htmlRawTextTag = if (closing) null else name
+                }
+            }
+            htmlInTag = false
+        }
+        if (htmlInTag) htmlToken.append('\n')
+    }
+
+    var pos = 0
+    while (pos < normalized.length) {
+        val nl = normalized.indexOf('\n', pos)
+        val hasNewline = nl >= 0
+        val contentEnd = if (hasNewline) nl else normalized.length
+        val lineEnd = if (hasNewline) nl + 1 else normalized.length
+        val line = normalized.substring(pos, contentEnd)
+        pos = lineEnd
+
+        val activeFenceMarker = fenceChar
+        if (activeFenceMarker != null) {
+            if (isClosingFence(line, activeFenceMarker, fenceLen)) {
+                fenceChar = null
+                fenceLen = 0
+                commitEnd = lineEnd
+            }
+            continue
+        }
+
+        if (inMath) {
+            if (line.trimEnd().endsWith("$$")) {
+                inMath = false
+                commitEnd = lineEnd
+            }
+            continue
+        }
+
+        if (inHtml) {
+            if (!htmlInTag && htmlRawTextTag == null && parseFenceOpener(line) != null) {
+                resetHtml()
+            } else {
+                scanHtmlLine(line)
+                if (htmlSawRoot && htmlDepth <= 0) {
+                    resetHtml()
+                    commitEnd = lineEnd
+                }
+                continue
+            }
+        }
+
+        if (line.isBlank()) {
+            inTable = false
+            pendingTable = false
+            inParagraph = false
+            commitEnd = lineEnd
+            continue
+        }
+
+        if (pendingTable) {
+            if (isTableSeparator(line)) {
+                pendingTable = false
+                inTable = true
+                continue
+            }
+            pendingTable = false
+            inParagraph = true
+        } else if (inTable) {
+            if (hasTableDelimiterCandidate(line)) {
+                continue
+            }
+            inTable = false
+            inParagraph = true
+        }
+
+        val trimmedStart = line.trimStart()
+        val opener = parseFenceOpener(line)
+        if (opener != null) {
+            inParagraph = false
+            fenceChar = opener.marker
+            fenceLen = opener.length
+            continue
+        }
+
+        if (trimmedStart.startsWith("$$")) {
+            inParagraph = false
+            val afterOpener = trimmedStart.substring(2)
+            if (afterOpener.contains("$$")) {
+                if (hasNewline) commitEnd = lineEnd
+            } else {
+                inMath = true
+            }
+            continue
+        }
+
+        if (!inParagraph && trimmedStart.startsWith("<")) {
+            val opening = htmlBlockTag.find(trimmedStart)
+            if (opening != null) {
+                val matchedTag = opening.groupValues.getOrNull(1)?.lowercase().orEmpty()
+                if (matchedTag.isEmpty()) {
+                    // <!doctype html> line without an <html> tag on the same line should not lock the rest of the stream.
+                    val hasHtmlTagOnSameLine = trimmedStart.substring(opening.range.last + 1).contains("<html", ignoreCase = true)
+                    if (!hasHtmlTagOnSameLine) {
+                        if (hasNewline) commitEnd = lineEnd
+                        continue
+                    }
+                }
+                val tag = matchedTag.ifEmpty { "html" }
+                if (tag in htmlBlockTags) {
+                    resetHtml()
+                    inHtml = true
+                    htmlTag = tag
+                    scanHtmlLine(line)
+                    if (htmlSawRoot && htmlDepth <= 0) {
+                        resetHtml()
+                        commitEnd = lineEnd
+                    }
+                    continue
+                }
+            }
+        }
+
+        if (streamingHeadingRegex.matches(line.trimEnd())) {
+            inParagraph = false
+            if (hasNewline) commitEnd = lineEnd
+            continue
+        }
+
+        if (!inParagraph && isThematicBreak(line)) {
+            if (hasNewline) commitEnd = lineEnd
+            continue
+        }
+
+        if (!inParagraph && hasTableDelimiterCandidate(line)) {
+            pendingTable = true
+            continue
+        }
+
+        inParagraph = true
+    }
+
+    return StreamingMarkdownSplit(
+        stablePrefix = normalized.substring(0, commitEnd),
+        activeTail = normalized.substring(commitEnd),
+    )
 }

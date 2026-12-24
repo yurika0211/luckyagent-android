@@ -33,7 +33,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.luckyagent.android.ui.theme.CloverRadii
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -155,58 +157,68 @@ fun OpenUiTree(
     chartServerError: String? = null,
 ) {
     if (tree.nodes.isEmpty()) return
+    val colors = CloverTheme.colors
     val ion = ionPalette(CloverTheme.isDark)
     val canAct = interactive && tree.state != "streaming"
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(CloverRadii.Card),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border),
     ) {
-        if (tree.state == "streaming") {
-            Text(
-                "生成中",
-                style = MaterialTheme.typography.labelSmall,
-                color = ion.text3,
-            )
-        }
-        tree.nodes.forEachIndexed { index, node ->
-            if (index > 0) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(ion.line))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            if (tree.state == "streaming") {
+                Text(
+                    "生成中",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ion.text3,
+                )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                NodeHeading(node, ion)
-                val prompt = node.props.string("prompt") ?: node.props.string("question")
-                if (node.type == "Actions" && !prompt.isNullOrBlank() && prompt != node.heading()) {
-                    Text(prompt, color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            tree.nodes.forEachIndexed { index, node ->
+                if (index > 0) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(ion.line))
                 }
-                val actionsWaiting = tree.state == "waiting_input" && node.type == "Actions"
-                val body: @Composable () -> Unit = {
-                    OpenUiNodeView(
-                        node = node,
-                        interactive = canAct,
-                        selectedWidgetId = selectedWidgetId,
-                        onAction = onAction,
-                        imageHeaders = imageHeaders,
-                        imageBaseUrl = imageBaseUrl,
-                        ion = ion,
-                        onNotice = onNotice,
-                        onChartApply = onChartApply,
-                        chartServerError = chartServerError,
-                    )
-                }
-                if (actionsWaiting) {
-                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = 8.dp)) {
-                        Box(
-                            Modifier
-                                .padding(top = 2.dp, bottom = 2.dp)
-                                .width(2.dp)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(ion.clay),
-                        )
-                        Box(Modifier.weight(1f).padding(start = 12.dp)) { body() }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    NodeHeading(node, ion)
+                    val prompt = node.props.string("prompt") ?: node.props.string("question")
+                    if (node.type == "Actions" && !prompt.isNullOrBlank() && prompt != node.heading()) {
+                        Text(prompt, color = ion.text3, style = MaterialTheme.typography.labelSmall)
                     }
-                } else {
-                    body()
+                    val actionsWaiting = tree.state == "waiting_input" && node.type == "Actions"
+                    val body: @Composable () -> Unit = {
+                        OpenUiNodeView(
+                            node = node,
+                            interactive = canAct,
+                            selectedWidgetId = selectedWidgetId,
+                            onAction = onAction,
+                            imageHeaders = imageHeaders,
+                            imageBaseUrl = imageBaseUrl,
+                            ion = ion,
+                            onNotice = onNotice,
+                            onChartApply = onChartApply,
+                            chartServerError = chartServerError,
+                        )
+                    }
+                    if (actionsWaiting) {
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = 8.dp)) {
+                            Box(
+                                Modifier
+                                    .padding(top = 2.dp, bottom = 2.dp)
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(ion.clay),
+                            )
+                            Box(Modifier.weight(1f).padding(start = 12.dp)) { body() }
+                        }
+                    } else {
+                        body()
+                    }
                 }
             }
         }
@@ -268,15 +280,7 @@ private fun OpenUiNodeView(
             val markup = node.props.string("markup").orEmpty()
             val svg = staticSvgDocument(markup)
             if (svg != null) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(IonControlShape)
-                        .background(ion.header)
-                        .padding(8.dp),
-                ) {
-                    InlineSvgPreview(source = markup, svg = svg)
-                }
+                InlineSvgPreview(source = markup, svg = svg)
             } else {
                 Text("示意图", color = ion.text2, style = MaterialTheme.typography.bodySmall)
             }
@@ -846,6 +850,7 @@ private fun OpenUiChartCanvas(
     val rightSpan = (rightMax - rightMin).let { if (it == 0f) 1f else it }
     val groups = series.maxOf { it.values.size }.coerceAtLeast(1)
     val colors = ion.series
+    val cardSurfaceColor = CloverTheme.colors.surface
     val mid = leftMin + leftSpan / 2f
     Row(Modifier.fillMaxWidth().height(148.dp)) {
         if (showAxes) {
@@ -990,7 +995,7 @@ private fun OpenUiChartCanvas(
                     )
                     if (slices.size > 1) {
                         drawArc(
-                            color = ion.surface,
+                            color = cardSurfaceColor,
                             startAngle = start,
                             sweepAngle = sweep,
                             useCenter = true,
@@ -1011,6 +1016,13 @@ private fun OpenUiChartCanvas(
                         )
                     }
                     start += sweep
+                }
+                if (slices.size > 1) {
+                    drawCircle(
+                        color = cardSurfaceColor,
+                        radius = diameter * 0.24f,
+                        center = Offset(size.width / 2f, size.height / 2f),
+                    )
                 }
             } else {
                 val barIndexes = kinds.mapIndexedNotNull { i, kind -> if (kind == "bar") i else null }

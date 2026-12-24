@@ -58,32 +58,148 @@ fun MarkdownText(
     streaming: Boolean = false,
     active: Boolean = true,
 ) {
-    // Streaming output is intentionally plain text until the turn finishes.
-    // Re-parsing a growing body every 40 ms costs more than the transient
-    // formatting is worth; the completed body is projected off the UI thread
-    // below.
     if (streaming) {
-        Text(
-            text = markdown,
-            color = color,
-            style = CloverTheme.prose.body,
-            modifier = modifier,
-        )
+        val split = remember(markdown) { splitMarkdownStreamingContent(markdown) }
+        val cachedStable = remember(split.stablePrefix) {
+            if (split.stablePrefix.isEmpty()) null
+            else MarkdownParseCache.getIfPresent(split.stablePrefix, streaming = false)
+        }
+        var stableState by remember {
+            mutableStateOf(cachedStable?.let { split.stablePrefix to it })
+        }
+        LaunchedEffect(split.stablePrefix) {
+            if (split.stablePrefix.isEmpty()) {
+                stableState = null
+            } else {
+                val resolved = cachedStable ?: withContext(Dispatchers.Default) {
+                    MarkdownParseCache.getOrParse(split.stablePrefix, streaming = false)
+                }
+                stableState = split.stablePrefix to resolved
+            }
+        }
+        val context = LocalContext.current
+        val motionReduced = remember(context) {
+            startupMotionReduced(
+                runCatching {
+                    android.provider.Settings.Global.getFloat(
+                        context.contentResolver,
+                        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                        1f,
+                    )
+                }.getOrDefault(1f),
+            )
+        }
+        val detailsState = rememberSaveable(saver = HtmlDetailsState.Saver) { HtmlDetailsState() }
+        val activeStable = when {
+            cachedStable != null -> split.stablePrefix to cachedStable
+            else -> stableState?.takeIf { split.stablePrefix == it.first || markdown.startsWith(it.first) }
+        }
+        val tailText = when {
+            activeStable != null && activeStable.first == split.stablePrefix -> split.activeTail
+            activeStable != null -> markdown.removePrefix(activeStable.first)
+            else -> markdown
+        }
+        Column(modifier) {
+            if (activeStable != null) {
+                val stableParsed = activeStable.second
+                val detailsContext = remember(stableParsed.htmlNodes, detailsState) {
+                    HtmlDetailsContext(detailsState, detailsState.identities(stableParsed.htmlNodes.flatten()))
+                }
+                stableParsed.blocks.forEachIndexed { index, block ->
+                    key(index) {
+                        val liveSurface = blockNeedsLiveSurface(block, stableParsed.svgNodes.getOrNull(index) != null)
+                        MarkdownBlock(
+                            block = block,
+                            active = active || !liveSurface,
+                            color = color,
+                            imageHeaders = imageHeaders,
+                            imageBaseUrl = imageBaseUrl,
+                            htmlNodes = stableParsed.htmlNodes.getOrNull(index).orEmpty(),
+                            svg = stableParsed.svgNodes.getOrNull(index),
+                            richNodes = stableParsed.richNodes,
+                            detailsContext = detailsContext,
+                        )
+                    }
+                }
+            }
+            val cleanTail = tailText.trimEnd('\n')
+            val showCursor = !motionReduced && split.activeTail.isNotEmpty()
+            val displayTail = when {
+                cleanTail.isNotEmpty() && showCursor -> "$cleanTail ▍"
+                cleanTail.isNotEmpty() -> cleanTail
+                showCursor -> "▍"
+                else -> ""
+            }
+            if (displayTail.isNotEmpty()) {
+                Text(
+                    text = displayTail,
+                    color = color,
+                    style = CloverTheme.prose.body,
+                    modifier = Modifier.padding(vertical = 2.dp),
+                )
+            }
+        }
         return
     }
-    val parsed by produceState<ParsedMarkdown?>(null, markdown) {
-        value = withContext(Dispatchers.Default) {
+    val cachedFull = remember(markdown) {
+        MarkdownParseCache.getIfPresent(markdown, streaming = false)
+    }
+    var parsedEntry by remember {
+        mutableStateOf(cachedFull?.let { markdown to it })
+    }
+    LaunchedEffect(markdown) {
+        val resolved = cachedFull ?: withContext(Dispatchers.Default) {
             MarkdownParseCache.getOrParse(markdown, streaming = false)
         }
+        parsedEntry = markdown to resolved
     }
-    val parsedMarkdown = parsed
+    val parsedMarkdown = cachedFull ?: parsedEntry?.takeIf { it.first == markdown }?.second
     if (parsedMarkdown == null) {
-        Text(
-            text = markdown,
-            color = color,
-            style = CloverTheme.prose.body,
-            modifier = modifier,
-        )
+        val split = remember(markdown) { splitMarkdownStreamingContent(markdown) }
+        val fallbackStable = remember(split.stablePrefix) {
+            if (split.stablePrefix.isEmpty()) null
+            else MarkdownParseCache.getIfPresent(split.stablePrefix, streaming = false)
+        }
+        if (fallbackStable != null) {
+            val detailsState = rememberSaveable(saver = HtmlDetailsState.Saver) { HtmlDetailsState() }
+            val detailsContext = remember(fallbackStable.htmlNodes, detailsState) {
+                HtmlDetailsContext(detailsState, detailsState.identities(fallbackStable.htmlNodes.flatten()))
+            }
+            Column(modifier) {
+                fallbackStable.blocks.forEachIndexed { index, block ->
+                    key(index) {
+                        val liveSurface = blockNeedsLiveSurface(block, fallbackStable.svgNodes.getOrNull(index) != null)
+                        MarkdownBlock(
+                            block = block,
+                            active = active || !liveSurface,
+                            color = color,
+                            imageHeaders = imageHeaders,
+                            imageBaseUrl = imageBaseUrl,
+                            htmlNodes = fallbackStable.htmlNodes.getOrNull(index).orEmpty(),
+                            svg = fallbackStable.svgNodes.getOrNull(index),
+                            richNodes = fallbackStable.richNodes,
+                            detailsContext = detailsContext,
+                        )
+                    }
+                }
+                val cleanTail = split.activeTail.trimEnd('\n')
+                if (cleanTail.isNotEmpty()) {
+                    Text(
+                        text = cleanTail,
+                        color = color,
+                        style = CloverTheme.prose.body,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = markdown,
+                color = color,
+                style = CloverTheme.prose.body,
+                modifier = modifier,
+            )
+        }
         return
     }
     val blocks = parsedMarkdown.blocks
@@ -130,21 +246,14 @@ private fun MarkdownBlock(
     detailsContext: HtmlDetailsContext,
 ) {
             when (block) {
-                is MdBlock.Mermaid -> if (active) {
-                    MermaidView(source = block.source)
-                } else {
-                    HeavyBlockPlaceholder("图表离屏，滚回来再画")
-                }
+                is MdBlock.Mermaid -> MermaidView(source = block.source, active = active)
                 is MdBlock.Html -> {
                     // The static drawing was projected off the UI thread with the
                     // rest of the block, so recomposition never re-parses it.
-                    val heavy = svg != null || block.showPreview || requiresHtmlPage(block.source)
-                    if (!active && heavy) {
-                        HeavyBlockPlaceholder("预览离屏，滚回来再画")
-                    } else if (svg != null) {
-                        InlineSvgPreview(source = block.source, svg = svg)
+                    if (svg != null) {
+                        InlineSvgPreview(source = block.source, svg = svg, active = active)
                     } else if (block.showPreview || requiresHtmlPage(block.source)) {
-                        InlineHtmlPreview(source = block.source, baseUrl = imageBaseUrl, headers = imageHeaders)
+                        InlineHtmlPreview(source = block.source, baseUrl = imageBaseUrl, headers = imageHeaders, active = active)
                     } else {
                         NativeHtmlContent(block.source, color, imageHeaders, imageBaseUrl, htmlNodes, detailsContext)
                     }

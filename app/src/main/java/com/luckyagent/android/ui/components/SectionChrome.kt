@@ -1,13 +1,22 @@
 package com.luckyagent.android.ui.components
 
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,8 +28,10 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -43,16 +54,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -91,9 +110,14 @@ fun rememberScreenContentPadding(
     horizontal: Dp = 16.dp,
     top: Dp = 8.dp,
     extraBottom: Dp = 16.dp,
+    applyHorizontalInsets: Boolean = true,
 ): PaddingValues {
     val layoutDirection = LocalLayoutDirection.current
-    val horizontalInsets = LocalContentHorizontalInsets.current.asPaddingValues()
+    val horizontalInsets = if (applyHorizontalInsets) {
+        LocalContentHorizontalInsets.current.asPaddingValues()
+    } else {
+        PaddingValues(0.dp)
+    }
     return PaddingValues(
         start = horizontal + horizontalInsets.calculateStartPadding(layoutDirection),
         end = horizontal + horizontalInsets.calculateEndPadding(layoutDirection),
@@ -189,14 +213,19 @@ fun ScreenHeader(
 fun CloverCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    selected: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = CloverTheme.colors
     val isDark = CloverTheme.isDark
     val hasWallpaper = LocalHasWallpaper.current
     val shape = RoundedCornerShape(CloverRadii.Card)
-    val color = colors.surface.copy(alpha = effectiveCardAlpha(hasWallpaper, LocalSurfaceOpacity.current.card))
-    val border = BorderStroke(1.dp, colors.border.copy(alpha = .55f))
+    val baseColor = if (selected) colors.userBubble else colors.surface
+    val color = baseColor.copy(alpha = effectiveCardAlpha(hasWallpaper, LocalSurfaceOpacity.current.card))
+    val border = BorderStroke(
+        width = 1.dp,
+        color = if (selected) colors.accent else colors.border.copy(alpha = .55f),
+    )
     val sheenModifier = Modifier.cloverTopSheen(shape, isDark, hasWallpaper)
     val body: @Composable () -> Unit = {
         Column(
@@ -520,3 +549,215 @@ fun socketStateLabel(
 fun socketStateLive(state: com.luckyagent.android.data.api.SocketState): Boolean =
     state == com.luckyagent.android.data.api.SocketState.Connected ||
         state == com.luckyagent.android.data.api.SocketState.Running
+
+enum class WorkspaceSkeletonStyle {
+    SessionRow,
+    Card,
+}
+
+@Composable
+fun CloverSkeletonBlock(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(4.dp),
+    shimmerShift: Float? = null,
+) {
+    val colors = CloverTheme.colors
+    val isDark = CloverTheme.isDark
+    val baseColor = colors.border.copy(alpha = if (isDark) 0.55f else 0.65f)
+    val highlightColor = if (isDark) {
+        colors.borderStrong.copy(alpha = 0.42f)
+    } else {
+        colors.surface.copy(alpha = 0.72f)
+    }
+    val backgroundModifier = if (shimmerShift != null) {
+        val x = shimmerShift * 600f - 150f
+        Modifier.background(
+            Brush.linearGradient(
+                colors = listOf(baseColor, highlightColor, baseColor),
+                start = Offset(x, 0f),
+                end = Offset(x + 180f, 90f),
+            ),
+        )
+    } else {
+        Modifier.background(baseColor)
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .then(backgroundModifier),
+    )
+}
+
+@Composable
+fun WorkspaceSkeletonList(
+    modifier: Modifier = Modifier,
+    rows: Int = 5,
+    style: WorkspaceSkeletonStyle = WorkspaceSkeletonStyle.Card,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+) {
+    val colors = CloverTheme.colors
+    val context = LocalContext.current
+    val motionReduced = remember(context) {
+        startupMotionReduced(
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f),
+        )
+    }
+    val shift by if (!motionReduced) {
+        val transition = rememberInfiniteTransition(label = "workspace-skeleton")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(durationMillis = 1100), RepeatMode.Restart),
+            label = "workspace-skeleton-shift",
+        )
+    } else {
+        remember { mutableFloatStateOf(-1f) }
+    }
+    val activeShift = if (motionReduced) null else shift
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(contentPadding),
+        verticalArrangement = Arrangement.spacedBy(if (style == WorkspaceSkeletonStyle.SessionRow) 6.dp else 10.dp),
+    ) {
+        repeat(rows.coerceAtLeast(1)) { index ->
+            when (style) {
+                WorkspaceSkeletonStyle.SessionRow -> {
+                    val rowShape = RoundedCornerShape(CloverRadii.Nested)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clip(rowShape)
+                            .background(colors.surface.copy(alpha = 0.72f))
+                            .border(1.dp, colors.border.copy(alpha = 0.5f), rowShape)
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CloverSkeletonBlock(
+                            modifier = Modifier
+                                .fillMaxWidth(if (index % 2 == 0) 0.64f else 0.52f)
+                                .height(13.dp),
+                            shimmerShift = activeShift,
+                        )
+                        CloverSkeletonBlock(
+                            modifier = Modifier
+                                .fillMaxWidth(if (index % 2 == 0) 0.40f else 0.48f)
+                                .height(9.dp),
+                            shimmerShift = activeShift,
+                        )
+                    }
+                }
+                WorkspaceSkeletonStyle.Card -> {
+                    val cardShape = RoundedCornerShape(CloverRadii.Card)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(colors.surface.copy(alpha = 0.78f))
+                            .border(1.dp, colors.border.copy(alpha = 0.55f), cardShape)
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CloverSkeletonBlock(
+                                modifier = Modifier
+                                    .fillMaxWidth(if (index % 2 == 0) 0.55f else 0.45f)
+                                    .height(14.dp),
+                                shimmerShift = activeShift,
+                            )
+                            CloverSkeletonBlock(
+                                modifier = Modifier
+                                    .width(52.dp)
+                                    .height(18.dp),
+                                shape = RoundedCornerShape(999.dp),
+                                shimmerShift = activeShift,
+                            )
+                        }
+                        CloverSkeletonBlock(
+                            modifier = Modifier
+                                .fillMaxWidth(0.84f)
+                                .height(10.dp),
+                            shimmerShift = activeShift,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CloverSkeletonBlock(
+                                modifier = Modifier.width(56.dp).height(18.dp),
+                                shape = RoundedCornerShape(999.dp),
+                                shimmerShift = activeShift,
+                            )
+                            CloverSkeletonBlock(
+                                modifier = Modifier.width(72.dp).height(18.dp),
+                                shape = RoundedCornerShape(999.dp),
+                                shimmerShift = activeShift,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Adaptive two-pane master-detail container. On wide screens ([useMasterDetail] = true),
+ * horizontal insets are applied once on the outer [Row] while inner panes receive `false`
+ * so insets are never double-padded.
+ */
+@Composable
+fun <T> CloverMasterDetailLayout(
+    selectedItem: T?,
+    useMasterDetail: Boolean,
+    modifier: Modifier = Modifier,
+    masterWeight: Float = 0.42f,
+    detailWeight: Float = 0.58f,
+    emptyDetailTitle: String = "选择一项查看详情",
+    emptyDetailBody: String = "在左侧列表中点选条目即可在此查看详细信息。",
+    masterContent: @Composable (applyHorizontalInsets: Boolean) -> Unit,
+    detailContent: @Composable (item: T, applyHorizontalInsets: Boolean) -> Unit,
+) {
+    if (!useMasterDetail) {
+        Box(modifier.fillMaxSize()) {
+            if (selectedItem == null) {
+                masterContent(true)
+            } else {
+                detailContent(selectedItem, true)
+            }
+        }
+        return
+    }
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .windowInsetsPadding(LocalContentHorizontalInsets.current),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(masterWeight)
+                .fillMaxHeight(),
+        ) {
+            masterContent(false)
+        }
+        VerticalDivider(color = CloverTheme.colors.border.copy(alpha = 0.55f))
+        Box(
+            modifier = Modifier
+                .weight(detailWeight)
+                .fillMaxHeight(),
+        ) {
+            if (selectedItem != null) {
+                detailContent(selectedItem, false)
+            } else {
+                EmptyState(
+                    title = emptyDetailTitle,
+                    body = emptyDetailBody,
+                    centered = true,
+                    modifier = Modifier.padding(24.dp),
+                )
+            }
+        }
+    }
+}

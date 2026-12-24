@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import com.luckyagent.android.ui.components.LocalPageSwitch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
@@ -29,8 +30,8 @@ fun RuntimeConfigScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit)
         val switch = LocalPageSwitch.current
         CompositionLocalProvider(LocalPageSwitch provides if (editing.value) null else switch) {
             ScreenHeader(
-                eyebrow = "Runtime",
-                title = "服务器配置",
+                eyebrow = "服务配置",
+                title = appDestinationTitle(AppDestination.RuntimeConfig),
                 subtitle = "保存后会影响这台电脑上的服务 · ${state.settings.apiBase.ifBlank { "未设置服务地址" }}",
                 onBack = onBack,
             )

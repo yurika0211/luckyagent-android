@@ -73,6 +73,8 @@ import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.WorkspaceSkeletonList
+import com.luckyagent.android.ui.components.WorkspaceSkeletonStyle
 import com.luckyagent.android.ui.components.rememberCloverHaptics
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.theme.CloverRadii
@@ -229,6 +231,14 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                             FilterChip(selected = filter == label, onClick = { filter = label }, label = { Text(label) })
                         }
                     }
+                }
+            }
+            if (!manager.loaded && manager.loading && manager.plugins.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    WorkspaceSkeletonList(
+                        style = WorkspaceSkeletonStyle.Card,
+                        rows = 4,
+                    )
                 }
             }
             if (manager.loaded && !manager.loading && manager.loadError == null && manager.plugins.isEmpty()) {
