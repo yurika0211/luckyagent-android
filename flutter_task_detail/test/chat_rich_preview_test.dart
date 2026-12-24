@@ -99,4 +99,41 @@ void main() {
     expect(actions.last, 'richClose:7');
     expect(find.text('聊天正文'), findsOneWidget);
   });
+
+  testWidgets('html sandbox platform card renders fallback label and dispatches richNode', (
+    tester,
+  ) async {
+    final actions = <String>[];
+    final data = <String, Object>{
+      'richPreview': {
+        'ticket': '9',
+        'guard': '31',
+        'blocks': const [],
+        'nodes': [
+          {
+            'type': 'platform',
+            'index': 0,
+            'title': '二分查找交互演示',
+            'caption': '点击打开完整页面体验',
+            'label': '查看互动演示',
+          },
+        ],
+        'attachments': const [],
+      },
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatRichPreviewHost(
+          data: data,
+          action: (name, [payload = '']) => actions.add('$name:$payload'),
+          child: const Scaffold(body: Text('聊天正文')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('二分查找交互演示'), findsOneWidget);
+    expect(find.text('查看互动演示'), findsOneWidget);
+    await tester.tap(find.text('查看互动演示'));
+    expect(actions, ['richNode:9:31:0']);
+  });
 }

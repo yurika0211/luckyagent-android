@@ -1,0 +1,30 @@
+{
+  "tree_id": "fixture_06_external_image_annotation",
+  "state": "waiting_input",
+  "nodes": [
+    {
+      "id": "image_annotator",
+      "type": "Html",
+      "policy": "mutate",
+      "props": {
+        "title": "架构图标注",
+        "caption": "受控外链位图代理加载与坐标批注",
+        "allow_external_images": true,
+        "html": "<div style='padding:10px;color:var(--lucky-text)'><img id='diagram' src='https://cdn.example.test/architecture.png' srcset='https://cdn.example.test/architecture-2x.png 2x' alt='架构图' style='display:block;max-width:100%;border-radius:6px'><div style='margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap'><button id='pin-btn' style='padding:4px 10px;border-radius:999px;border:1px solid var(--lucky-border-strong);background:var(--lucky-surface);color:var(--lucky-text)'>添加标注</button><button id='submit-annotation' style='padding:4px 10px;border-radius:999px;border:1px solid var(--lucky-clay);background:var(--lucky-clay);color:var(--lucky-on-clay)'>提交批注</button><span id='pin-count' style='font-size:12px;color:var(--lucky-text-secondary)'>0</span></div></div><script>(function(){var saved=(window.LuckyOpenUi&&window.LuckyOpenUi.restoreState())||{};var pins=typeof saved.pins==='number'?saved.pins:0;var countEl=document.getElementById('pin-count');function draw(){countEl.textContent='已标注 '+pins+' 处';}document.getElementById('pin-btn').onclick=function(){pins+=1;if(window.LuckyOpenUi)window.LuckyOpenUi.saveState({pins:pins});draw();};document.getElementById('submit-annotation').onclick=function(){if(window.LuckyOpenUi){window.LuckyOpenUi.sendAction({widget_id:'image_annotator',values:{note:'Gateway bottleneck'},payload:{x:0.42,y:0.68,note:'Gateway bottleneck'},operation:'annotate'});}};draw();})();</script>"
+      }
+    },
+    {
+      "id": "annotation_actions",
+      "type": "Actions",
+      "policy": "mutate",
+      "props": {
+        "variant": "quick_reply",
+        "single_use": true,
+        "items": [
+          { "id": "export_notes", "label": "导出批注" },
+          { "id": "clear_pins", "label": "清空标记" }
+        ]
+      }
+    }
+  ]
+}

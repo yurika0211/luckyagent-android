@@ -1,10 +1,12 @@
 package com.luckyagent.android.ui.screens
 
 import com.luckyagent.android.data.openui.OpenUiNode
+import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.components.MdBlock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,5 +41,44 @@ class FlutterRichMessageTest {
         val node = OpenUiNode(id = "node", type = "Actions", props = props)
         assertEquals(listOf(RichChoice("publish", "继续", "提交发布计划")), node.richChoices())
         assertTrue(node.copy(type = "List").richChoices().isEmpty())
+    }
+
+    @Test
+    fun mapsHtmlAndWebWidgetToInteractiveDemoPlatformCardAndConvergesActions() {
+        val htmlNode = OpenUiNode(id = "h", type = "Html")
+        val widgetNode = OpenUiNode(id = "w", type = "WebWidget")
+        assertEquals(
+            mapOf("index" to 0, "title" to "", "caption" to "", "type" to "platform", "label" to "查看互动演示"),
+            htmlNode.richDisplay(0, null, canAct = true),
+        )
+        assertEquals("查看互动演示", widgetNode.richDisplay(1, null, canAct = true)["label"])
+
+        val actionsNode = OpenUiNode(
+            id = "act",
+            type = "Actions",
+            props = Json.parseToJsonElement(
+                """{"variant":"quick_reply","single_use":true,"selected_id":"b","items":[{"id":"a","label":"甲"},{"id":"b","label":"乙"}]}""",
+            ).jsonObject,
+        )
+        val converged = actionsNode.richDisplay(0, selected = null, canAct = true, treeState = "complete", isHistoricalTurn = false, inFlight = false)
+        assertEquals(false, converged["enabled"])
+        @Suppress("UNCHECKED_CAST")
+        val choices = converged["choices"] as List<Map<String, Any>>
+        assertEquals(false, choices[0]["selected"])
+        assertEquals(true, choices[1]["selected"])
+
+        val historical = actionsNode.copy(
+            props = Json.parseToJsonElement("""{"items":[{"id":"a","label":"甲"}]}""").jsonObject,
+        ).richDisplay(0, selected = null, canAct = true, treeState = "complete", isHistoricalTurn = true, inFlight = false)
+        assertEquals(false, historical["enabled"])
+
+        val bubbles = listOf(
+            ChatBubble(id = "u1", role = "user", content = "q1"),
+            ChatBubble(id = "a1", role = "assistant", content = "ans1"),
+            ChatBubble(id = "u2", role = "user", content = "q2"),
+            ChatBubble(id = "a2", role = "assistant", content = "ans2"),
+        )
+        assertTrue(isHistoricalBubbleTurn(bubbles, "a1"))
+        assertFalse(isHistoricalBubbleTurn(bubbles, "a2"))
     }
 }

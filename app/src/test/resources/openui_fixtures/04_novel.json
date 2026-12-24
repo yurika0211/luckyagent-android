@@ -1,0 +1,57 @@
+{
+  "frames": [
+    {
+      "tree_id": "fixture_04_novel",
+      "state": "waiting_input",
+      "patch": false,
+      "nodes": [
+        {
+          "id": "cyberpunk_story",
+          "type": "Html",
+          "policy": "mutate",
+          "props": {
+            "title": "霓虹雨夜：第七区档案",
+            "caption": "赛博朋克互动分歧剧情",
+            "data_patch": { "act": 1, "scene": "雨水顺着全息广告牌滑落，终端闪烁着两条加密路径。" },
+            "html": "<div style='padding:12px;color:var(--lucky-text)'><div id='act-badge' style='font-size:12px;color:var(--lucky-clay);font-weight:600;margin-bottom:6px'>第 1 幕</div><p id='scene-text' style='font-size:14px;line-height:1.5;margin:0'>加载剧情中…</p></div><script>(function(){if(window.LuckyOpenUi){window.LuckyOpenUi.onDataPatch(function(p){if(!p)return;document.getElementById('act-badge').textContent='第 '+p.act+' 幕';document.getElementById('scene-text').textContent=p.scene||'';});}})();</script>"
+          }
+        },
+        {
+          "id": "novel_branch",
+          "type": "Actions",
+          "policy": "mutate",
+          "props": {
+            "prompt": "选择你的潜入路线",
+            "variant": "quick_reply",
+            "single_use": true,
+            "items": [
+              { "id": "hack_grid", "label": "骇入电网", "detail": "潜入地下变电站" },
+              { "id": "meet_fixer", "label": "联络线人", "detail": "前往夜市茶馆" }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tree_id": "fixture_04_novel",
+      "state": "complete",
+      "patch": true,
+      "nodes": [
+        {
+          "id": "cyberpunk_story",
+          "type": "Html",
+          "props": {
+            "data_patch": { "act": 2, "scene": "电网已降频 30%，你穿过无人巡检通道进入核心机房。" }
+          }
+        },
+        {
+          "id": "novel_branch",
+          "type": "Actions",
+          "props": {
+            "selected_id": "hack_grid"
+          }
+        }
+      ]
+    }
+  ]
+}
