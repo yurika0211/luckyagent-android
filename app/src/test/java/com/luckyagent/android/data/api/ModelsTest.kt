@@ -37,6 +37,35 @@ class ModelsTest {
         assertTrue(frame.contains("\"tree_id\":\"t1\""))
         assertTrue(frame.contains("\"widget_id\":\"go\""))
         assertTrue(frame.contains("\"label\":\"重试\""))
+        assertTrue(!frame.contains("\"payload\""))
+
+        val explicitDefaultJson = Json { encodeDefaults = true }
+        val legacyWire = explicitDefaultJson.encodeToString(
+            UIActionOutbound.serializer(),
+            UIActionOutbound(
+                id = "req-2b",
+                sessionId = "session-1",
+                data = UIActionOutboundData(treeId = "t1", widgetId = "go", values = mapOf("label" to "重试")),
+            ),
+        )
+        assertTrue(!legacyWire.contains("\"payload\""))
+
+        val structuredWire = explicitDefaultJson.encodeToString(
+            UIActionOutbound.serializer(),
+            UIActionOutbound(
+                id = "req-3",
+                sessionId = "session-1",
+                data = UIActionOutboundData(
+                    treeId = "t1",
+                    widgetId = "quiz",
+                    operation = "submit",
+                    payload = kotlinx.serialization.json.buildJsonObject {
+                        put("choice", kotlinx.serialization.json.JsonPrimitive("B"))
+                    },
+                ),
+            ),
+        )
+        assertTrue(structuredWire.contains("\"payload\":{\"choice\":\"B\"}"))
     }
 
     @Test

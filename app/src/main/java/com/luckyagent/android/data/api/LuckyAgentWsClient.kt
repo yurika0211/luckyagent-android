@@ -647,6 +647,7 @@ class LuckyAgentWsClient internal constructor(
                     schemaVersion = chart?.schemaVersion ?: 0,
                     dataVersion = chart?.dataVersion ?: 0,
                     operation = chart?.operation.orEmpty(),
+                    payload = chart?.payload,
                 ),
             ),
         )

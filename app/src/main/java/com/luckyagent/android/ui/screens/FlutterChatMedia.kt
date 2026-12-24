@@ -121,8 +121,18 @@ internal fun FlutterChatMediaViewer(
                             full -> original
                             else -> null
                         } ?: return@let
-                        fun sameCard(): Boolean = vm.chatCurrent(state) &&
-                            vm.ui.value.bubbles.singleOrNull { it.id == id }?.openUi == original
+                        val isHistoricalTurn = isHistoricalBubbleTurn(state.bubbles, bubble.id)
+                        fun sameCard(): Boolean {
+                            if (!vm.chatCurrent(state)) return false
+                            val currentTree = vm.ui.value.bubbles.singleOrNull { it.id == id }?.openUi ?: return false
+                            if (currentTree.treeId != original.treeId) return false
+                            if (nodeIndex != null) {
+                                val expected = original.nodes.getOrNull(nodeIndex) ?: return false
+                                val currentNode = currentTree.nodes.getOrNull(nodeIndex) ?: return false
+                                if (currentNode.id != expected.id || currentNode.type != expected.type) return false
+                            }
+                            return true
+                        }
                         OpenUiTree(
                             tree = tree,
                             interactive = !bubble.streaming && tree.state != "streaming",
@@ -140,6 +150,14 @@ internal fun FlutterChatMediaViewer(
                                 sameCard() && vm.sendOpenUiChartApply(
                                     tree.treeId, widgetId, values, chart?.copy(treeId = tree.treeId, widgetId = widgetId),
                                 )
+                            },
+                            active = true,
+                            isHistoricalTurn = isHistoricalTurn,
+                            inFlightAction = tree.treeId in state.openUiInFlightTreeIds,
+                            readWidgetState = { widgetId -> vm.readOpenUiWidgetState(tree.treeId, widgetId) },
+                            writeWidgetState = { widgetId, stateJson -> vm.writeOpenUiWidgetState(tree.treeId, widgetId, stateJson) },
+                            onStructuredAction = { action ->
+                                sameCard() && vm.sendOpenUiStructuredAction(action.copy(treeId = tree.treeId))
                             },
                         )
                     }

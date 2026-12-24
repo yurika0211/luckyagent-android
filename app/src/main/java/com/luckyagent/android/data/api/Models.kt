@@ -358,6 +358,7 @@ data class UIActionOutbound(
     val data: UIActionOutboundData,
 )
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class UIActionOutboundData(
     @SerialName("tree_id") val treeId: String,
@@ -368,6 +369,8 @@ data class UIActionOutboundData(
     @SerialName("schema_version") val schemaVersion: Int = 0,
     @SerialName("data_version") val dataVersion: Long = 0,
     val operation: String = "",
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val payload: kotlinx.serialization.json.JsonElement? = null,
 )
 
 @Serializable

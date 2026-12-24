@@ -1,0 +1,71 @@
+{
+  "frames": [
+    {
+      "tree_id": "fixture_05_dynamic_logic",
+      "state": "waiting_input",
+      "patch": false,
+      "nodes": [
+        {
+          "id": "rule_pipeline",
+          "type": "WebWidget",
+          "policy": "mutate",
+          "props": {
+            "title": "风控与优惠规则引擎",
+            "caption": "实时演算折扣阶梯与风控评分",
+            "initial_state": { "amount": 200 },
+            "data_patch": { "step": 1, "stage": "校验优惠券", "discount": 20, "risk": "low" },
+            "html": "<div id='pipeline-box' style='padding:12px;color:var(--lucky-text)'><div id='pipeline-status' style='font-size:13px;margin-bottom:8px'>等待规则执行</div><input id='amount-slider' type='range' min='100' max='500' step='50' value='200' style='width:100%'><div id='amount-readout' style='font-size:12px;color:var(--lucky-text-secondary);margin-top:6px'></div></div><script>(function(){var slider=document.getElementById('amount-slider');var amountEl=document.getElementById('amount-readout');var statusEl=document.getElementById('pipeline-status');var saved=(window.LuckyOpenUi&&window.LuckyOpenUi.restoreState())||{};if(saved.amount!==undefined){slider.value=String(saved.amount);}function showAmount(){amountEl.textContent='订单金额 ¥'+slider.value;}slider.oninput=function(){showAmount();if(window.LuckyOpenUi)window.LuckyOpenUi.saveState({amount:Number(slider.value)});};showAmount();if(window.LuckyOpenUi){window.LuckyOpenUi.onDataPatch(function(p){if(!p)return;statusEl.textContent='阶段 '+p.step+': '+p.stage+' · 减免 ¥'+p.discount+' · 风险 '+p.risk;});}})();</script>"
+          }
+        },
+        {
+          "id": "logic_actions",
+          "type": "Actions",
+          "policy": "mutate",
+          "props": {
+            "variant": "quick_reply",
+            "single_use": true,
+            "items": [
+              { "id": "apply_vip", "label": "叠加会员券" },
+              { "id": "strict_risk", "label": "严格风控" }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tree_id": "fixture_05_dynamic_logic",
+      "state": "waiting_input",
+      "patch": true,
+      "nodes": [
+        {
+          "id": "rule_pipeline",
+          "type": "WebWidget",
+          "props": {
+            "data_patch": { "step": 2, "stage": "计算风控评分", "discount": 35, "risk": "medium" }
+          }
+        }
+      ]
+    },
+    {
+      "tree_id": "fixture_05_dynamic_logic",
+      "state": "complete",
+      "patch": true,
+      "nodes": [
+        {
+          "id": "rule_pipeline",
+          "type": "WebWidget",
+          "props": {
+            "data_patch": { "step": 3, "stage": "规则执行完成", "discount": 35, "risk": "approved" }
+          }
+        },
+        {
+          "id": "logic_actions",
+          "type": "Actions",
+          "props": {
+            "selected_id": "apply_vip"
+          }
+        }
+      ]
+    }
+  ]
+}

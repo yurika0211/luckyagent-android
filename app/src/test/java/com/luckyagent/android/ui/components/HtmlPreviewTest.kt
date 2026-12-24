@@ -1,19 +1,27 @@
 package com.luckyagent.android.ui.components
 
+import okhttp3.Dns
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import org.junit.Assert.*
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.IOException
+import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.RecordedRequest
 
 class HtmlPreviewTest {
     @Test fun artifactResourcesResolveBesideHtmlInsteadOfBesideApiRoute() {
@@ -281,6 +289,178 @@ class HtmlPreviewTest {
         val url = "https://example.test/api/v1/artifacts?path=workspace%2Freports%2Fpage.html&path=uploads%2Fsecret.html"
         assertFalse(isArtifactResourceUrl(url, "https://example.test"))
         assertFalse(HtmlResourceScope(url).allows(url))
+    }
+
+    @Test fun sandboxThemeAndBridgePreserveCspAndRewriteExternalImagesOnlyWhenEnabled() {
+        val tokens = HtmlThemeTokens(
+            isDark = true,
+            bg = "#1A1B16",
+            surface = "#23241E",
+            surfaceAlt = "#23241E",
+            text = "#ECEFDF",
+            textSecondary = "#C2C6B5",
+            textMuted = "#A0A395",
+            border = "#3C3E35",
+            borderStrong = "#888B7E",
+            accent = "#9FCE53",
+            onAccent = "#16190F",
+            accentSoft = "#314029",
+            clay = "#E58C6D",
+            onClay = "#1C100C",
+            success = "#7DCA83",
+            warning = "#E8AE63",
+            danger = "#ED7D7B",
+            info = "#75B8E6",
+            series = listOf("#E58C6D", "#6BC7B0"),
+        )
+        val source = "<img id='pub' src='https://cdn.example.com/a.png' srcset='https://cdn.example.com/2x.png 2x'><img id='priv' src='https://127.0.0.1/secret.png'><img id='clear' src='http://cdn.example.com/c.png'><script>window.LuckyOpenUi.getTheme()</script>"
+        val html = htmlPreviewDocument(
+            source = source,
+            resourceBaseUrl = "",
+            inline = true,
+            themeTokens = tokens,
+            allowExternalImages = true,
+            enableOpenUiBridge = true,
+        )
+        val doc = Jsoup.parse(html)
+        val csp = doc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("img-src 'self' data: blob:"))
+        val pubSrc = doc.selectFirst("#pub")!!.attr("src")
+        assertTrue(pubSrc.startsWith("${HTML_PREVIEW_ORIGIN}ext-img?url="))
+        assertEquals("https://cdn.example.com/a.png", parseExternalImageProxyUrl(pubSrc))
+        assertFalse(doc.selectFirst("#pub")!!.hasAttr("srcset"))
+        assertFalse(doc.selectFirst("#priv")!!.hasAttr("src"))
+        assertFalse(doc.selectFirst("#clear")!!.hasAttr("src"))
+        val scripts = doc.select("script")
+        assertTrue(scripts.first()!!.data().contains("window.LuckyOpenUi"))
+        assertTrue(scripts.first()!!.data().contains("ResizeObserver"))
+        assertTrue(doc.select("style").last()!!.data().contains("--lucky-accent:#9FCE53"))
+
+        // Even when author places <script> before <meta name="viewport"> in <head>, shim comes first.
+        val headOrderSource = "<html><head><script>window.early=window.LuckyOpenUi.getTheme()</script><meta name='viewport' content='width=device-width'></head><body><p>ok</p></body></html>"
+        val headOrderDoc = Jsoup.parse(
+            htmlPreviewDocument(
+                source = headOrderSource,
+                resourceBaseUrl = "",
+                inline = true,
+                themeTokens = tokens,
+                enableOpenUiBridge = true,
+            ),
+        )
+        val orderedScripts = headOrderDoc.head().select("script")
+        assertEquals(2, orderedScripts.size)
+        assertTrue(orderedScripts[0].data().contains("window.LuckyOpenUi"))
+        assertTrue(orderedScripts[1].data().contains("window.early"))
+    }
+
+    @Test fun externalImageUrlValidationBlocksPrivateAndNonHttpsTargets() {
+        assertTrue(isPublicExternalImageUrl("https://cdn.example.com/photo.png"))
+        assertTrue(isPublicExternalImageUrl("https://93.184.216.34/photo.png"))
+        assertFalse(isPublicExternalImageUrl("http://cdn.example.com/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://user:pass@cdn.example.com/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://localhost/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://printer.local/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://127.0.0.1/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://10.0.0.5/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://172.16.4.2/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://192.168.1.1/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://169.254.169.254/latest/meta-data"))
+        assertFalse(isPublicExternalImageUrl("https://100.64.0.1/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://[::1]/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://[fc00::1]/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://[fe80::1]/photo.png"))
+        assertFalse(isPublicExternalImageUrl("https://[::ffff:127.0.0.1]/photo.png"))
+        assertNull(parseExternalImageProxyUrl("${HTML_PREVIEW_ORIGIN}ext-img?url=https%3A%2F%2Fcdn.example.com%2Fa.png&url=https%3A%2F%2Fcdn.example.com%2Fb.png"))
+    }
+
+    @Test fun externalImageProxyBlocksSsrfDnsBeforeAnyNetworkRequest() {
+        listOf("127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "::1", "fc00::1").forEach { ip ->
+            val dnsLookups = AtomicInteger(0)
+            val loader = HtmlResourceLoader(
+                headers = mapOf("Authorization" to "Bearer secret", "X-API-Key" to "secret"),
+                authBaseUrl = "https://api.example.test",
+                dns = object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        dnsLookups.incrementAndGet()
+                        return listOf(InetAddress.getByName(ip))
+                    }
+                },
+            )
+            assertBlocked { loader.fetchExternalImage("https://cdn.example.com/photo.png") }
+            assertEquals(1, dnsLookups.get())
+            loader.close()
+        }
+    }
+
+    @Test fun externalImageProxyStripsHeadersValidatesMagicBytesEnforcesRedirectsAndCaches() {
+        val pngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        )
+        assertEquals("image/png", sniffRasterImageMime(pngBytes))
+        assertNull(sniffRasterImageMime("<svg xmlns='http://www.w3.org/2000/svg'></svg>".toByteArray()))
+        assertNull(sniffRasterImageMime("<html><body>nope</body></html>".toByteArray()))
+
+        val callCount = AtomicInteger(0)
+        val observedHeaders = mutableListOf<String?>()
+        val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                observedHeaders += req.header("Authorization")
+                observedHeaders += req.header("X-API-Key")
+                observedHeaders += req.header("Referer")
+                observedHeaders += req.header("Cookie")
+                val n = callCount.incrementAndGet()
+                when (req.url.encodedPath) {
+                    "/redirect-1" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                        .header("Location", "https://cdn.example.com/redirect-2")
+                        .body(ByteArray(0).toResponseBody("text/plain".toMediaType())).build()
+                    "/redirect-2" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                        .header("Location", "https://cdn.example.com/final.png")
+                        .body(ByteArray(0).toResponseBody("text/plain".toMediaType())).build()
+                    "/final.png" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(pngBytes.toResponseBody("image/png".toMediaType())).build()
+                    "/svg" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("<svg/>".toResponseBody("image/svg+xml".toMediaType())).build()
+                    "/fake-png" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("<html>evil</html>".toResponseBody("image/png".toMediaType())).build()
+                    "/loop-hop" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                        .header("Location", "https://127.0.0.1/private.png")
+                        .body(ByteArray(0).toResponseBody("text/plain".toMediaType())).build()
+                    "/too-many" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                        .header("Location", "https://cdn.example.com/too-many?n=$n")
+                        .body(ByteArray(0).toResponseBody("text/plain".toMediaType())).build()
+                    else -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(pngBytes.toResponseBody("image/png".toMediaType())).build()
+                }
+            })
+            .build()
+
+        HtmlResourceLoader(
+            headers = mapOf("Authorization" to "Bearer secret", "X-API-Key" to "secret"),
+            authBaseUrl = "https://api.example.test",
+            externalImageClient = client,
+        ).use { loader ->
+            val first = loader.fetchExternalImage("https://cdn.example.com/redirect-1")
+            assertEquals("image/png", first.mimeType)
+            assertArrayEquals(pngBytes, first.bytes)
+            assertEquals(3, callCount.get())
+            assertTrue(observedHeaders.all { it == null })
+
+            // Second fetch hits bounded 4 MB LRU cache without extra network calls
+            val cached = loader.fetchExternalImage("https://cdn.example.com/redirect-1")
+            assertArrayEquals(pngBytes, cached.bytes)
+            assertEquals(3, callCount.get())
+
+            // Rejects SVG, HTML disguised as PNG, redirect to loopback, and >4 redirects
+            assertBlocked { loader.fetchExternalImage("https://cdn.example.com/svg") }
+            assertBlocked { loader.fetchExternalImage("https://cdn.example.com/fake-png") }
+            assertBlocked { loader.fetchExternalImage("https://cdn.example.com/loop-hop") }
+            assertBlocked { loader.fetchExternalImage("https://cdn.example.com/too-many") }
+        }
     }
 
     private fun assertBlocked(action: () -> Unit) {

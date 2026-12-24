@@ -10,13 +10,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import com.luckyagent.android.data.openui.OpenUiNode
+import com.luckyagent.android.data.openui.actionsPreselectedId
+import com.luckyagent.android.data.openui.actionsSingleUse
+import com.luckyagent.android.data.openui.canSendAction
 import com.luckyagent.android.data.openui.caption
 import com.luckyagent.android.data.openui.heading
 import com.luckyagent.android.data.openui.listItems
+import com.luckyagent.android.data.openui.openUiActionsInteractive
 import com.luckyagent.android.data.openui.tableGrid
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.AttachmentDownloadPhase
+import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.ChatMedia
 import com.luckyagent.android.ui.components.HtmlNode
 import com.luckyagent.android.ui.components.MdBlock
@@ -174,22 +179,48 @@ internal fun OpenUiNode.richChoices(): List<RichChoice> {
     }
 }
 
-private fun OpenUiNode.richDisplay(index: Int, selected: String?, canAct: Boolean): Map<String, Any> = buildMap {
+internal fun isHistoricalBubbleTurn(bubbles: List<ChatBubble>, bubbleId: String): Boolean {
+    val index = bubbles.indexOfFirst { it.id == bubbleId }
+    if (index < 0) return false
+    return bubbles.subList(index + 1, bubbles.size).any { later ->
+        later.role.equals("user", ignoreCase = true) ||
+            (later.role.equals("assistant", ignoreCase = true) && !later.isIntermediate)
+    }
+}
+
+internal fun OpenUiNode.richDisplay(
+    index: Int,
+    selected: String?,
+    canAct: Boolean,
+    treeState: String = "complete",
+    isHistoricalTurn: Boolean = false,
+    inFlight: Boolean = false,
+): Map<String, Any> = buildMap {
     put("index", index)
     put("title", heading().orEmpty().take(250))
     put("caption", caption().orEmpty().take(500))
     when (type) {
         "Actions" -> {
             val choices = richChoices()
+            val effectiveSelected = selected ?: actionsPreselectedId()
+            val enabled = canAct &&
+                canSendAction() &&
+                openUiActionsInteractive(
+                    treeState = treeState,
+                    isHistoricalTurn = isHistoricalTurn,
+                    selectedId = effectiveSelected,
+                    singleUse = actionsSingleUse(),
+                    inFlight = inFlight,
+                )
             put("type", type)
             put("prompt", (property("prompt") ?: property("question")).orEmpty().take(500))
             put("choices", choices.map {
                 mapOf(
                     "label" to it.label.take(250), "hint" to it.hint.take(500),
-                    "selected" to (it.id == selected),
+                    "selected" to (it.id == effectiveSelected),
                 )
             })
-            put("enabled", canAct)
+            put("enabled", enabled)
             put("more", (props["items"] as? JsonArray)?.size?.let { it > MaxOptions } ?: false)
         }
         "Table" -> {
@@ -224,6 +255,7 @@ private fun OpenUiNode.richDisplay(index: Int, selected: String?, canAct: Boolea
                 "Svg" -> "查看矢量图"
                 "Chart" -> "查看或编辑图表"
                 "Map" -> "查看地图"
+                "Html", "WebWidget" -> "查看互动演示"
                 else -> "打开内容"
             })
         }
@@ -301,11 +333,16 @@ internal fun rememberFlutterRichMessage(
             bubble.contentTruncated || document?.needsFullReader == true || (streaming && text.length > MaxBody)))
         put("streaming", bubble.streaming)
         var units = MaxCardUnits
+        val isHistoricalTurn = isHistoricalBubbleTurn(state.bubbles, bubble.id)
+        val inFlight = tree?.treeId != null && tree.treeId in state.openUiInFlightTreeIds
         put("nodes", nodes.mapIndexed { index, node ->
             val projectedCard = node.richDisplay(
-                index,
-                tree?.treeId?.let(state.openUiSelection::get),
-                !bubble.streaming && tree?.state != "streaming",
+                index = index,
+                selected = tree?.treeId?.let(state.openUiSelection::get),
+                canAct = !bubble.streaming && tree?.state != "streaming",
+                treeState = tree?.state ?: "complete",
+                isHistoricalTurn = isHistoricalTurn,
+                inFlight = inFlight,
             )
             val cost = richDisplayUnits(projectedCard)
             if (cost <= units) {
@@ -386,6 +423,12 @@ internal fun rememberFlutterRichMessage(
                     }
                     "richChoice" -> {
                         if (latest.streaming || tree.state == "streaming") return@action
+                        val historical = isHistoricalBubbleTurn(current.bubbles, latest.id)
+                        val inFlight = tree.treeId in current.openUiInFlightTreeIds
+                        val selectedId = current.openUiSelection[tree.treeId] ?: node.actionsPreselectedId()
+                        if (!openUiActionsInteractive(tree.state, historical, selectedId, node.actionsSingleUse(), inFlight)) {
+                            return@action
+                        }
                         val option = args.getOrNull(1)?.toIntOrNull() ?: return@action
                         val choice = node.richChoices().getOrNull(option) ?: return@action
                         vm.sendOpenUiAction(tree.treeId, choice.id, choice.label)

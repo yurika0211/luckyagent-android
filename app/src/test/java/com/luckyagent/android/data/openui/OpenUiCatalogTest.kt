@@ -494,4 +494,254 @@ class OpenUiCatalogTest {
         val mixXs = listOf(listOf(10f, 90f), emptyList())
         assertEquals(0 to 1, openUiChartMixHit(mixKinds, 2, 0.88f, 0.12f, mixValues, mixXs))
     }
+
+    @Test
+    fun htmlAndWebWidgetCatalogAndSandboxHelpersWork() {
+        val json = Json { ignoreUnknownKeys = true }
+        val delta = json.parseToJsonElement(
+            """
+            {
+              "tree_id": "t_html",
+              "state": "waiting_input",
+              "nodes": [
+                {
+                  "id": "h1",
+                  "type": "Html",
+                  "policy": "inspect",
+                  "props": {
+                    "html": "<p>teaching</p>",
+                    "base_url": "https://example.test/reports/a.html",
+                    "allow_external_images": true
+                  }
+                },
+                {
+                  "id": "w1",
+                  "type": "WebWidget",
+                  "policy": "mutate",
+                  "props": {
+                    "markup": "<div id='w'></div>",
+                    "data_patch": { "step": 1 },
+                    "initial_state": { "draft": "x" }
+                  }
+                },
+                {
+                  "id": "ro",
+                  "type": "Html",
+                  "policy": "readonly",
+                  "props": { "html": "<p>ro</p>" }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ).asOpenUiDelta()!!
+        assertEquals(3, delta.nodes.size)
+        val h1 = delta.nodes[0]
+        assertTrue(h1.isHtmlSandbox())
+        assertEquals("<p>teaching</p>", h1.htmlSource())
+        assertEquals("https://example.test/reports/a.html", h1.htmlBaseUrl())
+        assertTrue(h1.htmlAllowExternalImages())
+        assertTrue(h1.canSendSandboxAction())
+        assertFalse(h1.canSendAction())
+
+        val w1 = delta.nodes[1]
+        assertTrue(w1.isHtmlSandbox())
+        assertEquals("<div id='w'></div>", w1.htmlSource())
+        assertEquals("1", w1.htmlDataPatch()?.jsonObject?.get("step")?.toString())
+        assertEquals("\"x\"", w1.htmlInitialState()?.jsonObject?.get("draft")?.toString())
+        assertTrue(w1.canSendSandboxAction())
+        assertFalse(w1.canSendAction())
+
+        val ro = delta.nodes[2]
+        assertFalse(ro.canSendSandboxAction())
+    }
+
+    @Test
+    fun mergePatchShallowMergesPropsAndPreservesUntouchedHtml() {
+        val base = """
+            {
+              "tree_id": "t_patch",
+              "state": "waiting_input",
+              "nodes": [
+                {
+                  "id": "w1",
+                  "type": "WebWidget",
+                  "policy": "mutate",
+                  "props": {
+                    "title": "实验",
+                    "html": "<div id='root'>keep me</div>",
+                    "data_patch": { "step": 1 }
+                  }
+                },
+                {
+                  "id": "a1",
+                  "type": "Actions",
+                  "props": {
+                    "variant": "quick_reply",
+                    "items": [{ "id": "ok", "label": "继续" }]
+                  }
+                }
+              ]
+            }
+        """.trimIndent().let { Json.parseToJsonElement(it).asOpenUiDelta()!! }
+
+        val patch = """
+            {
+              "tree_id": "t_patch",
+              "state": "complete",
+              "patch": true,
+              "nodes": [
+                {
+                  "id": "w1",
+                  "type": "WebWidget",
+                  "props": {
+                    "html": null,
+                    "data_patch": { "step": 2 }
+                  }
+                },
+                {
+                  "id": "a1",
+                  "type": "Actions",
+                  "props": {
+                    "selected_id": "ok"
+                  }
+                }
+              ]
+            }
+        """.trimIndent().let { Json.parseToJsonElement(it).asOpenUiDelta()!! }
+
+        val merged = base.mergePatch(patch)
+        assertFalse(merged.patch)
+        assertEquals("complete", merged.state)
+        val mergedWidget = merged.nodes[0]
+        assertEquals("<div id='root'>keep me</div>", mergedWidget.htmlSource())
+        assertEquals("实验", mergedWidget.heading())
+        assertEquals("mutate", mergedWidget.policy)
+        assertEquals("2", mergedWidget.htmlDataPatch()?.jsonObject?.get("step")?.toString())
+        val mergedActions = merged.nodes[1]
+        assertEquals("ok", mergedActions.actionsPreselectedId())
+        assertEquals("quick_reply", mergedActions.actionsVariant())
+        assertTrue(mergedActions.actionsSingleUse())
+    }
+
+    @Test
+    fun mergePatchPreservesReadonlyPolicyAndRejectsMalformedPatchFieldSafely() {
+        val readonlyBase = """
+            {
+              "tree_id": "t_ro",
+              "state": "complete",
+              "nodes": [
+                {
+                  "id": "h1",
+                  "type": "Html",
+                  "policy": "readonly",
+                  "props": { "html": "<p>locked</p>", "data_patch": { "v": 1 } }
+                }
+              ]
+            }
+        """.trimIndent().let { Json.parseToJsonElement(it).asOpenUiDelta()!! }
+
+        val patchWithoutPolicy = """
+            {
+              "tree_id": "t_ro",
+              "state": "complete",
+              "patch": true,
+              "nodes": [
+                {
+                  "id": "h1",
+                  "type": "Html",
+                  "props": { "data_patch": { "v": 2 } }
+                }
+              ]
+            }
+        """.trimIndent().let { Json.parseToJsonElement(it).asOpenUiDelta()!! }
+
+        val merged = readonlyBase.mergePatch(patchWithoutPolicy)
+        assertEquals("readonly", merged.nodes.single().policy)
+        assertFalse(merged.nodes.single().canSendSandboxAction())
+        assertEquals("<p>locked</p>", merged.nodes.single().htmlSource())
+        assertEquals("2", merged.nodes.single().htmlDataPatch()?.jsonObject?.get("v")?.toString())
+
+        listOf("""{"bad":1}""", """[1,2]""", "123", "null").forEach { rawPatch ->
+            val delta = Json.parseToJsonElement(
+                """{"tree_id":"t_mal","state":"complete","patch":$rawPatch,"nodes":[{"id":"h1","type":"Html","props":{"html":"<p>ok</p>"}}]}""",
+            ).asOpenUiDelta()
+            assertNotNull(delta)
+            assertFalse(delta!!.patch)
+        }
+    }
+
+    @Test
+    fun parseWebWidgetActionValidatesLimitsAndExtractsStructuredPayload() {
+        val parsed = parseWebWidgetAction(
+            rawJson = """{"widget_id":"quiz","values":{"answer":"B"},"payload":{"attempt":2,"tags":["http"]},"operation":"submit","action_id":"act-9"}""",
+            treeId = "t_quiz",
+            defaultWidgetId = "fallback",
+        )
+        assertNotNull(parsed)
+        assertEquals("t_quiz", parsed?.treeId)
+        assertEquals("quiz", parsed?.widgetId)
+        assertEquals(mapOf("answer" to "B"), parsed?.values)
+        assertEquals("submit", parsed?.operation)
+        assertEquals("act-9", parsed?.actionId)
+        assertEquals("2", parsed?.payload?.jsonObject?.get("attempt")?.toString())
+
+        val implicitPayload = parseWebWidgetAction(
+            rawJson = """{"choice":"A","confidence":0.9}""",
+            treeId = "t_quiz",
+            defaultWidgetId = "quiz",
+        )
+        assertEquals("quiz", implicitPayload?.widgetId)
+        assertEquals("\"A\"", implicitPayload?.payload?.jsonObject?.get("choice")?.toString())
+
+        assertNull(parseWebWidgetAction("not json", "t_quiz", "quiz"))
+        assertNull(parseWebWidgetAction("[1,2,3]", "t_quiz", "quiz"))
+        assertNull(parseWebWidgetAction("{}", "t_quiz", ""))
+        assertNull(parseWebWidgetAction("{\"a\":\"" + "x".repeat(20_000) + "\"}", "t_quiz", "quiz", maxChars = 16_384))
+    }
+
+    @Test
+    fun actionsConvergenceAndInteractiveRules() {
+        assertFalse(openUiActionsInteractive("streaming", isHistoricalTurn = false, selectedId = null, singleUse = false, inFlight = false))
+        assertFalse(openUiActionsInteractive("complete", isHistoricalTurn = true, selectedId = null, singleUse = false, inFlight = false))
+        assertFalse(openUiActionsInteractive("complete", isHistoricalTurn = false, selectedId = null, singleUse = false, inFlight = true))
+        assertFalse(openUiActionsInteractive("complete", isHistoricalTurn = false, selectedId = "ok", singleUse = true, inFlight = false))
+        assertTrue(openUiActionsInteractive("complete", isHistoricalTurn = false, selectedId = "ok", singleUse = false, inFlight = false))
+        assertTrue(openUiActionsInteractive("waiting_input", isHistoricalTurn = false, selectedId = null, singleUse = true, inFlight = false))
+    }
+
+    @Test
+    fun allSixCanonicalOpenUiFixturesParseAndMergeCleanly() {
+        val fixtures = listOf(
+            "01_teaching.json",
+            "02_entertainment.json",
+            "03_game.json",
+            "04_novel.json",
+            "05_dynamic_logic.json",
+            "06_external_image_annotation.json",
+        )
+        fixtures.forEach { name ->
+            val stream = requireNotNull(javaClass.classLoader?.getResourceAsStream("openui_fixtures/$name")) {
+                "Missing fixture $name"
+            }
+            val raw = stream.bufferedReader().use { it.readText() }
+            val json = Json { ignoreUnknownKeys = true }
+            val root = json.parseToJsonElement(raw).jsonObject
+            if (name == "04_novel.json" || name == "05_dynamic_logic.json") {
+                val frames = (root["frames"] as kotlinx.serialization.json.JsonArray).mapNotNull { it.asOpenUiDelta() }
+                assertTrue("Expected multi-frame sequence in $name", frames.size >= 2)
+                val converged = frames.drop(1).fold(frames.first()) { acc, next -> acc.mergePatch(next) }
+                assertEquals("complete", converged.state)
+                assertTrue(converged.nodes[0].htmlSource().isNotBlank())
+                assertNotNull(converged.nodes[1].actionsPreselectedId())
+                assertEquals("mutate", converged.nodes[0].policy)
+            } else {
+                val delta = root.asOpenUiDelta()
+                assertNotNull("Fixture $name failed to parse", delta)
+                assertTrue("Fixture $name had no catalog nodes", delta!!.nodes.isNotEmpty())
+                if (name == "06_external_image_annotation.json") {
+                    assertTrue(delta.nodes.first().htmlAllowExternalImages())
+                }
+            }
+        }
+    }
 }

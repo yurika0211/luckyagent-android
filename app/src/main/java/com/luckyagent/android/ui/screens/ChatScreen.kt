@@ -2148,8 +2148,19 @@ private fun ChatConversation(
                     )
                 },
             ) {
-                val timelineByKey = remember(timeline) { timeline.associateBy { it.key } }
-                LazyColumn(
+        val timelineByKey = remember(timeline) { timeline.associateBy { it.key } }
+        val lastTurnIndex = remember(timeline) {
+            timeline.indexOfLast { item ->
+                item is ChatTimelineItem.Process ||
+                    (item is ChatTimelineItem.Message &&
+                        (item.bubble.role.equals("user", ignoreCase = true) ||
+                            (item.bubble.role.equals("assistant", ignoreCase = true) && !item.bubble.isIntermediate)))
+            }
+        }
+        val timelineIndexByKey = remember(timeline) {
+            timeline.mapIndexed { index, item -> item.key to index }.toMap()
+        }
+        LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -2213,6 +2224,11 @@ private fun ChatConversation(
                                 onOpenUiNotice = vm::showSnackbar,
                                 onOpenUiChartApply = vm::sendOpenUiChartApply,
                                 openUiSelection = state.openUiSelection,
+                                openUiInFlightTreeIds = state.openUiInFlightTreeIds,
+                                isHistoricalTurn = (timelineIndexByKey[item.key] ?: Int.MAX_VALUE) < lastTurnIndex,
+                                onReadOpenUiWidgetState = vm::readOpenUiWidgetState,
+                                onWriteOpenUiWidgetState = vm::writeOpenUiWidgetState,
+                                onOpenUiStructuredAction = vm::sendOpenUiStructuredAction,
                                 chartServerError = state.openUiChartError,
                                 highlighted = item.key == activeHitId,
                                 growing = item.bubble.streaming,
@@ -3043,6 +3059,11 @@ internal fun BubbleRow(
     onOpenUiNotice: (String) -> Unit = {},
     onOpenUiChartApply: (treeId: String, widgetId: String, values: Map<String, String>, chart: OpenUiAction?) -> Boolean = { _, _, _, _ -> false },
     openUiSelection: Map<String, String> = emptyMap(),
+    openUiInFlightTreeIds: Set<String> = emptySet(),
+    isHistoricalTurn: Boolean = false,
+    onReadOpenUiWidgetState: (treeId: String, widgetId: String) -> String? = { _, _ -> null },
+    onWriteOpenUiWidgetState: (treeId: String, widgetId: String, stateJson: String) -> Unit = { _, _, _ -> },
+    onOpenUiStructuredAction: (OpenUiAction) -> Boolean = { false },
     chartServerError: String? = null,
     highlighted: Boolean = false,
     growing: Boolean = false,
@@ -3184,6 +3205,12 @@ internal fun BubbleRow(
                                 chartServerError = chartServerError,
                                 imageHeaders = imageHeaders,
                                 imageBaseUrl = imageBaseUrl,
+                                active = surfaceActive,
+                                isHistoricalTurn = isHistoricalTurn,
+                                inFlightAction = tree.treeId in openUiInFlightTreeIds,
+                                readWidgetState = { widgetId -> onReadOpenUiWidgetState(tree.treeId, widgetId) },
+                                writeWidgetState = { widgetId, stateJson -> onWriteOpenUiWidgetState(tree.treeId, widgetId, stateJson) },
+                                onStructuredAction = onOpenUiStructuredAction,
                             )
                         }
                         if (bubble.attachments.isNotEmpty()) {

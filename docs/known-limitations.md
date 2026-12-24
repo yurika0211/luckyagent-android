@@ -6,6 +6,7 @@
 
 - **流式块级渐进 Markdown 渲染**（目标：M3）：对长回复的流式 Markdown 解析与排版按块级增量更新，进一步降低高频流式输出时的局部重组开销。
 - **输入栏斜杠命令面板与连续录音波形升级**（目标：M3）：补齐输入栏 `/` 快捷命令自动补全浮层，并将长按语音胶囊升级为输入栏原地变形（morphing）与连续实时录音波形可视化。
+- **Flutter 客户端 OpenUI `Html` / `WebWidget` 原生嵌入式沙箱**（目标：M3）：当前 `flutter_task_detail` Rich Reader 将 `Html` / `WebWidget` 节点收敛为 `platform` 卡片（`查看互动演示`）并交由原生 `OpenUiTree` 弹窗渲染与回传交互，尚未在纯 Dart 视图层内嵌 WebView 沙箱。
 
 ## P2（高级图谱与大屏自适应）
 
