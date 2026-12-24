@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.ui.theme.normalizeThemeMode
 import com.luckyagent.android.ui.util.DraftMedia
 import com.luckyagent.android.ui.util.ReadCursor
 import com.luckyagent.android.ui.util.ScrollAnchor
@@ -16,6 +17,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.security.MessageDigest
+import java.util.Base64
 
 @Serializable
 data class RuntimeEndpoint(
@@ -48,7 +51,9 @@ data class ClientSettings(
     val performanceDiagnosticsWifiOnly: Boolean = false,
     val chatBackgroundFile: String = "",
     val chatBackgroundDim: Int = 12,
+    val chatBackgroundVersion: Long = 0L,
     val avatarFile: String = "",
+    val avatarVersion: Long = 0L,
     /** 0 全透明，100 不透明。 */
     val composerOpacity: Int = 78,
     val bubbleOpacity: Int = 92,
@@ -59,8 +64,10 @@ data class ClientSettings(
     val recapOpacity: Int = 100,
     /** App text scale, persisted locally and applied to the Material typography. */
     val fontScale: Float = 1.0f,
-    /** `serif` uses the Android Noto Serif CJK fallback; `sans` uses Noto Sans CJK. */
+    /** `serif` uses Noto Serif CJK, `mono` uses Monospace, `sans` uses Noto Sans CJK. */
     val fontFamily: String = "sans",
+    /** `system`, `light`, or `dark`. */
+    val themeMode: String = "system",
     /** `runtime` keeps the computer connection. `standalone` talks to a model URL on the phone. */
     val connectionMode: String = "runtime",
     val standaloneApiBase: String = "",
@@ -75,23 +82,32 @@ data class ClientSettings(
     val voicePauseHintSeen: Boolean = false,
 )
 
+/** Session IDs only identify a draft within one connection. Never adopt unowned legacy drafts. */
+internal fun sessionDraftStorageKey(settings: ClientSettings, trial: Boolean): String {
+    val legacy = "session_drafts"
+    if (!trial) return legacy
+    val fields = if (settings.connectionMode == "standalone") {
+        listOf(settings.connectionMode, settings.standaloneApiBase, settings.standaloneApiKey)
+    } else {
+        listOf(
+            settings.connectionMode, settings.activeRuntimeEndpointId, settings.apiBase,
+            settings.wsUrl, settings.useBearer.toString(), settings.apiKey,
+        )
+    }
+    val encoded = Json.encodeToString(fields).toByteArray(Charsets.UTF_8)
+    val digest = MessageDigest.getInstance("SHA-256").digest(encoded)
+    return "${legacy}_v2_" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+}
+
 /**
  * Persists connection settings. API key goes through EncryptedSharedPreferences.
  * Mirrors GUI localStorage keys conceptually (api base + session), plus mobile auth.
  */
-class SettingsRepository(context: Context) {
-    private val json = Json { ignoreUnknownKeys = true }
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
-
-    private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
-        context,
-        "luckyagent_secure_settings",
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
+class SettingsRepository internal constructor(
+    private val prefs: SharedPreferences,
+    private val json: Json = Json { ignoreUnknownKeys = true },
+) {
+    constructor(context: Context) : this(createEncryptedPrefs(context))
 
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<ClientSettings> = _settings.asStateFlow()
@@ -127,7 +143,9 @@ class SettingsRepository(context: Context) {
             performanceDiagnosticsWifiOnly = prefs.getBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, false),
             chatBackgroundFile = prefs.getString(KEY_CHAT_BACKGROUND, "") ?: "",
             chatBackgroundDim = prefs.getInt(KEY_CHAT_BACKGROUND_DIM, 12).coerceIn(0, 70),
+            chatBackgroundVersion = prefs.getLong(KEY_CHAT_BACKGROUND_VERSION, 0L),
             avatarFile = prefs.getString(KEY_AVATAR, "") ?: "",
+            avatarVersion = prefs.getLong(KEY_AVATAR_VERSION, 0L),
             composerOpacity = prefs.getInt(KEY_COMPOSER_OPACITY, 78).coerceIn(0, 100),
             bubbleOpacity = prefs.getInt(KEY_BUBBLE_OPACITY, 92).coerceIn(0, 100),
             chromeOpacity = prefs.getInt(KEY_CHROME_OPACITY, 62).coerceIn(0, 100),
@@ -135,10 +153,8 @@ class SettingsRepository(context: Context) {
             drawerOpacity = prefs.getInt(KEY_DRAWER_OPACITY, 90).coerceIn(0, 100),
             recapOpacity = prefs.getInt(KEY_RECAP_OPACITY, 100).coerceIn(0, 100),
             fontScale = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.85f, 1.35f),
-            fontFamily = prefs.getString(KEY_FONT_FAMILY, "sans")
-                ?.lowercase()
-                ?.takeIf { it == "serif" || it == "sans" }
-                ?: "sans",
+            fontFamily = normalizeFontFamily(prefs.getString(KEY_FONT_FAMILY, "sans")),
+            themeMode = readThemeModeFromPrefs(prefs),
             connectionMode = prefs.getString(KEY_CONNECTION_MODE, "runtime")
                 ?.takeIf { it == "standalone" } ?: "runtime",
             standaloneApiBase = prefs.getString(KEY_STANDALONE_BASE, "") ?: "",
@@ -161,9 +177,8 @@ class SettingsRepository(context: Context) {
                 sessionId = it.sessionId.trim().ifEmpty { "android-main" },
                 wsUrl = it.wsUrl.trim(),
                 fontScale = it.fontScale.coerceIn(0.85f, 1.35f),
-                fontFamily = it.fontFamily.lowercase().let { family ->
-                    if (family == "sans") "sans" else "serif"
-                },
+                fontFamily = normalizeFontFamily(it.fontFamily),
+                themeMode = normalizeThemeMode(it.themeMode),
                 connectionMode = if (it.connectionMode == "standalone") "standalone" else "runtime",
                 standaloneApiBase = it.standaloneApiBase.trim().trimEnd('/'),
                 standaloneApiKey = it.standaloneApiKey.trim(),
@@ -212,7 +227,9 @@ class SettingsRepository(context: Context) {
             if (next.performanceDiagnosticsWifiOnly != previous.performanceDiagnosticsWifiOnly) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, next.performanceDiagnosticsWifiOnly)
             if (next.chatBackgroundFile != previous.chatBackgroundFile) putString(KEY_CHAT_BACKGROUND, next.chatBackgroundFile)
             if (next.chatBackgroundDim != previous.chatBackgroundDim) putInt(KEY_CHAT_BACKGROUND_DIM, next.chatBackgroundDim.coerceIn(0, 70))
+            if (next.chatBackgroundVersion != previous.chatBackgroundVersion) putLong(KEY_CHAT_BACKGROUND_VERSION, next.chatBackgroundVersion)
             if (next.avatarFile != previous.avatarFile) putString(KEY_AVATAR, next.avatarFile)
+            if (next.avatarVersion != previous.avatarVersion) putLong(KEY_AVATAR_VERSION, next.avatarVersion)
             if (next.composerOpacity != previous.composerOpacity) putInt(KEY_COMPOSER_OPACITY, next.composerOpacity.coerceIn(0, 100))
             if (next.bubbleOpacity != previous.bubbleOpacity) putInt(KEY_BUBBLE_OPACITY, next.bubbleOpacity.coerceIn(0, 100))
             if (next.chromeOpacity != previous.chromeOpacity) putInt(KEY_CHROME_OPACITY, next.chromeOpacity.coerceIn(0, 100))
@@ -221,6 +238,7 @@ class SettingsRepository(context: Context) {
             if (next.recapOpacity != previous.recapOpacity) putInt(KEY_RECAP_OPACITY, next.recapOpacity.coerceIn(0, 100))
             if (next.fontScale != previous.fontScale) putFloat(KEY_FONT_SCALE, next.fontScale.coerceIn(0.85f, 1.35f))
             if (next.fontFamily != previous.fontFamily) putString(KEY_FONT_FAMILY, next.fontFamily)
+            if (next.themeMode != previous.themeMode) putString(KEY_THEME_MODE, next.themeMode)
             if (next.connectionMode != previous.connectionMode) putString(KEY_CONNECTION_MODE, next.connectionMode)
             if (next.standaloneApiBase != previous.standaloneApiBase) putString(KEY_STANDALONE_BASE, next.standaloneApiBase)
             if (next.standaloneApiKey != previous.standaloneApiKey) putString(KEY_STANDALONE_KEY, next.standaloneApiKey)
@@ -269,6 +287,12 @@ class SettingsRepository(context: Context) {
         synchronized(prefs) {
             val next = hiddenSessionCards() + cardKey
             prefs.edit().putStringSet(KEY_HIDDEN_SESSION_CARDS, next).apply()
+        }
+    }
+
+    fun clearHiddenSessionCards() {
+        synchronized(prefs) {
+            clearHiddenSessionCardsFromPrefs(prefs)
         }
     }
 
@@ -327,18 +351,20 @@ class SettingsRepository(context: Context) {
 
     fun sessionDraft(sessionId: String): SessionDraft? = synchronized(prefs) {
         if (sessionId.isBlank()) return@synchronized null
-        val raw = prefs.getString(KEY_SESSION_DRAFTS, null) ?: return@synchronized null
+        val storageKey = sessionDraftStorageKey(snapshot(), BuildConfig.FLUTTER_TASK_DETAIL)
+        val raw = prefs.getString(storageKey, null) ?: return@synchronized null
         runCatching { json.decodeFromString<Map<String, SessionDraft>>(raw)[sessionId] }.getOrNull()
     }
 
-    fun saveSessionDraft(draft: SessionDraft) {
+    fun saveSessionDraft(draft: SessionDraft, settings: ClientSettings = snapshot()) {
         if (draft.sessionId.isBlank()) return
         synchronized(prefs) {
-            val current = prefs.getString(KEY_SESSION_DRAFTS, null)
+            val storageKey = sessionDraftStorageKey(settings, BuildConfig.FLUTTER_TASK_DETAIL)
+            val current = prefs.getString(storageKey, null)
                 ?.let { runCatching { json.decodeFromString<Map<String, SessionDraft>>(it) }.getOrDefault(emptyMap()) }
                 .orEmpty().toMutableMap()
             if (draft.isEmpty()) current.remove(draft.sessionId) else current[draft.sessionId] = draft
-            prefs.edit().putString(KEY_SESSION_DRAFTS, json.encodeToString(current)).apply()
+            prefs.edit().putString(storageKey, json.encodeToString(current)).apply()
         }
     }
 
@@ -388,7 +414,6 @@ class SettingsRepository(context: Context) {
         private const val KEY_ACTIVE_ENDPOINT = "active_runtime_endpoint"
         private const val KEY_EVENT_CURSOR_PREFIX = "event_cursor_v2_"
         private const val KEY_SCROLL_ANCHORS = "scroll_anchors"
-        private const val KEY_SESSION_DRAFTS = "session_drafts"
         private const val KEY_READ_CURSORS = "read_cursors"
         private const val KEY_NOTIFY_ON_CHAT_COMPLETED = "notify_on_chat_completed"
         private const val KEY_NOTIFY_ON_CRON = "notify_on_cron"
@@ -399,7 +424,9 @@ class SettingsRepository(context: Context) {
         private const val KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY = "performance_diagnostics_wifi_only"
         private const val KEY_CHAT_BACKGROUND = "chat_background_file"
         private const val KEY_CHAT_BACKGROUND_DIM = "chat_background_dim"
+        private const val KEY_CHAT_BACKGROUND_VERSION = "chat_background_version"
         private const val KEY_AVATAR = "avatar_file"
+        private const val KEY_AVATAR_VERSION = "avatar_version"
         private const val KEY_COMPOSER_OPACITY = "composer_opacity"
         private const val KEY_BUBBLE_OPACITY = "bubble_opacity"
         private const val KEY_CHROME_OPACITY = "chrome_opacity"
@@ -408,18 +435,48 @@ class SettingsRepository(context: Context) {
         private const val KEY_RECAP_OPACITY = "recap_opacity"
         private const val KEY_FONT_SCALE = "font_scale"
         private const val KEY_FONT_FAMILY = "font_family"
+        internal const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_CONNECTION_MODE = "connection_mode"
         private const val KEY_STANDALONE_BASE = "standalone_api_base"
         private const val KEY_STANDALONE_KEY = "standalone_api_key"
         private const val KEY_STANDALONE_MODEL = "standalone_model"
         private const val KEY_STANDALONE_SESSION = "standalone_session_id"
         private const val KEY_DISMISSED_WORK_CARDS = "dismissed_work_cards"
-        private const val KEY_HIDDEN_SESSION_CARDS = "hidden_session_cards"
+        internal const val KEY_HIDDEN_SESSION_CARDS = "hidden_session_cards"
         private const val KEY_HIDDEN_MESSAGES = "hidden_messages"
         private const val KEY_SHOW_SESSION_CARD = "show_session_card"
         private const val KEY_VOICE_LOCK_HINT = "voice_lock_hint_shown"
         private const val KEY_VOICE_PAUSE_HINT = "voice_pause_hint_seen"
+
+        private fun createEncryptedPrefs(context: Context): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                "luckyagent_secure_settings",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }
     }
+}
+
+internal fun normalizeFontFamily(raw: String?): String =
+    raw?.trim()?.lowercase()?.let { if (it in setOf("serif", "mono")) it else "sans" } ?: "sans"
+
+internal fun readThemeModeFromPrefs(prefs: SharedPreferences): String =
+    normalizeThemeMode(prefs.getString(SettingsRepository.KEY_THEME_MODE, "system"))
+
+internal fun writeThemeModeToPrefs(prefs: SharedPreferences, mode: String): String {
+    val normalized = normalizeThemeMode(mode)
+    prefs.edit().putString(SettingsRepository.KEY_THEME_MODE, normalized).apply()
+    return normalized
+}
+
+internal fun clearHiddenSessionCardsFromPrefs(prefs: SharedPreferences) {
+    prefs.edit().remove(SettingsRepository.KEY_HIDDEN_SESSION_CARDS).apply()
 }
 
 internal fun hiddenMessageKey(sessionId: String, bubbleId: String): String {

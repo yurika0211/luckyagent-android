@@ -1,11 +1,16 @@
 package com.luckyagent.android.data.openui
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -34,6 +39,7 @@ data class OpenUiNode(
     val children: List<String> = emptyList(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class OpenUiAction(
     @SerialName("tree_id") val treeId: String,
@@ -44,6 +50,7 @@ data class OpenUiAction(
     @SerialName("schema_version") val schemaVersion: Int = 0,
     @SerialName("data_version") val dataVersion: Long = 0,
     val operation: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("payload") val payload: JsonElement? = null,
 )
 
 /** Server-declared chart lifecycle. An omitted mode is a legacy chart. */
@@ -90,22 +97,73 @@ data class OpenUiChartDraft(
     }
 }
 
-private val catalog = setOf("Table", "Chart", "List", "Actions", "Image", "Svg", "Citation", "Map", "Markdown")
+private val catalog = setOf(
+    "Table", "Chart", "List", "Actions", "Image", "Svg", "Citation", "Map", "Markdown",
+    "Html", "WebWidget",
+)
 
 fun OpenUiDelta.keepCatalog(): OpenUiDelta {
     val kept = nodes.filter { it.id.isNotBlank() && it.type in catalog }
     return copy(nodes = kept)
 }
 
+/**
+ * Merges an incoming `patch = true` delta into this tree by node `id`,
+ * shallow-merging `props` while preserving untouched `html`/`markup`.
+ */
+fun OpenUiDelta.mergePatch(incoming: OpenUiDelta): OpenUiDelta {
+    if (!incoming.patch) return incoming
+    if (treeId.isNotBlank() && incoming.treeId.isNotBlank() && treeId != incoming.treeId) {
+        return this
+    }
+    val incomingById = incoming.nodes.associateBy { it.id }
+    val seen = HashSet<String>(incoming.nodes.size)
+    val mergedNodes = buildList {
+        for (existing in nodes) {
+            val patchNode = incomingById[existing.id]
+            if (patchNode == null) {
+                add(existing)
+            } else {
+                seen += existing.id
+                val mergedProps = buildJsonObject {
+                    existing.props.forEach { (k, v) -> put(k, v) }
+                    patchNode.props.forEach { (k, v) ->
+                        if ((k == "html" || k == "markup") && v is JsonNull) return@forEach
+                        put(k, v)
+                    }
+                }
+                add(
+                    existing.copy(
+                        type = patchNode.type.ifBlank { existing.type },
+                        policy = patchNode.policy.ifBlank { existing.policy },
+                        props = mergedProps,
+                        children = patchNode.children.ifEmpty { existing.children },
+                    ),
+                )
+            }
+        }
+        for (extra in incoming.nodes) {
+            if (extra.id !in seen) add(extra.copy(policy = extra.policy.ifBlank { "inspect" }))
+        }
+    }
+    return OpenUiDelta(
+        treeId = incoming.treeId.ifBlank { treeId },
+        state = incoming.state.ifBlank { state },
+        nodes = mergedNodes,
+        patch = false,
+    ).keepCatalog()
+}
+
 fun JsonElement?.asOpenUiDelta(): OpenUiDelta? {
     val obj = this as? JsonObject ?: return null
     val treeId = obj.string("tree_id") ?: return null
+    val isPatch = obj.bool("patch") == true
     val nodes = obj["nodes"]?.jsonArray?.mapNotNull { el ->
         val n = el as? JsonObject ?: return@mapNotNull null
         OpenUiNode(
             id = n.string("id").orEmpty(),
             type = n.string("type").orEmpty(),
-            policy = n.string("policy") ?: "inspect",
+            policy = n.string("policy") ?: if (isPatch) "" else "inspect",
             props = n["props"] as? JsonObject ?: JsonObject(emptyMap()),
             children = n["children"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList(),
         )
@@ -114,7 +172,7 @@ fun JsonElement?.asOpenUiDelta(): OpenUiDelta? {
         treeId = treeId,
         state = obj.string("state") ?: "streaming",
         nodes = nodes,
-        patch = obj["patch"]?.jsonPrimitive?.contentOrNull == "true" || (obj["patch"] as? JsonPrimitive)?.content == "true",
+        patch = isPatch,
     ).keepCatalog()
 }
 
@@ -196,6 +254,102 @@ private fun openUiGlyphIsWide(code: Int): Boolean = when (code) {
 
 /** Actions chips send. Go stamps `mutate`; a missing policy still defaults to inspect and must send. */
 fun OpenUiNode.canSendAction(): Boolean = type == "Actions"
+
+private val sandboxBlockedPolicies = setOf("readonly", "read_only", "static", "none", "disabled")
+
+fun OpenUiNode.isHtmlSandbox(): Boolean = type == "Html" || type == "WebWidget"
+
+fun OpenUiNode.htmlSource(): String = props.string("html") ?: props.string("markup") ?: ""
+
+fun OpenUiNode.htmlBaseUrl(): String = props.string("base_url") ?: props.string("baseUrl") ?: ""
+
+fun OpenUiNode.htmlDataPatch(): JsonElement? =
+    (props["data_patch"] ?: props["dataPatch"] ?: props["data"])?.takeUnless { it is JsonNull }
+
+fun OpenUiNode.htmlInitialState(): JsonElement? =
+    (props["initial_state"] ?: props["initialState"])?.takeUnless { it is JsonNull }
+
+fun OpenUiNode.htmlAllowExternalImages(): Boolean =
+    props.bool("allow_external_images") ?: props.bool("allowExternalImages") ?: false
+
+fun OpenUiNode.canSendSandboxAction(): Boolean =
+    isHtmlSandbox() &&
+        policy.trim().lowercase() !in sandboxBlockedPolicies &&
+        props.bool("allow_actions") != false
+
+fun OpenUiNode.actionsVariant(): String =
+    (props.string("variant") ?: props.string("style")).orEmpty().trim().lowercase()
+
+fun OpenUiNode.actionsSingleUse(): Boolean =
+    props.bool("single_use") ?: props.bool("singleUse") ?: (actionsVariant() == "quick_reply")
+
+fun OpenUiNode.actionsPreselectedId(): String? {
+    props.string("selected_id")?.let { return it }
+    props.string("selectedId")?.let { return it }
+    props.string("selected")?.let { return it }
+    val items = props["items"] as? JsonArray ?: return null
+    return items.firstNotNullOfOrNull { el ->
+        val obj = el as? JsonObject ?: return@firstNotNullOfOrNull null
+        if (obj.bool("selected") == true) obj.string("id") ?: obj.string("label") else null
+    }
+}
+
+fun openUiActionsInteractive(
+    treeState: String,
+    isHistoricalTurn: Boolean,
+    selectedId: String?,
+    singleUse: Boolean,
+    inFlight: Boolean,
+): Boolean {
+    if (treeState.equals("streaming", ignoreCase = true)) return false
+    if (isHistoricalTurn) return false
+    if (inFlight) return false
+    if (singleUse && !selectedId.isNullOrBlank()) return false
+    return true
+}
+
+private val webWidgetActionMetaKeys = setOf(
+    "widget_id", "widgetId", "id", "values", "action_id", "actionId",
+    "chart_id", "chartId", "schema_version", "schemaVersion",
+    "data_version", "dataVersion", "operation", "label",
+)
+
+/**
+ * Parses a structured action JSON payload emitted by a WebWidget/Html sandbox.
+ * Returns null if oversized, malformed, not a JSON object, or missing widget id.
+ */
+fun parseWebWidgetAction(
+    rawJson: String,
+    treeId: String,
+    defaultWidgetId: String,
+    maxChars: Int = 16_384,
+): OpenUiAction? {
+    if (rawJson.isBlank() || rawJson.length > maxChars) return null
+    val obj = runCatching { Json.parseToJsonElement(rawJson) }.getOrNull() as? JsonObject ?: return null
+    val resolvedWidgetId = (obj.string("widget_id") ?: obj.string("widgetId") ?: obj.string("id") ?: defaultWidgetId).trim()
+    if (resolvedWidgetId.isBlank()) return null
+    val rawValues = (obj["values"] as? JsonObject)?.entries?.mapNotNull { (k, v) ->
+        if (v is JsonNull) return@mapNotNull null
+        val text = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
+        k to text
+    }?.toMap().orEmpty()
+    val label = obj.string("label")
+    val values = if (label != null && "label" !in rawValues) rawValues + ("label" to label) else rawValues
+    val explicitPayload = (obj["payload"] ?: obj["data"])?.takeUnless { it is JsonNull }
+    val hasExtraFields = obj.keys.any { it !in webWidgetActionMetaKeys }
+    val payload = explicitPayload ?: if (obj["values"] == null && hasExtraFields) obj else null
+    return OpenUiAction(
+        treeId = treeId,
+        widgetId = resolvedWidgetId,
+        values = values,
+        actionId = (obj.string("action_id") ?: obj.string("actionId")).orEmpty(),
+        chartId = (obj.string("chart_id") ?: obj.string("chartId")).orEmpty(),
+        schemaVersion = obj.long("schema_version")?.toInt() ?: obj.long("schemaVersion")?.toInt() ?: 0,
+        dataVersion = obj.long("data_version") ?: obj.long("dataVersion") ?: 0L,
+        operation = obj.string("operation").orEmpty().trim(),
+        payload = payload,
+    )
+}
 
 fun OpenUiNode.listItems(maxItems: Int = OpenUiListCollapsedItems): Pair<List<String>, Int> {
     val items = props["items"]?.jsonArray?.mapNotNull { el ->
@@ -477,15 +631,15 @@ fun openUiChartHit(
     tapY: Float,
     values: List<List<Float>>,
     xs: List<List<Float>> = emptyList(),
+    yAxes: List<String> = emptyList(),
 ): Pair<Int, Int>? {
     if (seriesCount <= 0 || groups <= 0 || values.isEmpty()) return null
-    val x = tapX.coerceIn(0f, 0.999999f)
-    val y = tapY.coerceIn(0f, 1f)
     if (kind == "pie") {
         val slices = values.first()
         if (slices.isEmpty()) return null
-        val dx = x - 0.5f
-        val dy = y - 0.5f
+        val dx = tapX - 0.5f
+        val dy = tapY - 0.5f
+        if (dx * dx + dy * dy > 0.25f) return null
         var angle = kotlin.math.atan2(dy, dx) * 180f / Math.PI.toFloat() + 90f
         if (angle < 0f) angle += 360f
         val weights = slices.map { if (it.isNaN() || it < 0f) 0f else it }
@@ -498,13 +652,28 @@ fun openUiChartHit(
         }
         return 0 to hit.coerceIn(0, slices.lastIndex)
     }
+    val x = tapX.coerceIn(0f, 0.999999f)
+    val y = tapY.coerceIn(0f, 1f)
+    val rightIndexes = yAxes.mapIndexedNotNull { idx, axis ->
+        if (axis.equals("right", ignoreCase = true)) idx else null
+    }.toSet()
+    val leftFinite = if (rightIndexes.isEmpty()) {
+        values.flatten().filter { !it.isNaN() }
+    } else {
+        values.filterIndexed { idx, _ -> idx !in rightIndexes }.flatten().filter { !it.isNaN() }
+            .ifEmpty { values.flatten().filter { !it.isNaN() } }
+    }
+    val rightFinite = values.filterIndexed { idx, _ -> idx in rightIndexes }.flatten().filter { !it.isNaN() }
+    val leftMax = (leftFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
+    val leftMin = (leftFinite.minOrNull() ?: 0f).coerceAtMost(0f)
+    val leftSpan = (leftMax - leftMin).let { if (it == 0f) 1f else it }
+    val rightMax = (rightFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
+    val rightMin = (rightFinite.minOrNull() ?: 0f).coerceAtMost(0f)
+    val rightSpan = (rightMax - rightMin).let { if (it == 0f) 1f else it }
+    fun scaleOf(s: Int): Pair<Float, Float> =
+        if (s in rightIndexes && rightFinite.isNotEmpty()) rightMin to rightSpan else leftMin to leftSpan
     if (kind == "scatter") {
-        val finite = values.flatten().filter { !it.isNaN() }
-        if (finite.isEmpty()) return null
-        val max = finite.max().coerceAtLeast(0f)
-        val min = finite.min().coerceAtMost(0f)
-        val span = (max - min).let { if (it == 0f) 1f else it }
-        val denom = (groups - 1).coerceAtLeast(1)
+        if (leftFinite.isEmpty() && rightFinite.isEmpty()) return null
         val finiteX = buildList {
             for (s in 0 until seriesCount) {
                 val row = values.getOrNull(s) ?: continue
@@ -523,12 +692,13 @@ fun openUiChartHit(
         var bestDist = Float.POSITIVE_INFINITY
         for (s in 0 until seriesCount) {
             val row = values.getOrNull(s) ?: continue
+            val (sMin, sSpan) = scaleOf(s)
             row.forEachIndexed { i, raw ->
                 if (raw.isNaN()) return@forEachIndexed
                 val explicit = xs.getOrNull(s)?.getOrNull(i)
                 val rawX = if (explicit != null && !explicit.isNaN()) explicit else i.toFloat()
                 val px = (rawX - minX) / spanX
-                val py = 1f - (raw - min) / span
+                val py = 1f - (raw - sMin) / sSpan
                 val dist = (x - px) * (x - px) + (y - py) * (y - py)
                 if (dist < bestDist) {
                     bestDist = dist
@@ -549,7 +719,7 @@ fun openUiChartHit(
         val slot = 1f / groups
         val innerStart = index * slot + slot * 0.14f
         val inner = slot * 0.72f
-        val barW = inner / seriesCount
+        val barW = ((inner - 0f) / seriesCount)
         val local = x - innerStart
         val seriesIndex = when {
             local <= 0f -> 0
@@ -558,17 +728,14 @@ fun openUiChartHit(
         }
         return seriesIndex to index
     }
-    val finite = values.flatten().filter { !it.isNaN() }
-    if (finite.isEmpty()) return null
-    val max = finite.max().coerceAtLeast(0f)
-    val min = finite.min().coerceAtMost(0f)
-    val span = (max - min).let { if (it == 0f) 1f else it }
+    if (leftFinite.isEmpty() && rightFinite.isEmpty()) return null
     var best = 0
     var bestDist = Float.POSITIVE_INFINITY
     for (s in 0 until seriesCount) {
         val raw = values.getOrNull(s)?.getOrNull(index) ?: continue
         if (raw.isNaN()) continue
-        val valueY = 1f - (raw - min) / span
+        val (sMin, sSpan) = scaleOf(s)
+        val valueY = 1f - (raw - sMin) / sSpan
         val dist = kotlin.math.abs(y - valueY)
         if (dist < bestDist) {
             bestDist = dist
@@ -589,12 +756,14 @@ fun openUiChartMixHit(
     tapY: Float,
     values: List<List<Float>>,
     xs: List<List<Float>> = emptyList(),
+    yAxes: List<String> = emptyList(),
 ): Pair<Int, Int>? {
     if (kinds.isEmpty() || groups <= 0 || values.isEmpty()) return null
     if (kinds.any { it == "pie" } || kinds.all { it == "pie" }) {
-        return openUiChartHit("pie", 1, groups, tapX, tapY, values.take(1), xs)
+        return openUiChartHit("pie", 1, groups, tapX, tapY, values.take(1), xs, yAxes.take(1))
     }
     val x = tapX.coerceIn(0f, 0.999999f)
+    val y = tapY.coerceIn(0f, 1f)
     val slot = 1f / groups
     val index = (x / slot).toInt().coerceIn(0, groups - 1)
     val innerStart = index * slot + slot * 0.14f
@@ -610,17 +779,78 @@ fun openUiChartMixHit(
         if (kind == "line" || kind == "area" || kind == "scatter") i else null
     }
     if (pointIndexes.isEmpty()) {
-        return openUiChartHit("bar", kinds.size, groups, tapX, tapY, values, xs)
+        return openUiChartHit("bar", kinds.size, groups, tapX, tapY, values, xs, yAxes)
     }
-    val pointValues = pointIndexes.map { values.getOrElse(it) { emptyList() } }
-    val pointXs = pointIndexes.map { xs.getOrElse(it) { emptyList() } }
-    val scatterOnly = pointIndexes.all { kinds[it] == "scatter" }
-    val hit = if (scatterOnly) {
-        openUiChartHit("scatter", pointIndexes.size, groups, tapX, tapY, pointValues, pointXs)
+    val rightIndexes = yAxes.mapIndexedNotNull { idx, axis ->
+        if (axis.equals("right", ignoreCase = true)) idx else null
+    }.toSet()
+    val leftFinite = if (rightIndexes.isEmpty()) {
+        values.flatten().filter { !it.isNaN() }
     } else {
-        openUiChartHit("line", pointIndexes.size, groups, tapX, tapY, pointValues, pointXs)
-    } ?: return null
-    return pointIndexes[hit.first] to hit.second
+        values.filterIndexed { idx, _ -> idx !in rightIndexes }.flatten().filter { !it.isNaN() }
+            .ifEmpty { values.flatten().filter { !it.isNaN() } }
+    }
+    val rightFinite = values.filterIndexed { idx, _ -> idx in rightIndexes }.flatten().filter { !it.isNaN() }
+    if (leftFinite.isEmpty() && rightFinite.isEmpty()) return null
+    val leftMax = (leftFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
+    val leftMin = (leftFinite.minOrNull() ?: 0f).coerceAtMost(0f)
+    val leftSpan = (leftMax - leftMin).let { if (it == 0f) 1f else it }
+    val rightMax = (rightFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
+    val rightMin = (rightFinite.minOrNull() ?: 0f).coerceAtMost(0f)
+    val rightSpan = (rightMax - rightMin).let { if (it == 0f) 1f else it }
+    fun scaleOf(s: Int): Pair<Float, Float> =
+        if (s in rightIndexes && rightFinite.isNotEmpty()) rightMin to rightSpan else leftMin to leftSpan
+
+    val scatterIndexes = pointIndexes.filter { kinds[it] == "scatter" }
+    val lineIndexes = pointIndexes.filter { kinds[it] == "line" || kinds[it] == "area" }
+    val scatterFiniteX = scatterIndexes.flatMap { s ->
+        val row = values.getOrNull(s) ?: return@flatMap emptyList()
+        row.mapIndexedNotNull { i, raw ->
+            if (raw.isNaN()) null else xs.getOrNull(s)?.getOrNull(i)?.takeUnless { it.isNaN() } ?: i.toFloat()
+        }
+    }
+    val scatterMinX = scatterFiniteX.minOrNull() ?: 0f
+    val scatterSpanX = ((scatterFiniteX.maxOrNull() ?: scatterMinX) - scatterMinX).let { if (it == 0f) 1f else it }
+    val denom = (groups - 1).coerceAtLeast(1)
+    val nearestGroupIndex = (x * denom).roundToInt().coerceIn(0, groups - 1)
+
+    var bestSeries = -1
+    var bestIndex = -1
+    var bestDist = Float.POSITIVE_INFINITY
+    scatterIndexes.forEach { s ->
+        val row = values.getOrNull(s) ?: return@forEach
+        val (sMin, sSpan) = scaleOf(s)
+        row.forEachIndexed { i, raw ->
+            if (raw.isNaN()) return@forEachIndexed
+            val rawX = xs.getOrNull(s)?.getOrNull(i)?.takeUnless { it.isNaN() } ?: i.toFloat()
+            val px = (rawX - scatterMinX) / scatterSpanX
+            val py = 1f - (raw - sMin) / sSpan
+            val dist = (x - px) * (x - px) + (y - py) * (y - py)
+            if (dist < bestDist) {
+                bestDist = dist
+                bestSeries = s
+                bestIndex = i
+            }
+        }
+    }
+    lineIndexes.forEach { s ->
+        val raw = values.getOrNull(s)?.getOrNull(nearestGroupIndex) ?: return@forEach
+        if (raw.isNaN()) return@forEach
+        val (sMin, sSpan) = scaleOf(s)
+        val px = nearestGroupIndex.toFloat() / denom
+        val py = 1f - (raw - sMin) / sSpan
+        val dist = if (scatterIndexes.isEmpty()) {
+            kotlin.math.abs(y - py)
+        } else {
+            (x - px) * (x - px) + (y - py) * (y - py)
+        }
+        if (dist < bestDist) {
+            bestDist = dist
+            bestSeries = s
+            bestIndex = nearestGroupIndex
+        }
+    }
+    return if (bestSeries >= 0 && bestIndex >= 0) bestSeries to bestIndex else null
 }
 
 /**

@@ -37,7 +37,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import com.luckyagent.android.BuildConfig
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.luckyagent.android.ui.components.statusChipLabel
@@ -87,57 +89,92 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-@Composable
-fun TasksScreen(state: AppUiState, vm: AppViewModel) {
+internal fun visibleTasks(state: AppUiState): List<TaskSummary> {
     val query = state.taskQuery.trim().lowercase()
     val sessionId = state.settings.sessionId
-    val tasks = remember(state.tasks, state.taskFilter, state.taskQuery, state.hiddenSessionCards, sessionId) {
-        state.tasks.filter { task ->
-            if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Task, task.id)) return@filter false
-            val status = task.status.lowercase()
-            val matchesFilter = when (state.taskFilter) {
-                TaskFilter.All -> true
-                TaskFilter.Active -> status == "pending" || status == "running" || status == "blocked"
-                TaskFilter.Completed -> status == "completed"
-                TaskFilter.Failed -> status == "failed" || status == "timeout"
-                TaskFilter.Cancelled -> status == "cancelled"
-            }
-            val matchesQuery = query.isBlank() || listOf(
-                task.id,
-                task.description,
-                task.source,
-                task.mode,
-                task.status,
-            ).any { it.lowercase().contains(query) }
-            matchesFilter && matchesQuery
+    return state.tasks.filter { task ->
+        if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Task, task.id)) return@filter false
+        val status = task.status.lowercase()
+        val matchesFilter = when (state.taskFilter) {
+            TaskFilter.All -> true
+            TaskFilter.Active -> status == "pending" || status == "running" || status == "blocked"
+            TaskFilter.Completed -> status == "completed"
+            TaskFilter.Failed -> status == "failed" || status == "timeout"
+            TaskFilter.Cancelled -> status == "cancelled"
         }
+        val matchesQuery = query.isBlank() || listOf(
+            task.id,
+            task.description,
+            task.source,
+            task.mode,
+            task.status,
+        ).any { it.lowercase().contains(query) }
+        matchesFilter && matchesQuery
+    }
+}
+
+@Composable
+fun TasksScreen(state: AppUiState, vm: AppViewModel) {
+    val tasks = remember(state.tasks, state.taskFilter, state.taskQuery, state.hiddenSessionCards, state.settings.sessionId) {
+        visibleTasks(state)
     }
 
     val detail = state.selectedTask
+    val selected = state.selectedTaskId != null
     Column(
         Modifier
             .fillMaxSize(),
     ) {
         ScreenHeader(
             eyebrow = "Runtime",
-            title = if (detail == null) "任务" else "任务详情",
-            subtitle = if (detail == null) {
+            title = if (!selected) "任务" else "任务详情",
+            subtitle = if (selected && detail == null) state.selectedTaskId.orEmpty() else if (detail == null) {
                 if (state.taskPolling) "正在看进行中的任务" else "从当前会话长出来的任务"
             } else {
                 detail.root.summary.description.ifBlank { detail.root.summary.id }
             },
-            onBack = if (detail != null) vm::clearSelectedTask else ({ vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) }),
+            onBack = if (selected) vm::clearSelectedTask else ({ vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) }),
             actions = {
-                IconButton(onClick = { if (detail == null) vm.refreshTasks() else vm.selectTask(detail.root.summary.id) }) {
+                IconButton(onClick = { if (selected) vm.refreshSelectedTask() else vm.refreshTasks() }) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                 }
             },
         )
 
-        if (detail == null) {
+        if (!selected) {
             TaskListContent(state, tasks, vm)
-        } else {
-            TaskDetailContent(state, detail, vm)
+            return@Column
+        }
+
+        val visit = state.taskVisit
+        if (BuildConfig.FLUTTER_TASK_DETAIL) {
+            var enabled by remember(visit) { mutableStateOf(vm.taskTrialEnabled()) }
+            TextButton(onClick = {
+                enabled = !enabled
+                vm.setTaskTrialEnabled(enabled)
+            }) {
+                Text(if (enabled) "关闭试用并切回原版" else "开启 Flutter 试用（下次进入生效）")
+            }
+        }
+        if (state.taskDetailLoading) {
+            Text(if (detail == null) "正在读取任务详情" else "正在刷新任务详情", color = CloverText2, modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        state.taskDetailError?.let { ErrorLine(it) }
+        val snapshot = state.taskTrialSnapshot
+        if (BuildConfig.FLUTTER_TASK_DETAIL && snapshot != null) {
+            key(visit) {
+                FlutterTaskHost(
+                    snapshot = if (state.taskDetailCancelling) {
+                        snapshot + mapOf("canCancel" to false, "cancelling" to true)
+                    } else snapshot,
+                    onOpenResult = { vm.handleTaskTrialAction(state, "taskResult", "") },
+                    onAction = { name, value -> vm.handleTaskTrialAction(state, name, value) },
+                    onFallback = { vm.fallbackTaskTrial(visit) },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            }
+        } else if (detail != null) {
+            TaskDetailContent(detail, vm, state.taskDetailCancelling)
         }
     }
 }
@@ -372,7 +409,7 @@ private fun TaskSummaryCard(
 }
 
 @Composable
-private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppViewModel) {
+private fun TaskDetailContent(detail: TaskDetail, vm: AppViewModel, cancelling: Boolean) {
     val root = detail.root
     val summary = root.summary
     LazyColumn(
@@ -380,10 +417,6 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        if (state.taskDetailLoading) {
-            item { Text("Refreshing task…", color = CloverText2) }
-        }
-        state.taskDetailError?.let { error -> item { ErrorLine(error, Modifier.padding(horizontal = 0.dp)) } }
         item {
             CloverCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -431,7 +464,7 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
                     TaskMetric("Failed", summary.failedChildren.toString(), CloverError)
                 }
                 if (!summary.status.isTerminalTaskStatus()) {
-                    Button(onClick = { vm.cancelTask(summary) }) {
+                    Button(onClick = { vm.cancelTask(summary) }, enabled = !cancelling) {
                         Icon(Icons.Outlined.Close, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("取消")
@@ -470,7 +503,7 @@ private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppView
             item {
                 TaskSectionHeader("What happened", "A readable activity timeline")
             }
-            items(detail.events, key = { event -> "${event.type}-${event.time}-${event.childId}" }) { event ->
+            itemsIndexed(detail.events, key = { index, event -> "$index-${event.type}-${event.time}-${event.childId}" }) { _, event ->
                 TaskEventCard(event)
             }
         } else if (detail.origin == TaskOrigin.Legacy) {
@@ -561,7 +594,7 @@ private fun AgentMessagesCard(messages: List<AgentMessage>) {
     }
 }
 
-private fun agentMessageSummary(message: AgentMessage): String? {
+internal fun agentMessageSummary(message: AgentMessage): String? {
     val preferred = listOf("error", "output", "position", "vote", "content", "message", "summary", "state")
     for (key in preferred) {
         val value = message.payload[key]?.let(::jsonLabel)?.trim()
@@ -649,7 +682,7 @@ internal fun TaskFlowStrip(
     }
 }
 
-private fun jsonLabel(value: kotlinx.serialization.json.JsonElement): String =
+internal fun jsonLabel(value: kotlinx.serialization.json.JsonElement): String =
     (value as? JsonPrimitive)?.content ?: value.toString()
 
 @Composable
@@ -856,14 +889,14 @@ internal fun friendlyTaskSource(source: String): String = when (source.lowercase
     else -> source.ifBlank { "Task" }.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
-private fun friendlyTaskRole(role: String): String = when (role.lowercase()) {
+internal fun friendlyTaskRole(role: String): String = when (role.lowercase()) {
     "orchestrator" -> "Coordinator"
     "subagent" -> "Subagent"
     "worker-task" -> "Worker"
     else -> role.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
-private fun String.taskReadableAction(task: TaskSummary): String = when {
+internal fun String.taskReadableAction(task: TaskSummary): String = when {
     taskNeedsAttention() -> task.error?.takeIf { it.isNotBlank() } ?: "This task needs your attention"
     taskIsActive() && task.childCount > 0 -> "${task.completedChildren} of ${task.childCount} steps complete"
     taskIsActive() -> "Working on this task now"
@@ -899,7 +932,7 @@ private fun StatusDot(status: String) {
     Box(Modifier.size(10.dp).clip(CircleShape).background(taskStatusColor(status)))
 }
 
-private fun formatTaskTime(raw: String?): String {
+internal fun formatTaskTime(raw: String?): String {
     if (raw.isNullOrBlank()) return "—"
     return runCatching {
         Instant.parse(raw).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault()))

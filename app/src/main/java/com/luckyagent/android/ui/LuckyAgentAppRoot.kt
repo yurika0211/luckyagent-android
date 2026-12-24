@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
@@ -64,7 +65,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -74,35 +77,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.data.settings.AppearanceStore
 import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.LocalOpenNavigationDrawer
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.screens.ChatScreen
 import com.luckyagent.android.ui.screens.ComputerLink
 import com.luckyagent.android.ui.screens.FirstConnectionScreen
+import com.luckyagent.android.ui.screens.FlutterPairing
+import com.luckyagent.android.ui.screens.FlutterTaskHost
+import com.luckyagent.android.ui.screens.LocalFlutterPresentation
+import com.luckyagent.android.ui.screens.ShellTrial
 import com.luckyagent.android.ui.screens.computerNavDestinations
 import com.luckyagent.android.ui.screens.needsConnectionSetup
-import com.luckyagent.android.ui.screens.BackgroundScreen
-import com.luckyagent.android.ui.screens.CronScreen
-import com.luckyagent.android.ui.screens.GatewaysScreen
-import com.luckyagent.android.ui.screens.MemoryScreen
-import com.luckyagent.android.ui.screens.RuntimeConfigScreen
-import com.luckyagent.android.ui.screens.SettingsScreen
+import com.luckyagent.android.ui.screens.WorkspaceScreen
 import com.luckyagent.android.ui.screens.decodeQrUri
-import com.luckyagent.android.ui.screens.SkillsScreen
-import com.luckyagent.android.ui.screens.PluginsScreen
-import com.luckyagent.android.ui.screens.TasksScreen
-import com.luckyagent.android.ui.screens.TrajectoryScreen
+import com.luckyagent.android.ui.screens.flutterPresentation
 import com.luckyagent.android.ui.theme.CloverAccent
 import com.luckyagent.android.ui.theme.CloverLeaf
 import com.luckyagent.android.ui.theme.CloverText2
 import com.luckyagent.android.ui.theme.CloverError
 import com.luckyagent.android.ui.theme.CloverText3
 import com.luckyagent.android.ui.theme.CloverWarning
+import java.net.URI
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal val AppNavRailWidth = 88.dp
 /** Minimum comfortable width reserved for primary chat/content when side panes are fixed. */
@@ -207,6 +212,18 @@ private fun StandaloneComputerPage(dest: AppDestination, vm: AppViewModel) {
 @Composable
 fun LuckyAgentAppRoot(vm: AppViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val trial = remember(context) { ShellTrial(context.applicationContext) }
+    val wallpaper = state.settings.chatBackgroundFile
+        .takeIf { it == AppearanceStore.BACKGROUND_FILE }
+        ?.let { AppearanceStore.file(context, it).isFile } == true
+    CompositionLocalProvider(LocalFlutterPresentation provides state.settings.flutterPresentation(wallpaper)) {
+        LuckyAgentLayout(vm, state, trial)
+    }
+}
+
+@Composable
+private fun LuckyAgentLayout(vm: AppViewModel, state: AppUiState, trial: ShellTrial) {
     val navigationPager = rememberPagerState(initialPage = 1, pageCount = { 2 })
     val compactNavigationDiagnosticsEnabled = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 700
     SideEffect {
@@ -237,41 +254,46 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
         { scope.launch { navigationPager.animateScrollToPage(0) }; Unit }
     }
     val setupRequired = needsConnectionSetup(state.settings, state.computerLink)
-    val navigationOpen = !setupRequired && state.destination != AppDestination.Chat && navigationPager.currentPage == 0
-    BackHandler(enabled = navigationOpen) {
-        scope.launch { navigationPager.animateScrollToPage(1) }
-    }
-    BackHandler(
-        enabled = !setupRequired && !navigationOpen && (
-            state.destination != AppDestination.Chat ||
-                state.selectedTaskId != null ||
-                state.selectedBackgroundTaskId != null
-            ),
-    ) {
-        vm.handleSystemBack()
-    }
-
+    val guard = remember { NavigationGuard() }
     // Chat owns a continuous navigation/chat/sessions pager on compact layouts.
     // Other destinations reuse the same full-page navigation beside their content.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 700.dp && maxWidth >= (AppNavRailWidth + MinMainContentWidth)
+        val navigationOpen = !useRail && !setupRequired &&
+            state.destination != AppDestination.Chat && navigationPager.currentPage == 0
+        BackHandler(enabled = navigationOpen) {
+            scope.launch { navigationPager.animateScrollToPage(1) }
+        }
+        BackHandler(
+            enabled = !setupRequired && !navigationOpen && (
+                state.destination != AppDestination.Chat ||
+                    state.selectedTaskId != null ||
+                    state.selectedBackgroundTaskId != null
+                ),
+        ) {
+            vm.handleSystemBack()
+        }
 
         if (useRail) {
             // The first connection replaces every page, including the wide rail.
             AppScaffold(
+                guard = guard,
                 state = state,
                 vm = vm,
+                trial = trial,
                 useRail = true,
                 openNavigation = null,
             )
         } else if (setupRequired || state.destination == AppDestination.Chat) {
             AppScaffold(
+                guard = guard,
                 state = state,
                 vm = vm,
+                trial = trial,
                 useRail = false,
                 openNavigation = openNavigation,
                 navigationContent = { onSelect, onClose ->
-                    NavigationPage(state = state, onSelect = onSelect, onClose = onClose)
+                    AppNavigationMenu(state, trial, onSelect, onClose)
                 },
             )
         } else {
@@ -291,22 +313,26 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
                 userScrollEnabled = navigationPager.settledPage == 0,
             ) { page ->
                 if (page == 0) {
-                    NavigationPage(
+                    AppNavigationMenu(
                         state = state,
+                        trial = trial,
                         onSelect = { destination ->
                             scope.launch {
                                 navigationPager.scrollToPage(1)
-                                vm.navigate(destination)
+                                guard.leave { vm.navigate(destination) }
                             }
                         },
                         onClose = { scope.launch { navigationPager.animateScrollToPage(1) } },
                     )
                 } else {
                     AppScaffold(
+                        guard = guard,
                         state = state,
                         vm = vm,
+                        trial = trial,
                         useRail = false,
                         openNavigation = openNavigation,
+                        workspaceVisible = !navigationOpen,
                     )
                 }
             }
@@ -314,34 +340,68 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
     }
 }
 
+// Both the compact pager and the wide rail can leave a page without pressing Back.
+internal class NavigationGuard {
+    var intercept: ((() -> Unit) -> Unit)? = null
+    fun leave(next: () -> Unit) = intercept?.invoke(next) ?: next()
+}
+
 @Composable
 private fun AppScaffold(
+    guard: NavigationGuard,
     state: AppUiState,
     vm: AppViewModel,
+    trial: ShellTrial,
     useRail: Boolean,
     openNavigation: (() -> Unit)?,
+    workspaceVisible: Boolean = true,
     navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    var scanningPairing by remember { mutableStateOf(false) }
+    fun pairingVisit(): String = vm.ui.value.let { current ->
+        "${current.taskConnection}:${current.settings.connectionMode}:${current.destination}:" +
+            needsConnectionSetup(current.settings, current.computerLink)
+    }
+    var permissionVisit by rememberSaveable { mutableStateOf<String?>(null) }
+    var galleryVisit by rememberSaveable { mutableStateOf<String?>(null) }
+    var scanningVisit by rememberSaveable { mutableStateOf<String?>(null) }
     val cameraPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-    ) { granted -> scanningPairing = granted }
+    ) { granted ->
+        val expected = permissionVisit
+        permissionVisit = null
+        if (granted && expected == pairingVisit()) scanningVisit = expected
+    }
     val qrImagePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val expected = galleryVisit
+        galleryVisit = null
+        if (uri == null || expected != pairingVisit()) return@rememberLauncherForActivityResult
         val text = runCatching { decodeQrUri(context, uri) }.getOrNull()
         if (text.isNullOrBlank()) vm.reportPairingScanFailed()
         else vm.applyPairingQr(text)
     }
-    val startPairingScan = {
+    val startPairingScan: () -> Unit = {
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(
             context,
             android.Manifest.permission.CAMERA,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (granted) scanningPairing = true
-        else cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+        if (granted) scanningVisit = pairingVisit()
+        else if (permissionVisit == null) {
+            permissionVisit = pairingVisit()
+            cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+    val pickPairingImage: () -> Unit = {
+        if (galleryVisit == null) {
+            galleryVisit = pairingVisit()
+            qrImagePicker.launch(
+                androidx.activity.result.PickVisualMediaRequest(
+                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
+                ),
+            )
+        }
     }
     val surfaceOpacity = com.luckyagent.android.ui.components.SurfaceOpacity(
         chrome = state.settings.chromeOpacity.coerceIn(0, 100) / 100f,
@@ -364,49 +424,39 @@ private fun AppScaffold(
                     .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
                 if (useRail && !needsConnectionSetup(state.settings, state.computerLink)) {
-                    NavigationRail(
-                        modifier = Modifier
-                            .width(AppNavRailWidth)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = surfaceOpacity.drawer),
-                    ) {
-                        Spacer(Modifier.height(16.dp))
-                        BrandMark(state.settings.avatarFile, size = 42.dp, corner = 14.dp)
-                        Spacer(Modifier.height(16.dp))
-                        RailDestination(nav(AppDestination.Chat), state, vm)
-                        Text(
-                            "这台电脑",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CloverText3,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                        )
-                        computerNavItems.forEach { RailDestination(it, state, vm) }
-                        Spacer(Modifier.height(12.dp))
-                        RailDestination(nav(AppDestination.Settings), state, vm)
-                    }
+                    AppNavigationRail(state, vm, guard, trial)
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     Box(Modifier.widthIn(max = 1440.dp).fillMaxSize()) {
                         if (needsConnectionSetup(state.settings, state.computerLink)) {
-                            FirstConnectionScreen(
-                                state = state,
-                                onScan = startPairingScan,
-                                onPickQrImage = {
-                                    qrImagePicker.launch(
-                                        androidx.activity.result.PickVisualMediaRequest(
-                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                        ),
-                                    )
-                                },
-                                onSubmit = vm::submitFirstConnection,
-                                onRetry = { vm.verifyComputerConnection() },
-                                onUseStandalone = vm::useStandaloneConnection,
-                            )
+                            if (trial.pairing) {
+                                FlutterPairing(
+                                    state = state,
+                                    trial = trial,
+                                    current = { vm.ui.value },
+                                    onScan = startPairingScan,
+                                    onPickQrImage = pickPairingImage,
+                                    onSubmit = vm::submitFirstConnection,
+                                    onRetry = { vm.verifyComputerConnection() },
+                                    onUseStandalone = vm::useStandaloneConnection,
+                                )
+                            } else {
+                                FirstConnectionScreen(
+                                    state = state,
+                                    onScan = startPairingScan,
+                                    onPickQrImage = pickPairingImage,
+                                    onSubmit = vm::submitFirstConnection,
+                                    onRetry = { vm.verifyComputerConnection() },
+                                    onUseStandalone = vm::useStandaloneConnection,
+                                    onTryFlutter = if (BuildConfig.FLUTTER_TASK_DETAIL) ({ trial.updatePairing(true) }) else null,
+                                )
+                            }
                         } else if (state.settings.connectionMode == "standalone" && state.destination.readsFromComputer()) {
-                            StandaloneComputerPage(state.destination, vm)
+                            if (trial.navigation) {
+                                FlutterComputerPlaceholder(state, vm, trial)
+                            } else {
+                                StandaloneComputerPage(state.destination, vm)
+                            }
                         } else when (state.destination) {
                             AppDestination.Chat -> ChatScreen(
                                 state = state,
@@ -415,31 +465,16 @@ private fun AppScaffold(
                                 onOpenSettings = { vm.navigate(AppDestination.Settings) },
                                 navigationContent = navigationContent,
                             )
-                            AppDestination.Tasks -> TasksScreen(state = state, vm = vm)
-                            AppDestination.Background -> BackgroundScreen(state = state, vm = vm)
-                            AppDestination.Cron -> CronScreen(state = state, vm = vm)
-                            AppDestination.Trajectory -> TrajectoryScreen(state = state, vm = vm)
-                            AppDestination.Gateways -> GatewaysScreen(state = state, vm = vm)
-                            AppDestination.Skills -> SkillsScreen(state = state, vm = vm)
-                            AppDestination.Plugins -> PluginsScreen(state = state, vm = vm)
-                            AppDestination.Memory -> MemoryScreen(state = state, vm = vm)
-                            AppDestination.RuntimeConfig -> RuntimeConfigScreen(
+                            AppDestination.Cron, AppDestination.Gateways, AppDestination.Skills,
+                            AppDestination.Plugins, AppDestination.RuntimeConfig,
+                            AppDestination.Tasks, AppDestination.Background, AppDestination.Memory,
+                            AppDestination.Trajectory, AppDestination.Settings -> WorkspaceScreen(
+                                guard = guard,
                                 state = state,
                                 vm = vm,
-                                onBack = { vm.navigate(AppDestination.Chat) },
-                            )
-                            AppDestination.Settings -> SettingsScreen(
-                                state = state,
-                                vm = vm,
-                                onBack = { vm.navigate(AppDestination.Chat) },
                                 onScan = startPairingScan,
-                                onPickQrImage = {
-                                    qrImagePicker.launch(
-                                        androidx.activity.result.PickVisualMediaRequest(
-                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                        ),
-                                    )
-                                },
+                                onPickQrImage = pickPairingImage,
+                                visible = workspaceVisible,
                             )
                         }
                     }
@@ -457,12 +492,13 @@ private fun AppScaffold(
                         .padding(top = 8.dp),
                 )
             }
-            if (scanningPairing) {
+            val activeScan = scanningVisit
+            if (activeScan != null && activeScan == pairingVisit()) {
                 com.luckyagent.android.ui.screens.PairingScannerDialog(
-                    onDismiss = { scanningPairing = false },
+                    onDismiss = { scanningVisit = null },
                     onScanned = { text ->
-                        scanningPairing = false
-                        vm.applyPairingQr(text)
+                        scanningVisit = null
+                        if (activeScan == pairingVisit()) vm.applyPairingQr(text)
                     },
                 )
             }
@@ -496,10 +532,175 @@ private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.Client
 }
 
 @Composable
-private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel) {
+private fun AppNavigationMenu(
+    state: AppUiState,
+    trial: ShellTrial,
+    onSelect: (AppDestination) -> Unit,
+    onClose: () -> Unit,
+) {
+    if (trial.navigation) {
+        FlutterNavigation(
+            state = state,
+            trial = trial,
+            rail = false,
+            onSelect = onSelect,
+            onClose = onClose,
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+        )
+    } else {
+        NavigationPage(
+            state = state,
+            onSelect = onSelect,
+            onClose = onClose,
+            onTryFlutter = if (BuildConfig.FLUTTER_TASK_DETAIL) ({ trial.updateNavigation(true) }) else null,
+        )
+    }
+}
+
+@Composable
+private fun AppNavigationRail(
+    state: AppUiState,
+    vm: AppViewModel,
+    guard: NavigationGuard,
+    trial: ShellTrial,
+) {
+    val modifier = Modifier.width(AppNavRailWidth).fillMaxHeight()
+    if (trial.navigation) {
+        FlutterNavigation(
+            state = state,
+            trial = trial,
+            rail = true,
+            onSelect = { dest -> guard.leave { vm.navigate(dest) } },
+            onClose = {},
+            modifier = modifier,
+        )
+        return
+    }
+    NavigationRail(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(
+            alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f,
+        ),
+    ) {
+        Spacer(Modifier.height(16.dp))
+        BrandMark(state.settings.avatarFile, size = 42.dp, corner = 14.dp)
+        Spacer(Modifier.height(16.dp))
+        RailDestination(nav(AppDestination.Chat), state, vm, guard)
+        Text(
+            "这台电脑",
+            style = MaterialTheme.typography.labelSmall,
+            color = CloverText3,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+        )
+        computerNavItems.forEach { RailDestination(it, state, vm, guard) }
+        Spacer(Modifier.height(12.dp))
+        RailDestination(nav(AppDestination.Settings), state, vm, guard)
+        if (BuildConfig.FLUTTER_TASK_DETAIL) {
+            IconButton(onClick = { trial.updateNavigation(true) }) {
+                Icon(Icons.Outlined.Apps, contentDescription = "试用 Flutter 导航")
+            }
+        }
+    }
+}
+
+internal fun navigationComputerHost(address: String): String = runCatching {
+    val uri = URI(address)
+    val host = uri.host ?: return ""
+    if (uri.port < 0) host else "$host:${uri.port}"
+}.getOrDefault("")
+
+@Composable
+private fun FlutterNavigation(
+    state: AppUiState,
+    trial: ShellTrial,
+    rail: Boolean,
+    onSelect: (AppDestination) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier,
+) {
+    val context = LocalContext.current
+    val avatarFile = state.settings.avatarFile
+        .takeIf { it == AppearanceStore.AVATAR_FILE }
+        ?.let { AppearanceStore.file(context, it) }
+    val modified = avatarFile?.lastModified()
+    val avatar by produceState<ByteArray?>(null, avatarFile, modified) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                avatarFile?.takeIf { it.length() in 1L..512L * 1024 }?.readBytes()
+            }.getOrNull()
+        }
+    }
+    val snapshot = mapOf(
+        "page" to if (rail) "navigationRail" else "navigation",
+        "selected" to state.destination.name,
+        "items" to navItems.map { item ->
+            mapOf(
+                "target" to item.dest.name,
+                "label" to item.label,
+                "badge" to (badgeColor(item.dest, state)?.toArgb()?.toLong()?.and(0xffffffffL) ?: 0L),
+            )
+        },
+        "standalone" to (state.settings.connectionMode == "standalone"),
+        "live" to com.luckyagent.android.ui.components.socketStateLive(state.socketState),
+        "connection" to com.luckyagent.android.ui.components.socketStateLabel(
+            state.socketState,
+            responding = state.isResponding,
+            addressMissing = state.settings.apiBase.isBlank(),
+        ),
+        "computer" to navigationComputerHost(state.settings.apiBase),
+        "resources" to state.hostResourceLines.take(3),
+    ).let { navigation -> avatar?.let { navigation + ("avatar" to it) } ?: navigation }
+    FlutterTaskHost(
+        snapshot = snapshot,
+        modifier = modifier,
+        onOpenResult = {},
+        onFallback = { trial.updateNavigation(false) },
+        onAction = { name, value ->
+            if (trial.navigation) when (name) {
+                "native" -> trial.updateNavigation(false)
+                "closeNavigation" -> if (!rail) onClose()
+                "navigate" -> navItems.singleOrNull { it.dest.name == value }?.let { onSelect(it.dest) }
+            }
+        },
+    )
+}
+
+@Composable
+private fun FlutterComputerPlaceholder(state: AppUiState, vm: AppViewModel, trial: ShellTrial) {
+    val destination = state.destination
+    val openNavigation = LocalOpenNavigationDrawer.current
+    FlutterTaskHost(
+        snapshot = mapOf(
+            "page" to "standaloneComputer",
+            "title" to computerPageTitle(destination),
+            "showNavigation" to (openNavigation != null),
+        ),
+        modifier = Modifier.fillMaxSize(),
+        onOpenResult = {},
+        onFallback = { trial.updateNavigation(false) },
+        onAction = { name, _ ->
+            val current = vm.ui.value
+            if (trial.navigation && current.destination == destination &&
+                current.settings.connectionMode == "standalone"
+            ) when (name) {
+                "native" -> trial.updateNavigation(false)
+                "openNavigation" -> openNavigation?.invoke()
+                "switchRuntime" -> {
+                    vm.useRuntimeConnection()
+                    vm.navigate(destination)
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel, guard: NavigationGuard) {
     NavigationRailItem(
         selected = state.destination == item.dest,
-        onClick = { vm.navigate(item.dest) },
+        onClick = { guard.leave { vm.navigate(item.dest) } },
         icon = {
             val badge = badgeColor(item.dest, state)
             if (badge == null) Icon(item.icon, contentDescription = item.label)
@@ -516,6 +717,7 @@ private fun NavigationPage(
     state: AppUiState,
     onSelect: (AppDestination) -> Unit,
     onClose: () -> Unit,
+    onTryFlutter: (() -> Unit)?,
 ) {
     val live = com.luckyagent.android.ui.components.socketStateLive(state.socketState)
     val drawerAlpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f
@@ -542,6 +744,11 @@ private fun NavigationPage(
                     color = CloverText3,
                     modifier = Modifier.padding(top = 2.dp),
                 )
+            }
+            if (onTryFlutter != null) {
+                IconButton(onClick = onTryFlutter) {
+                    Icon(Icons.Outlined.Apps, contentDescription = "试用 Flutter 导航")
+                }
             }
             IconButton(onClick = onClose) {
                 Icon(Icons.Outlined.Close, contentDescription = "关闭导航")

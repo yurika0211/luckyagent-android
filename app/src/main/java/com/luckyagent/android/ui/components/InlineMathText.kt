@@ -19,15 +19,21 @@ import android.text.style.TypefaceSpan
 import android.text.style.URLSpan
 import android.text.style.UnderlineSpan
 import android.util.TypedValue
+import android.view.View
 import android.widget.TextView
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -38,6 +44,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.luckyagent.android.ui.theme.CloverTheme
 import ru.noties.jlatexmath.JLatexMathDrawable
 import kotlin.math.ceil
 import kotlin.math.max
@@ -64,7 +71,15 @@ internal fun InlineMathText(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val uriHandler = LocalUriHandler.current
+    var browserUrl by remember { mutableStateOf<String?>(null) }
+    browserUrl?.let { InAppBrowser(it) { browserUrl = null } }
+    val openUrl by rememberUpdatedState { url: String ->
+        val page = inAppBrowserUrl(url)
+        if (page != null) browserUrl = page else runCatching { uriHandler.openUri(url) }
+    }
     val colorArgb = color.toArgb()
+    val linkColorArgb = CloverTheme.colors.accent.toArgb()
     val textSizePx = with(density) {
         if (style.fontSize != TextUnit.Unspecified) {
             runCatching { style.fontSize.toPx() }.getOrNull()
@@ -85,7 +100,9 @@ internal fun InlineMathText(
             Int.MAX_VALUE
         }
         val spannable = remember(runs, style, colorArgb, textSizePx, maxFormulaWidthPx) {
-            buildInlineMathSpannable(runs, textSizePx, colorArgb, maxFormulaWidthPx)
+            buildInlineMathSpannable(runs, textSizePx, colorArgb, maxFormulaWidthPx) { url ->
+                openUrl(url)
+            }
         }
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
@@ -101,6 +118,7 @@ internal fun InlineMathText(
             update = { view ->
                 view.includeFontPadding = false
                 view.setTextColor(colorArgb)
+                view.setLinkTextColor(linkColorArgb)
                 view.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
                 view.typeface = baseTypeface(style)
                 val naturalLineHeight = view.paint.fontMetricsInt.let { it.descent - it.ascent }
@@ -124,11 +142,12 @@ internal fun buildInlineMathSpannable(
     textSizePx: Float,
     colorArgb: Int,
     maxFormulaWidthPx: Int,
+    onOpenUrl: ((String) -> Unit)? = null,
 ): SpannableStringBuilder {
     val out = SpannableStringBuilder()
     runs.forEach { run ->
         when (run) {
-            is InlineMathRun.Text -> appendAnnotatedText(out, run.value)
+            is InlineMathRun.Text -> appendAnnotatedText(out, run.value, onOpenUrl)
             is InlineMathRun.Math -> {
                 val start = out.length
                 out.append('\uFFFC')
@@ -150,7 +169,11 @@ internal fun buildInlineMathSpannable(
     return out
 }
 
-private fun appendAnnotatedText(out: SpannableStringBuilder, value: AnnotatedString) {
+private fun appendAnnotatedText(
+    out: SpannableStringBuilder,
+    value: AnnotatedString,
+    onOpenUrl: ((String) -> Unit)? = null,
+) {
     val start = out.length
     out.append(value.text)
     val end = out.length
@@ -165,7 +188,16 @@ private fun appendAnnotatedText(out: SpannableStringBuilder, value: AnnotatedStr
         val spanStart = (start + range.start).coerceIn(start, end)
         val spanEnd = (start + range.end).coerceIn(spanStart, end)
         if (spanStart < spanEnd && range.item.isNotBlank()) {
-            out.setSpan(URLSpan(range.item), spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val span = if (onOpenUrl != null) {
+                object : URLSpan(range.item) {
+                    override fun onClick(widget: View) {
+                        onOpenUrl(range.item)
+                    }
+                }
+            } else {
+                URLSpan(range.item)
+            }
+            out.setSpan(span, spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 }

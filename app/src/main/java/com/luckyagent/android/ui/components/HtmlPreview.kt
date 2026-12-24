@@ -14,8 +14,11 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -25,20 +28,254 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.luckyagent.android.data.openui.OpenUiAction
+import com.luckyagent.android.data.openui.parseWebWidgetAction
+import com.luckyagent.android.ui.theme.CloverLightColors
+import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.ionPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
-internal fun htmlPreviewDocument(source: String, resourceBaseUrl: String, inline: Boolean = false): String {
+internal data class HtmlThemeTokens(
+    val isDark: Boolean,
+    val bg: String,
+    val surface: String,
+    val surfaceAlt: String,
+    val text: String,
+    val textSecondary: String,
+    val textMuted: String,
+    val border: String,
+    val borderStrong: String,
+    val accent: String,
+    val onAccent: String,
+    val accentSoft: String,
+    val clay: String,
+    val onClay: String,
+    val success: String,
+    val warning: String,
+    val danger: String,
+    val info: String,
+    val series: List<String>,
+) {
+    fun toCssVariables(): String = buildString {
+        append(":root{")
+        append("color-scheme:").append(if (isDark) "dark" else "light").append(';')
+        append("--bg:").append(bg).append(';')
+        append("--surface:").append(surface).append(';')
+        append("--surface-alt:").append(surfaceAlt).append(';')
+        append("--text:").append(text).append(';')
+        append("--text-secondary:").append(textSecondary).append(';')
+        append("--text-muted:").append(textMuted).append(';')
+        append("--border:").append(border).append(';')
+        append("--border-strong:").append(borderStrong).append(';')
+        append("--accent:").append(accent).append(';')
+        append("--on-accent:").append(onAccent).append(';')
+        append("--accent-soft:").append(accentSoft).append(';')
+        append("--clay:").append(clay).append(';')
+        append("--on-clay:").append(onClay).append(';')
+        append("--success:").append(success).append(';')
+        append("--warning:").append(warning).append(';')
+        append("--danger:").append(danger).append(';')
+        append("--info:").append(info).append(';')
+        append("--lucky-bg:").append(bg).append(';')
+        append("--lucky-surface:").append(surface).append(';')
+        append("--lucky-surface-alt:").append(surfaceAlt).append(';')
+        append("--lucky-text:").append(text).append(';')
+        append("--lucky-text-secondary:").append(textSecondary).append(';')
+        append("--lucky-text-muted:").append(textMuted).append(';')
+        append("--lucky-border:").append(border).append(';')
+        append("--lucky-border-strong:").append(borderStrong).append(';')
+        append("--lucky-accent:").append(accent).append(';')
+        append("--lucky-on-accent:").append(onAccent).append(';')
+        append("--lucky-accent-soft:").append(accentSoft).append(';')
+        append("--lucky-clay:").append(clay).append(';')
+        append("--lucky-on-clay:").append(onClay).append(';')
+        append("--lucky-success:").append(success).append(';')
+        append("--lucky-warning:").append(warning).append(';')
+        append("--lucky-danger:").append(danger).append(';')
+        append("--lucky-info:").append(info).append(';')
+        append('}')
+    }
+
+    fun toJsonString(): String = buildJsonObject {
+        put("isDark", isDark)
+        put("bg", bg)
+        put("surface", surface)
+        put("surfaceAlt", surfaceAlt)
+        put("text", text)
+        put("textSecondary", textSecondary)
+        put("textMuted", textMuted)
+        put("border", border)
+        put("borderStrong", borderStrong)
+        put("accent", accent)
+        put("onAccent", onAccent)
+        put("accentSoft", accentSoft)
+        put("clay", clay)
+        put("onClay", onClay)
+        put("success", success)
+        put("warning", warning)
+        put("danger", danger)
+        put("info", info)
+        put("series", JsonArray(series.map(::JsonPrimitive)))
+    }.toString()
+}
+
+private fun Color.toCssHex(): String = String.format(Locale.US, "#%06X", toArgb() and 0xFFFFFF)
+
+@Composable
+internal fun rememberHtmlThemeTokens(): HtmlThemeTokens {
+    val colors = CloverTheme.colors
+    val isDark = CloverTheme.isDark
+    val ion = ionPalette(isDark)
+    return remember(colors, isDark, ion) {
+        HtmlThemeTokens(
+            isDark = isDark,
+            bg = colors.bg.toCssHex(),
+            surface = ion.surface.toCssHex(),
+            surfaceAlt = colors.surfaceAlt.toCssHex(),
+            text = ion.text.toCssHex(),
+            textSecondary = ion.text2.toCssHex(),
+            textMuted = ion.text3.toCssHex(),
+            border = ion.line.toCssHex(),
+            borderStrong = ion.lineStrong.toCssHex(),
+            accent = colors.accent.toCssHex(),
+            onAccent = colors.onAccent.toCssHex(),
+            accentSoft = colors.accentSoft.toCssHex(),
+            clay = ion.clay.toCssHex(),
+            onClay = ion.onClay.toCssHex(),
+            success = colors.success.toCssHex(),
+            warning = colors.warning.toCssHex(),
+            danger = colors.danger.toCssHex(),
+            info = colors.info.toCssHex(),
+            series = ion.series.map { it.toCssHex() },
+        )
+    }
+}
+
+private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
+    val themeJson = themeTokens?.toJsonString() ?: "{}"
+    return """
+        (function(){
+          if(window.LuckyOpenUi)return;
+          var theme=$themeJson;
+          var listeners=[];
+          var lastPatch=null;
+          var hasPatch=false;
+          var cachedState=undefined;
+          function safeParse(raw){
+            if(!raw)return null;
+            try{return JSON.parse(raw);}catch(e){return null;}
+          }
+          window.__luckyOpenUiDispatchPatch=function(patch){
+            lastPatch=patch;
+            hasPatch=true;
+            for(var i=0;i<listeners.length;i++){
+              try{listeners[i](patch);}catch(e){}
+            }
+            scheduleHeight();
+          };
+          window.LuckyOpenUi={
+            getTheme:function(){return theme?JSON.parse(JSON.stringify(theme)):{};},
+            saveState:function(state){
+              cachedState=state===undefined?null:state;
+              var json=JSON.stringify(cachedState);
+              try{if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.saveState){window.LuckyOpenUiBridge.saveState(json);}}catch(e){}
+            },
+            restoreState:function(){
+              if(cachedState!==undefined)return cachedState;
+              try{
+                if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.restoreState){
+                  var parsed=safeParse(window.LuckyOpenUiBridge.restoreState());
+                  cachedState=parsed;
+                  return parsed;
+                }
+              }catch(e){}
+              return null;
+            },
+            sendAction:function(action){
+              var json=typeof action==='string'?action:JSON.stringify(action==null?{}:action);
+              try{
+                if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.sendAction){
+                  return Boolean(window.LuckyOpenUiBridge.sendAction(json));
+                }
+              }catch(e){}
+              return false;
+            },
+            onDataPatch:function(fn){
+              if(typeof fn!=='function')return;
+              listeners.push(fn);
+              if(hasPatch){try{fn(lastPatch);}catch(e){}}
+            }
+          };
+          var lastHeight=0;
+          var timer=null;
+          function measureHeight(){
+            var b=document.body;if(!b)return 0;
+            var bottom=0;var nodes=b.children;
+            for(var i=0;i<nodes.length;i++){var n=nodes[i];if(n.offsetHeight<=0)continue;bottom=Math.max(bottom,n.offsetTop+n.offsetHeight);}
+            if(bottom<=0)bottom=b.offsetHeight;
+            return Math.ceil(bottom+8);
+          }
+          function reportHeight(){
+            timer=null;
+            var h=measureHeight();
+            if(h>0&&h!==lastHeight&&window.LuckyHtmlBridge&&window.LuckyHtmlBridge.report){
+              lastHeight=h;
+              window.LuckyHtmlBridge.report(String(h));
+            }
+          }
+          function scheduleHeight(){
+            if(timer!==null)return;
+            timer=setTimeout(reportHeight,90);
+          }
+          function attachObservers(){
+            if(!document.body)return;
+            if(typeof ResizeObserver!=='undefined'){
+              try{new ResizeObserver(scheduleHeight).observe(document.body);}catch(e){}
+            }
+            if(typeof MutationObserver!=='undefined'){
+              try{new MutationObserver(scheduleHeight).observe(document.body,{childList:true,subtree:true,attributes:true,characterData:true});}catch(e){}
+            }
+            scheduleHeight();
+          }
+          if(document.readyState==='loading'){
+            document.addEventListener('DOMContentLoaded',attachObservers);
+          }else{
+            attachObservers();
+          }
+          window.addEventListener('load',scheduleHeight);
+        })();
+    """.trimIndent()
+}
+
+internal fun htmlPreviewDocument(
+    source: String,
+    resourceBaseUrl: String,
+    inline: Boolean = false,
+    themeTokens: HtmlThemeTokens? = null,
+    allowExternalImages: Boolean = false,
+    enableOpenUiBridge: Boolean = false,
+): String {
     val doc = Jsoup.parse(source)
     // The document has an isolated origin; the base only resolves CSS/images and page anchors.
     doc.select("base").remove()
@@ -47,18 +284,46 @@ internal fun htmlPreviewDocument(source: String, resourceBaseUrl: String, inline
         doc.head().prependElement("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1")
     }
     // Page JS may run for DOM/SVG interaction, but must not talk to the network.
-    // Subresources are mediated by shouldInterceptRequest + htmlResourceUrl allowlist.
+    // Subresources are mediated by shouldInterceptRequest + htmlResourceUrl / ext-img allowlist.
     doc.head().prependElement("meta").attr("http-equiv", "Content-Security-Policy").attr("content",
         "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' data:; " +
             "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; " +
             "connect-src 'none'; worker-src 'none'; child-src 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; base-uri 'self'")
+    if (allowExternalImages) {
+        doc.select("img").forEach { img ->
+            img.removeAttr("srcset")
+            val rawSrc = img.attr("src").trim()
+            if (rawSrc.startsWith("https://", ignoreCase = true)) {
+                val proxied = htmlExternalImageProxyUrl(rawSrc)
+                if (proxied != null) img.attr("src", proxied) else img.removeAttr("src")
+            } else if (rawSrc.startsWith("http://", ignoreCase = true)) {
+                if (resourceBaseUrl.isBlank() || !sameHtmlOrigin(rawSrc, resourceBaseUrl)) {
+                    img.removeAttr("src")
+                }
+            }
+        }
+        doc.select("source[srcset]").forEach { it.removeAttr("srcset") }
+    }
+    if (enableOpenUiBridge) {
+        val anchor = doc.head().selectFirst("base")
+            ?: doc.head().selectFirst("meta[http-equiv=Content-Security-Policy]")
+        val shim = doc.createElement("script").appendText(openUiBridgeShimScript(themeTokens))
+        if (anchor != null) anchor.after(shim) else doc.head().prependChild(shim)
+    }
     val inlineFit = if (inline) {
         // A page written for a full viewport (100vh + flex centering) would otherwise
         // become one screen tall and hide its controls under the message card.
         "html,body{min-height:0!important;height:auto!important}body{display:block!important}" +
             "body *{min-height:0!important}"
     } else ""
-    doc.head().appendElement("style").appendText("html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit")
+    val themeCss = themeTokens?.toCssVariables().orEmpty()
+    val bodyTextCss = if (themeTokens != null) {
+        "body{color:var(--lucky-text);font-family:system-ui,-apple-system,sans-serif}"
+    } else ""
+    doc.head().appendElement("style").appendText(
+        "${themeCss}html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}$bodyTextCss" +
+            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit",
+    )
     return doc.outerHtml()
 }
 
@@ -84,6 +349,318 @@ private class HtmlHeightBridge(
     fun report(raw: String?) {
         val height = raw?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: return
         main.post { onHeight(height) }
+    }
+}
+
+private class LuckyOpenUiBridge(
+    private val treeId: String,
+    private val nodeId: String,
+    private val readState: () -> String?,
+    private val writeState: (String) -> Unit,
+    private val canSendAction: () -> Boolean,
+    private val onAction: (OpenUiAction) -> Boolean,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val dispatching = AtomicBoolean(false)
+
+    @JavascriptInterface
+    fun restoreState(): String = readState().orEmpty()
+
+    @JavascriptInterface
+    fun saveState(raw: String?) {
+        val text = raw?.trim() ?: return
+        if (text.length > 64 * 1024) return
+        writeState(text)
+    }
+
+    @JavascriptInterface
+    fun sendAction(raw: String?): Boolean {
+        if (!canSendAction()) return false
+        val action = parseWebWidgetAction(raw.orEmpty(), treeId, nodeId) ?: return false
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!dispatching.compareAndSet(false, true)) return false
+            return try {
+                onAction(action)
+            } finally {
+                dispatching.set(false)
+            }
+        }
+        if (!dispatching.compareAndSet(false, true)) return false
+        val posted = main.post {
+            try {
+                onAction(action)
+            } finally {
+                dispatching.set(false)
+            }
+        }
+        if (!posted) dispatching.set(false)
+        return posted
+    }
+}
+
+private data class SandboxWebTag(
+    var document: String = "",
+    var pageLoaded: Boolean = false,
+    var lastDispatchedPatch: String? = null,
+)
+
+private fun configureSandboxWebView(view: WebView, zoomable: Boolean) {
+    view.setBackgroundColor(0)
+    view.settings.javaScriptEnabled = true
+    view.settings.allowFileAccess = false
+    view.settings.allowContentAccess = false
+    view.settings.domStorageEnabled = false
+    view.isNestedScrollingEnabled = false
+    view.setOnTouchListener { v, event ->
+        if (!zoomable) {
+            // A drag belongs to the message list. A tap still reaches the page.
+            v.parent?.requestDisallowInterceptTouchEvent(
+                event.actionMasked != android.view.MotionEvent.ACTION_MOVE,
+            )
+        }
+        false
+    }
+    if (zoomable) {
+        view.settings.setSupportZoom(true)
+        view.settings.builtInZoomControls = true
+        view.settings.displayZoomControls = false
+    }
+    // Preview document is https://html-preview...; artifact bytes are injected via interception.
+    view.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+}
+
+private fun interceptSandboxResource(
+    request: WebResourceRequest,
+    documentUrl: String,
+    resourceLoader: HtmlResourceLoader,
+    allowExternalImages: Boolean,
+): WebResourceResponse? {
+    val url = request.url?.toString().orEmpty()
+    if (request.method != "GET") return blockedHtmlResource()
+    val scheme = request.url?.scheme?.lowercase()
+    // data/blob/about stay inside the WebView engine; never proxy them through OkHttp.
+    if (scheme == "data" || scheme == "blob" || scheme == "about") return null
+    if (allowExternalImages) {
+        val externalImageUrl = parseExternalImageProxyUrl(url)
+        if (externalImageUrl != null) {
+            return try {
+                val resource = resourceLoader.fetchExternalImage(externalImageUrl)
+                WebResourceResponse(resource.mimeType, resource.charset, ByteArrayInputStream(resource.bytes))
+            } catch (_: Exception) {
+                blockedHtmlResource()
+            }
+        }
+    }
+    val target = htmlResourceUrl(url, documentUrl) ?: return blockedHtmlResource()
+    return try {
+        val resource = resourceLoader.fetch(target, scope = HtmlResourceScope(documentUrl))
+        WebResourceResponse(resource.mimeType, resource.charset, ByteArrayInputStream(resource.bytes))
+    } catch (_: Exception) {
+        blockedHtmlResource()
+    }
+}
+
+private fun handleSandboxUrlOverride(
+    view: WebView,
+    request: WebResourceRequest,
+    currentBase: String,
+): Boolean {
+    val url = request.url?.toString().orEmpty()
+    if (url.substringBefore('#') == HTML_PREVIEW_ORIGIN.substringBefore('#')) return false
+    if (request.url?.fragment != null && url.substringBefore('#') == htmlResourceBase(currentBase).substringBefore('#')) {
+        view.evaluateJavascript("location.hash=" + JsonPrimitive(request.url.fragment).toString(), null)
+    } else if (request.hasGesture()) {
+        val mapped = htmlResourceUrl(url, currentBase)
+        val external = mapped ?: resolveHtmlUrl(url, currentBase)?.takeIf { candidate ->
+            val parsed = candidate.toHttpUrlOrNull()
+            parsed != null && parsed.host != Uri.parse(HTML_PREVIEW_ORIGIN).host &&
+                (parsed.scheme == "http" || parsed.scheme == "https")
+        }
+        external?.let { page ->
+            val allowed = inAppBrowserUrl(page)
+            if (allowed != null) chatLinkOpener?.invoke(allowed)
+            else runCatching { view.context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page))) }
+        }
+    }
+    return true
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun OpenUiHtmlSandbox(
+    treeId: String,
+    nodeId: String,
+    source: String,
+    baseUrl: String,
+    authBaseUrl: String = baseUrl,
+    dataPatch: JsonElement?,
+    initialState: JsonElement?,
+    allowExternalImages: Boolean,
+    canSendAction: Boolean,
+    active: Boolean,
+    headers: Map<String, String>,
+    readWidgetState: (String) -> String?,
+    writeWidgetState: (String, String) -> Unit,
+    onStructuredAction: (OpenUiAction) -> Boolean,
+    onNotice: (String) -> Unit,
+) {
+    val colors = CloverTheme.colors
+    if (source.isBlank()) {
+        Text("无可渲染内容", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    var showFull by remember(treeId, nodeId, source) { mutableStateOf(false) }
+    var crashed by remember(treeId, nodeId, source) { mutableStateOf(false) }
+    var contentHeight by remember(treeId, nodeId, source) { mutableIntStateOf(0) }
+    val render = inlineHtmlShouldRender(source) && !crashed
+    val viewport = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
+    val height = if (!render) 56.dp else inlineHtmlCardHeight(contentHeight, viewport).dp
+    val scrolls = render && inlineHtmlCardScrolls(contentHeight, viewport)
+    val themeTokens = rememberHtmlThemeTokens()
+    val document = remember(source, baseUrl, themeTokens, allowExternalImages) {
+        htmlPreviewDocument(
+            source = source,
+            resourceBaseUrl = baseUrl,
+            inline = true,
+            themeTokens = themeTokens,
+            allowExternalImages = allowExternalImages,
+            enableOpenUiBridge = true,
+        )
+    }
+    val patchJson = remember(dataPatch) { dataPatch?.toString() }
+    val initialStateJson = remember(initialState) { initialState?.toString() }
+    val loader = remember(headers, authBaseUrl, source) { HtmlResourceLoader(headers, authBaseUrl) }
+    DisposableEffect(loader) { onDispose { loader.close() } }
+
+    val currentBase by rememberUpdatedState(baseUrl)
+    val currentLoader by rememberUpdatedState(loader)
+    val currentAllowExternalImages by rememberUpdatedState(allowExternalImages)
+    val currentPatchJson by rememberUpdatedState(patchJson)
+    val currentInitialStateJson by rememberUpdatedState(initialStateJson)
+    val currentCanSendAction by rememberUpdatedState(canSendAction)
+    val currentReadState by rememberUpdatedState(readWidgetState)
+    val currentWriteState by rememberUpdatedState(writeWidgetState)
+    val currentOnAction by rememberUpdatedState(onStructuredAction)
+    val currentOnNotice by rememberUpdatedState(onNotice)
+    val currentOnHeight by rememberUpdatedState<(Int) -> Unit> { measured -> contentHeight = measured }
+    val currentOnCrash by rememberUpdatedState { crashed = true }
+
+    val heightBridge = remember(treeId, nodeId, source) {
+        HtmlHeightBridge { measured -> currentOnHeight(measured) }
+    }
+    val openUiBridge = remember(treeId, nodeId, source) {
+        LuckyOpenUiBridge(
+            treeId = treeId,
+            nodeId = nodeId,
+            readState = { currentReadState(nodeId)?.takeIf { it.isNotBlank() } ?: currentInitialStateJson },
+            writeState = { raw -> currentWriteState(nodeId, raw) },
+            canSendAction = { currentCanSendAction },
+            onAction = { action ->
+                val sent = currentOnAction(action)
+                if (!sent) currentOnNotice("无法发给模型")
+                sent
+            },
+        )
+    }
+
+    if (!render) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Text(
+                if (crashed) HTML_RENDER_CRASH_MESSAGE else "这段内容较大，点击全屏查看。",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (crashed) colors.danger else colors.textSecondary,
+            )
+            if (!crashed) {
+                TextButton(onClick = { showFull = true }, contentPadding = PaddingValues(0.dp)) {
+                    Text("全屏查看", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    } else if (!active) {
+        Spacer(Modifier.fillMaxWidth().height(height))
+    } else {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(height)
+                .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+        ) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (scrolls) Modifier.height(contentHeight.dp) else Modifier.fillMaxHeight()),
+                factory = { context ->
+                    WebView(context).apply {
+                        configureSandboxWebView(this, zoomable = false)
+                        addJavascriptInterface(heightBridge, "LuckyHtmlBridge")
+                        addJavascriptInterface(openUiBridge, "LuckyOpenUiBridge")
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                                interceptSandboxResource(request, currentBase, currentLoader, currentAllowExternalImages)
+
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                                handleSandboxUrlOverride(view, request, currentBase)
+
+                            override fun onPageFinished(view: WebView, url: String) {
+                                val tag = view.tag as? SandboxWebTag
+                                val pendingPatch = currentPatchJson
+                                if (tag != null) {
+                                    tag.pageLoaded = true
+                                    if (pendingPatch != null && tag.lastDispatchedPatch != pendingPatch) {
+                                        tag.lastDispatchedPatch = pendingPatch
+                                        view.evaluateJavascript(
+                                            "window.__luckyOpenUiDispatchPatch&&window.__luckyOpenUiDispatchPatch(JSON.parse(${JsonPrimitive(pendingPatch)}))",
+                                            null,
+                                        )
+                                    }
+                                }
+                                view.evaluateJavascript("LuckyHtmlBridge.report(String($INLINE_HTML_HEIGHT_JS))", null)
+                            }
+
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+                                view.stopLoading()
+                                currentOnCrash()
+                                return true
+                            }
+                        }
+                    }
+                },
+                update = { view ->
+                    view.onResume()
+                    view.visibility = android.view.View.VISIBLE
+                    val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
+                    val pendingPatch = currentPatchJson
+                    if (tag.document != document) {
+                        tag.document = document
+                        tag.pageLoaded = false
+                        tag.lastDispatchedPatch = null
+                        view.loadDataWithBaseURL(HTML_PREVIEW_ORIGIN, document, "text/html", null, null)
+                    } else if (tag.pageLoaded && pendingPatch != null && tag.lastDispatchedPatch != pendingPatch) {
+                        tag.lastDispatchedPatch = pendingPatch
+                        view.evaluateJavascript(
+                            "window.__luckyOpenUiDispatchPatch&&window.__luckyOpenUiDispatchPatch(JSON.parse(${JsonPrimitive(pendingPatch)}))",
+                            null,
+                        )
+                    }
+                },
+                onRelease = { view ->
+                    view.stopLoading()
+                    view.onPause()
+                    view.destroy()
+                },
+            )
+        }
+    }
+
+    if (showFull) {
+        HtmlPreviewDialog(
+            source = source,
+            baseUrl = baseUrl,
+            headers = headers,
+            onDismiss = { showFull = false },
+            onRenderCrashed = { crashed = true },
+        )
     }
 }
 
@@ -134,10 +711,17 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
     val scrolls = render && inlineHtmlCardScrolls(contentHeight, viewport)
     val loader = remember(headers, baseUrl, source) { HtmlResourceLoader(headers, baseUrl) }
     DisposableEffect(loader) { onDispose { loader.close() } }
+    val colors = CloverTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    val paperColor = CloverLightColors.surface
     Box(
         Modifier
             .fillMaxWidth()
+            .padding(vertical = 4.dp)
             .height(height)
+            .clip(shape)
+            .background(if (render && !show) paperColor else colors.surfaceAlt)
+            .border(1.dp, colors.border, shape)
             .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
     ) {
         if (render && !show) {
@@ -158,16 +742,24 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
                 Text(
                     if (crashed) HTML_RENDER_CRASH_MESSAGE else "这段 HTML 较大，点右上角再预览。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (crashed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (crashed) colors.danger else colors.textSecondary,
                     maxLines = 2,
                 )
             }
         }
         IconButton(
             onClick = { show = true },
-            modifier = Modifier.align(Alignment.TopEnd).padding(2.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background((if (render && !show) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
         ) {
-            Icon(Icons.Outlined.OpenInFull, contentDescription = "全屏查看 HTML")
+            Icon(
+                Icons.Outlined.OpenInFull,
+                contentDescription = "全屏查看 HTML",
+                tint = if (render && !show) CloverLightColors.text else colors.text,
+            )
         }
     }
     if (show) {
@@ -266,17 +858,19 @@ internal fun HtmlPreviewDialog(
                                 HtmlSourceText(content.orEmpty(), source != null)
                             }
                         } else if (!showSource) {
-                            HtmlPageView(
-                                content.orEmpty(),
-                                resourceBase,
-                                loader,
-                                Modifier.fillMaxSize(),
-                                visible = true,
-                                onRenderCrashed = {
-                                    renderFailed = HTML_RENDER_CRASH_MESSAGE
-                                    onRenderCrashed()
-                                },
-                            )
+                            Box(Modifier.fillMaxSize().background(CloverLightColors.surface)) {
+                                HtmlPageView(
+                                    content.orEmpty(),
+                                    resourceBase,
+                                    loader,
+                                    Modifier.fillMaxSize(),
+                                    visible = true,
+                                    onRenderCrashed = {
+                                        renderFailed = HTML_RENDER_CRASH_MESSAGE
+                                        onRenderCrashed()
+                                    },
+                                )
+                            }
                         }
                         if (showSource) Surface(Modifier.fillMaxSize()) {
                             Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
@@ -319,64 +913,15 @@ private fun HtmlPageView(
         )
     }
     AndroidView(modifier = modifier, factory = { context -> WebView(context).apply {
-        setBackgroundColor(0)
-        settings.javaScriptEnabled = true
+        configureSandboxWebView(this, zoomable = zoomable)
         if (measureHeight) addJavascriptInterface(bridge, "LuckyHtmlBridge")
-        settings.allowFileAccess = false
-        settings.allowContentAccess = false
-        settings.domStorageEnabled = false
-        isNestedScrollingEnabled = false
-        setOnTouchListener { view, event ->
-            if (!zoomable) {
-                // A drag belongs to the message list. A tap still reaches the page.
-                view.parent?.requestDisallowInterceptTouchEvent(
-                    event.actionMasked != android.view.MotionEvent.ACTION_MOVE,
-                )
-            }
-            false
-        }
-        if (zoomable) {
-            settings.setSupportZoom(true)
-            settings.builtInZoomControls = true
-            settings.displayZoomControls = false
-        }
-        // Preview document is https://html-preview...; artifact bytes are injected via interception.
-        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                val url = request.url?.toString().orEmpty()
-                if (request.method != "GET") return blockedHtmlResource()
-                val scheme = request.url?.scheme?.lowercase()
-                // data/blob/about stay inside the WebView engine; never proxy them through OkHttp.
-                if (scheme == "data" || scheme == "blob" || scheme == "about") return null
-                val documentUrl = currentBase
-                val resourceLoader = currentLoader
-                val target = htmlResourceUrl(url, documentUrl) ?: return blockedHtmlResource()
-                return try {
-                    val resource = resourceLoader.fetch(target, scope = HtmlResourceScope(documentUrl))
-                    WebResourceResponse(resource.mimeType, resource.charset, ByteArrayInputStream(resource.bytes))
-                } catch (_: Exception) { blockedHtmlResource() }
-            }
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val url = request.url?.toString().orEmpty()
-                if (url.substringBefore('#') == HTML_PREVIEW_ORIGIN.substringBefore('#')) return false
-                if (request.url?.fragment != null && url.substringBefore('#') == htmlResourceBase(currentBase).substringBefore('#')) {
-                    view.evaluateJavascript("location.hash=" + org.json.JSONObject.quote(request.url.fragment), null)
-                } else if (request.hasGesture()) {
-                    val mapped = htmlResourceUrl(url, currentBase)
-                    val external = mapped ?: resolveHtmlUrl(url, currentBase)?.takeIf { candidate ->
-                        val parsed = candidate.toHttpUrlOrNull()
-                        parsed != null && parsed.host != Uri.parse(HTML_PREVIEW_ORIGIN).host &&
-                            (parsed.scheme == "http" || parsed.scheme == "https")
-                    }
-                    external?.let { page ->
-                        val allowed = inAppBrowserUrl(page)
-                        if (allowed != null) chatLinkOpener?.invoke(allowed)
-                        else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page))) }
-                    }
-                }
-                return true
-            }
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                interceptSandboxResource(request, currentBase, currentLoader, allowExternalImages = false)
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                handleSandboxUrlOverride(view, request, currentBase)
+
             override fun onPageFinished(view: WebView, url: String) {
                 // Once, after layout. A 250ms full-tree rescan on every cell kept
                 // historical previews busy after they had already settled.

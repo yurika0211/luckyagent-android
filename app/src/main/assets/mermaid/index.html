@@ -21,9 +21,24 @@
       startOnLoad: false,
       securityLevel: "strict",
       theme: "base",
+      darkMode: !!data.dark,
       themeVariables: {
+        darkMode: !!data.dark,
         background: data.background,
+        primaryColor: data.accentSoft || data.raised || data.background,
+        primaryBorderColor: data.line,
         primaryTextColor: data.foreground,
+        secondaryColor: data.raised || data.background,
+        tertiaryColor: data.background,
+        mainBkg: data.raised || data.background,
+        nodeBkg: data.raised || data.background,
+        nodeBorder: data.line,
+        nodeTextColor: data.foreground,
+        textColor: data.foreground,
+        edgeLabelBackground: data.background,
+        clusterBkg: data.background,
+        clusterBorder: data.line,
+        titleColor: data.foreground,
         lineColor: data.line
       }
     });

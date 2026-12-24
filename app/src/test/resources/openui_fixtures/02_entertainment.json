@@ -1,0 +1,29 @@
+{
+  "tree_id": "fixture_02_entertainment",
+  "state": "waiting_input",
+  "nodes": [
+    {
+      "id": "chord_beat_pad",
+      "type": "WebWidget",
+      "policy": "mutate",
+      "props": {
+        "title": "和弦节拍器",
+        "caption": "点按切换和弦进行并提交偏好",
+        "html": "<div style='padding:12px;color:var(--lucky-text)'><p id='theme-mode' style='font-size:12px;color:var(--lucky-text-muted);margin:0 0 8px 0'></p><div id='pads' style='display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px'><button class='pad' data-chord='Cmaj7' style='padding:6px 12px;border-radius:8px;border:1px solid var(--lucky-border-strong)'>Cmaj7</button><button class='pad' data-chord='Am7' style='padding:6px 12px;border-radius:8px;border:1px solid var(--lucky-border-strong)'>Am7</button><button class='pad' data-chord='Fmaj7' style='padding:6px 12px;border-radius:8px;border:1px solid var(--lucky-border-strong)'>Fmaj7</button><button class='pad' data-chord='G7' style='padding:6px 12px;border-radius:8px;border:1px solid var(--lucky-border-strong)'>G7</button></div><button id='submit-beat' style='padding:6px 14px;border-radius:999px;border:1px solid var(--lucky-clay);background:var(--lucky-clay);color:var(--lucky-on-clay)'>提交节拍设定</button><p id='beat-msg' style='font-size:12px;margin-top:6px'></p></div><script>(function(){var theme=window.LuckyOpenUi?window.LuckyOpenUi.getTheme():{};document.getElementById('theme-mode').textContent=(theme.isDark?'dark':'light')+' · 96 BPM';var saved=(window.LuckyOpenUi&&window.LuckyOpenUi.restoreState())||{};var chosen=saved.chord||'Am7';var pads=document.querySelectorAll('.pad');function paint(){pads.forEach(function(b){var active=b.dataset.chord===chosen;b.style.background=active?'var(--lucky-accent)':'var(--lucky-surface)';b.style.color=active?'var(--lucky-on-accent)':'var(--lucky-text)';});}pads.forEach(function(b){b.onclick=function(){chosen=b.dataset.chord;if(window.LuckyOpenUi)window.LuckyOpenUi.saveState({chord:chosen});paint();};});paint();document.getElementById('submit-beat').onclick=function(){if(window.LuckyOpenUi){var ok=window.LuckyOpenUi.sendAction({widget_id:'chord_beat_pad',values:{chord:chosen},payload:{chord:chosen,bpm:96},operation:'apply_groove'});document.getElementById('beat-msg').textContent=ok?'已提交':'已锁定';}};})();</script>"
+      }
+    },
+    {
+      "id": "beat_quick_replies",
+      "type": "Actions",
+      "policy": "mutate",
+      "props": {
+        "variant": "quick_reply",
+        "single_use": true,
+        "items": [
+          { "id": "lo_fi", "label": "Lo-Fi 风格", "detail": "柔和电钢音色" },
+          { "id": "jazz", "label": "爵士节奏", "detail": "Swing 摇摆律动" }
+        ]
+      }
+    }
+  ]
+}

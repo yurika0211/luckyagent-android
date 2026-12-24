@@ -11,6 +11,7 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
+import kotlin.math.pow
 import org.commonmark.parser.Parser
 import org.commonmark.renderer.html.HtmlRenderer
 import org.commonmark.node.HtmlInline
@@ -144,12 +145,29 @@ internal fun htmlSpanStyle(node: HtmlNode.Element, colors: Map<String, Color>, l
         if (node.tag in setOf("s", "del", "strike") || css["text-decoration"].orEmpty().contains("line-through")) add(TextDecoration.LineThrough)
     }
     val code = node.tag == "code" || node.tag == "pre"
+    val explicitBackground = parseHtmlColor(css["background-color"] ?: css["background"])
+    val resolvedBackground = explicitBackground
+        ?: when {
+            node.tag == "mark" -> colors["markBg"] ?: Color(0x55FFE082)
+            code -> colors["codeBg"] ?: Color(0x14307A24)
+            else -> Color.Unspecified
+        }
+    val isDarkSurface = colors["surface"]?.let { htmlRelativeLuminance(it) < 0.25 } == true
+    val hasExplicitOpaqueBackground = explicitBackground != null && explicitBackground.alpha > 0.25f
+    val rawInlineColor = parseHtmlColor(css["color"] ?: node.attributes["color"])
+    val resolvedInlineColor = rawInlineColor?.let {
+        adaptHtmlInlineColor(
+            parsed = it,
+            hasExplicitBackground = hasExplicitOpaqueBackground,
+            isDark = isDarkSurface,
+            fallbackLightText = colors["text"] ?: Color(0xFFECEFDF),
+        )
+    }
     return SpanStyle(
-        color = parseHtmlColor(css["color"] ?: node.attributes["color"])
+        color = resolvedInlineColor
             ?: node.color?.let { colors[it.name.lowercase()] }
-            ?: if (link) colors["accent"] ?: Color(0xFF3F8A37) else Color.Unspecified,
-        background = parseHtmlColor(css["background-color"] ?: css["background"])
-            ?: when { node.tag == "mark" -> Color(0x55FFE082); code -> Color(0x143F8A37); else -> Color.Unspecified },
+            ?: if (link) colors["accent"] ?: Color(0xFF307A24) else Color.Unspecified,
+        background = resolvedBackground,
         fontWeight = when {
             node.tag in setOf("b", "strong", "th") || css["font-weight"] in setOf("bold", "bolder") -> FontWeight.Bold
             css["font-weight"]?.toIntOrNull() != null -> FontWeight(css.getValue("font-weight").toInt().coerceIn(1, 1000))
@@ -184,4 +202,32 @@ internal fun parseHtmlColor(value: String?): Color? {
     val components = (1..3).map { rgb.groupValues[it].toIntOrNull()?.coerceIn(0, 255) ?: return null }
     return Color(components[0], components[1], components[2],
         ((rgb.groupValues[4].toFloatOrNull() ?: 1f).coerceIn(0f, 1f) * 255).toInt())
+}
+
+private fun htmlRelativeLuminance(color: Color): Double {
+    fun linear(component: Float): Double {
+        val c = component.toDouble()
+        return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+    }
+    return 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+}
+
+/**
+ * Prevents unstyled dark/black inline HTML text (e.g. `color: black` / `#000`) from vanishing
+ * on dark surfaces or pure white text on light surfaces when no explicit container background is set.
+ */
+internal fun adaptHtmlInlineColor(
+    parsed: Color,
+    hasExplicitBackground: Boolean,
+    isDark: Boolean,
+    fallbackLightText: Color = Color(0xFFECEFDF),
+    fallbackDarkText: Color = Color(0xFF161811),
+): Color {
+    if (hasExplicitBackground || parsed == Color.Transparent || parsed.alpha <= 0.1f) return parsed
+    val lum = htmlRelativeLuminance(parsed)
+    return when {
+        isDark && lum < 0.08 -> fallbackLightText
+        !isDark && lum > 0.90 -> fallbackDarkText
+        else -> parsed
+    }
 }

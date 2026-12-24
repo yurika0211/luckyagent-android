@@ -1,0 +1,30 @@
+{
+  "tree_id": "fixture_03_game",
+  "state": "waiting_input",
+  "nodes": [
+    {
+      "id": "mini_strategy_board",
+      "type": "Html",
+      "policy": "mutate",
+      "props": {
+        "title": "井字策略棋盘",
+        "caption": "点击空格落子，切换视图自动恢复棋局",
+        "initial_state": { "board": ["", "", "", "", "X", "", "", "", ""], "turn": "O" },
+        "html": "<div style='padding:12px;color:var(--lucky-text)'><div id='board' style='display:grid;grid-template-columns:repeat(3,48px);gap:6px;margin-bottom:8px'></div><div style='display:flex;gap:8px;align-items:center'><span id='move-status' style='font-size:12px;color:var(--lucky-text-secondary)'></span><button id='reset-board' style='padding:4px 10px;border-radius:999px;border:1px solid var(--lucky-border-strong);background:var(--lucky-surface);color:var(--lucky-text)'>重置</button></div></div><script>(function(){var saved=(window.LuckyOpenUi&&window.LuckyOpenUi.restoreState())||{};var board=Array.isArray(saved.board)?saved.board.slice(0,9):['','','','','X','','','',''];var turn=saved.turn||'O';function draw(){var el=document.getElementById('board');el.innerHTML='';var count=0;board.forEach(function(cell,idx){if(cell)count++;var btn=document.createElement('button');btn.textContent=cell||'·';btn.style.height='48px';btn.style.borderRadius='8px';btn.style.border='1px solid var(--lucky-border)';btn.style.background=cell?'var(--lucky-accent-soft)':'var(--lucky-surface)';btn.style.color='var(--lucky-text)';btn.onclick=function(){if(board[idx])return;board[idx]=turn;turn=turn==='X'?'O':'X';if(window.LuckyOpenUi)window.LuckyOpenUi.saveState({board:board,turn:turn});draw();};el.appendChild(btn);});document.getElementById('move-status').textContent='已落子 '+count+' 步 · 下一手 '+turn;}document.getElementById('reset-board').onclick=function(){board=['','','','','','','','',''];turn='X';if(window.LuckyOpenUi)window.LuckyOpenUi.saveState({board:board,turn:turn});draw();};draw();})();</script>"
+      }
+    },
+    {
+      "id": "game_actions",
+      "type": "Actions",
+      "policy": "mutate",
+      "props": {
+        "variant": "quick_reply",
+        "single_use": true,
+        "items": [
+          { "id": "hint", "label": "提示一步", "detail": "评估最佳落点" },
+          { "id": "concede", "label": "复盘分析", "detail": "总结关键分支" }
+        ]
+      }
+    }
+  ]
+}
