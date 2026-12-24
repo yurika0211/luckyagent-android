@@ -3,12 +3,25 @@ import 'package:flutter/material.dart';
 
 /// Local formatting for the chat timeline. The full reader handles tables,
 /// formulas, diagrams, interactive cards and media actions.
-class ChatMarkdown extends StatelessWidget {
+///
+/// Parsing is cached per mounted row. Streaming snapshots rebuild the whole
+/// timeline for every delta; without the cache every visible answer was
+/// re-scanned on each rebuild even though only the streaming row had changed.
+class ChatMarkdown extends StatefulWidget {
   const ChatMarkdown(this.body, {super.key, required this.style});
 
   final String body;
   final TextStyle style;
 
+  @override
+  State<ChatMarkdown> createState() => _ChatMarkdownState();
+
+  /// Number of times the body was actually parsed. Test-only observation.
+  @visibleForTesting
+  static int parseCount = 0;
+}
+
+class _ChatMarkdownState extends State<ChatMarkdown> {
   static final _heading = RegExp(r'^(#{1,6})\s+(.+)$');
   static final _bullet = RegExp(r'^\s*[-*+]\s+(.+)$');
   static final _quoted = RegExp(r'^\s*>\s?(.*)$');
@@ -17,6 +30,11 @@ class ChatMarkdown extends StatelessWidget {
     caseSensitive: false,
   );
   static final _inline = RegExp(r'`([^`\n]+)`|\*\*([^*\n]+)\*\*');
+
+  String? _source;
+  TextStyle? _style;
+  ColorScheme? _colors;
+  List<Widget>? _blocks;
 
   List<InlineSpan> _spans(String text) {
     final parts = <InlineSpan>[];
@@ -36,12 +54,12 @@ class ChatMarkdown extends StatelessWidget {
     return parts;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+  List<Widget> _parse(String body, TextStyle style, ColorScheme colors) {
+    ChatMarkdown.parseCount++;
     if (_htmlBlock.hasMatch(body)) {
-      return Text('HTML 内容',
-          style: style.copyWith(color: colors.onSurfaceVariant));
+      return <Widget>[
+        Text('HTML 内容', style: style.copyWith(color: colors.onSurfaceVariant)),
+      ];
     }
     final blocks = <Widget>[];
     final lines = body.split('\n');
@@ -106,11 +124,26 @@ class ChatMarkdown extends StatelessWidget {
     }
     flushParagraph();
     flushCode();
+    return blocks;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    if (_blocks == null ||
+        _source != widget.body ||
+        _style != widget.style ||
+        _colors != colors) {
+      _blocks = _parse(widget.body, widget.style, colors);
+      _source = widget.body;
+      _style = widget.style;
+      _colors = colors;
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 4,
-      children: blocks,
+      children: _blocks!,
     );
   }
 }
