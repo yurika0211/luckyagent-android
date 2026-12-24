@@ -77,6 +77,11 @@ internal class InboundEventGate(
         synchronized(lock) { seen.remove(runTerminalKey(sessionId, requestId)) }
     }
 
+    /** A local Stop already settled this run, even if its terminal frame is delayed. */
+    fun markCancelled(sessionId: String, requestId: String) {
+        synchronized(lock) { seen[runTerminalKey(sessionId, requestId)] = Unit }
+    }
+
     private fun runTerminalKey(sessionId: String, runId: String): String =
         "run\u0000$sessionId\u0000$runId"
 

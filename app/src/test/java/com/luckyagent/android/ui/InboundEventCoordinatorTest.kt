@@ -10,6 +10,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InboundEventCoordinatorTest {
+    @Test
+    fun lateCancellationOfStoppedRunCannotSettleTheNextRun() {
+        val gate = InboundEventGate()
+        fun terminal(session: String, run: String, type: String) = WsEvent(
+            connectionId = "conn",
+            sessionId = session,
+            cursorKey = session,
+            envelope = WsEnvelope(type = type, sessionId = session, parentId = run),
+        )
+        gate.markCancelled("s1", "A")
+        gate.reopenRun("s1", "B")
+        assertFalse(gate.admit(terminal("s1", "A", "cancelled")) { false })
+        assertTrue(gate.admit(terminal("s1", "B", "stream_end")) { false })
+        assertTrue(gate.admit(terminal("s2", "A", "cancelled")) { false })
+        gate.reopenRun("s1", "A")
+        assertTrue(gate.admit(terminal("s1", "A", "done")) { false })
+    }
+
     private fun chunkEvent(
         connId: String,
         sessionId: String,
