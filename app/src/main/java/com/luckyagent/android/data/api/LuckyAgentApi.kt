@@ -757,14 +757,43 @@ class LuckyAgentApi(
             },
         ) {
             runCatching {
-            val request = connection.sessionRequest(query = query).get().build()
-            managementClient.newCall(request).execute().use { resp ->
-                status = resp.code
-                val body = resp.body?.string().orEmpty()
-                bytes = body.toByteArray().size
-                if (!resp.isSuccessful) error("sessions ${resp.code}: $body")
-                json.decodeFromString(SessionsResponse.serializer(), body).sessions
-            }
+                // The server pages sessions (default 50, max 200). Treating the
+                // first page as the whole list made older sessions vanish from
+                // the drawer and from the local cache, so walk every page.
+                val pageSize = 200
+                val all = ArrayList<RuntimeSession>()
+                var offset = 0
+                var pages = 0
+                while (true) {
+                    val params = buildMap {
+                        if (query.isNotBlank()) put("q", query)
+                        put("limit", pageSize.toString())
+                        put("offset", offset.toString())
+                    }
+                    val request = connection.managementQueryRequest("/api/v1/sessions", params).get().build()
+                    val page = managementClient.newCall(request).execute().use { resp ->
+                        status = resp.code
+                        val body = resp.body?.string().orEmpty()
+                        bytes += body.toByteArray().size
+                        if (!resp.isSuccessful) error("sessions ${resp.code}: $body")
+                        json.decodeFromString(SessionsResponse.serializer(), body)
+                    }
+                    val received = page.sessions
+                    all += received
+                    pages += 1
+                    val total = page.total
+                    val more = when {
+                        received.isEmpty() -> false
+                        page.hasMore == true -> true
+                        page.hasMore == false -> false
+                        total != null -> all.size < total
+                        page.limit != null -> received.size >= page.limit
+                        else -> received.size >= pageSize
+                    }
+                    if (!more || pages >= 500) break
+                    offset += received.size
+                }
+                all
             }
         }
     }
