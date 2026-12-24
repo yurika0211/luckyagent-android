@@ -14,8 +14,11 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -25,11 +28,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.luckyagent.android.ui.theme.CloverLightColors
+import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,10 +140,17 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
     val scrolls = render && inlineHtmlCardScrolls(contentHeight, viewport)
     val loader = remember(headers, baseUrl, source) { HtmlResourceLoader(headers, baseUrl) }
     DisposableEffect(loader) { onDispose { loader.close() } }
+    val colors = CloverTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    val paperColor = CloverLightColors.surface
     Box(
         Modifier
             .fillMaxWidth()
+            .padding(vertical = 4.dp)
             .height(height)
+            .clip(shape)
+            .background(if (render && !show) paperColor else colors.surfaceAlt)
+            .border(1.dp, colors.border, shape)
             .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
     ) {
         if (render && !show) {
@@ -158,16 +171,24 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
                 Text(
                     if (crashed) HTML_RENDER_CRASH_MESSAGE else "这段 HTML 较大，点右上角再预览。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (crashed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (crashed) colors.danger else colors.textSecondary,
                     maxLines = 2,
                 )
             }
         }
         IconButton(
             onClick = { show = true },
-            modifier = Modifier.align(Alignment.TopEnd).padding(2.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background((if (render && !show) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
         ) {
-            Icon(Icons.Outlined.OpenInFull, contentDescription = "全屏查看 HTML")
+            Icon(
+                Icons.Outlined.OpenInFull,
+                contentDescription = "全屏查看 HTML",
+                tint = if (render && !show) CloverLightColors.text else colors.text,
+            )
         }
     }
     if (show) {
@@ -266,17 +287,19 @@ internal fun HtmlPreviewDialog(
                                 HtmlSourceText(content.orEmpty(), source != null)
                             }
                         } else if (!showSource) {
-                            HtmlPageView(
-                                content.orEmpty(),
-                                resourceBase,
-                                loader,
-                                Modifier.fillMaxSize(),
-                                visible = true,
-                                onRenderCrashed = {
-                                    renderFailed = HTML_RENDER_CRASH_MESSAGE
-                                    onRenderCrashed()
-                                },
-                            )
+                            Box(Modifier.fillMaxSize().background(CloverLightColors.surface)) {
+                                HtmlPageView(
+                                    content.orEmpty(),
+                                    resourceBase,
+                                    loader,
+                                    Modifier.fillMaxSize(),
+                                    visible = true,
+                                    onRenderCrashed = {
+                                        renderFailed = HTML_RENDER_CRASH_MESSAGE
+                                        onRenderCrashed()
+                                    },
+                                )
+                            }
                         }
                         if (showSource) Surface(Modifier.fillMaxSize()) {
                             Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {

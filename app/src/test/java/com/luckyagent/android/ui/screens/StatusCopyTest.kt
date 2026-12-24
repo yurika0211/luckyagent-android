@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.screens
 
 import com.luckyagent.android.data.api.SocketState
+import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.components.StatusChipTone
 import com.luckyagent.android.ui.components.statusChipLabel
 import com.luckyagent.android.ui.components.statusChipTone
@@ -67,6 +68,7 @@ class StatusCopyTest {
         assertEquals("未知", statusChipLabel("  "))
         assertEquals("进行中", statusChipLabel("running"))
         assertEquals("已停止", statusChipLabel("stopped"))
+        assertEquals("已暂停", statusChipLabel("paused"))
         assertEquals("已完成", friendlyTaskStatus("completed"))
         assertEquals(statusChipLabel("failed"), friendlyTaskStatus("failed"))
     }
@@ -74,6 +76,9 @@ class StatusCopyTest {
     @Test fun statusChipKeepsColorWhenTheCallerAlreadyTranslated() {
         assertEquals(StatusChipTone.Error, statusChipTone("失败"))
         assertEquals(StatusChipTone.Error, statusChipTone("需要处理"))
+        assertEquals(StatusChipTone.Warning, statusChipTone("paused"))
+        assertEquals(StatusChipTone.Warning, statusChipTone("已暂停"))
+        assertEquals(StatusChipTone.Warning, statusChipTone("paused", "已暂停"))
         assertEquals(StatusChipTone.Positive, statusChipTone("已完成"))
         assertEquals(StatusChipTone.Positive, statusChipTone("运行中"))
         assertEquals(StatusChipTone.Positive, statusChipTone("running", "进行中"))
@@ -84,8 +89,22 @@ class StatusCopyTest {
 
     @Test fun pageTitlesMatchNavigation() {
         assertEquals(
-            listOf("聊天", "任务", "后台黑板", "定时任务", "执行轨迹", "技能", "插件", "记忆", "网关", "服务器配置", "基础设置"),
+            listOf("聊天", "任务", "后台黑板", "定时任务", "执行轨迹", "渠道", "技能", "插件", "基础设置", "记忆", "服务器配置"),
             pageTitlesMatchingNavigation,
         )
+        assertEquals(AppDestination.entries.map(::appDestinationTitle), pageTitlesMatchingNavigation)
+    }
+
+    @Test fun gatewayNamesAndExtraStatusCopyAreLocalized() {
+        assertEquals("Telegram", gatewayDisplayName("telegram"))
+        assertEquals("QQ 官方", gatewayDisplayName("qqofficial"))
+        assertEquals("飞书", gatewayDisplayName("feishu"))
+        assertEquals("未配置", statusChipLabel("unconfigured"))
+        assertEquals(StatusChipTone.Neutral, statusChipTone("unconfigured"))
+        assertEquals("空闲", statusChipLabel("idle"))
+        assertEquals("忙碌", statusChipLabel("busy"))
+        assertEquals("已完成 /help", activityStatusLine("/help completed"))
+        assertEquals("/help 失败。重试这一条。", activityStatusLine("/help failed"))
+        assertEquals("对话上下文已压缩", activityStatusLine("Context compressed"))
     }
 }

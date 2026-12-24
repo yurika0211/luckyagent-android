@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PlaylistRemove
@@ -35,29 +33,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.ToolTraceRecord
+import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
-import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.TrajectoryFilter
 import com.luckyagent.android.ui.components.CloverCard
-import com.luckyagent.android.ui.components.EmptyState
-import com.luckyagent.android.ui.components.LoadFailedState
-import com.luckyagent.android.ui.components.ErrorLine
-import com.luckyagent.android.ui.components.MetaChip
+import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.components.DetailDisclosure
-import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.EmptyState
+import com.luckyagent.android.ui.components.ErrorLine
+import com.luckyagent.android.ui.components.HideSessionCardDialog
+import com.luckyagent.android.ui.components.LoadFailedState
+import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverLeaf
-import com.luckyagent.android.ui.theme.CloverSurface2
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.theme.CloverTheme
 
 @Composable
 fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
@@ -84,15 +77,16 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
         }
     }
 
+    val colors = CloverTheme.colors
     Column(
         Modifier
             .fillMaxSize(),
     ) {
         ScreenHeader(
-            eyebrow = "Runtime",
-            title = "本轮轨迹",
+            eyebrow = "工具轨迹",
+            title = appDestinationTitle(AppDestination.Trajectory),
             subtitle = state.settings.sessionId.ifBlank { "先打开一个会话" },
-            onBack = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
+            onBack = { vm.navigate(AppDestination.Chat) },
             actions = {
                 IconButton(onClick = vm::refreshTrajectory) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
@@ -103,7 +97,7 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
         if (state.trajectoryLoading) {
             Text(
                 "正在读取本轮轨迹",
-                color = CloverText2,
+                color = colors.textSecondary,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
@@ -150,24 +144,13 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
             }
         }
 
-        BasicTextField(
-            value = state.trajectoryQuery,
-            onValueChange = vm::updateTrajectoryQuery,
-            singleLine = true,
-            cursorBrush = SolidColor(CloverAccent),
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+        CloverSearchField(
+            query = state.trajectoryQuery,
+            onQueryChange = vm::updateTrajectoryQuery,
+            placeholder = "搜索工具、参数或结果",
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(CloverSurface2)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            decorationBox = { inner ->
-                if (state.trajectoryQuery.isEmpty()) {
-                    Text("搜索工具、参数或结果", color = CloverText3)
-                }
-                inner()
-            },
+                .padding(horizontal = 16.dp, vertical = 8.dp),
         )
 
         when {
@@ -194,7 +177,7 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
                         Icon(
                             Icons.Outlined.PlaylistRemove,
                             contentDescription = null,
-                            tint = CloverText3,
+                            tint = colors.textTertiary,
                             modifier = Modifier.size(48.dp),
                         )
                     },
@@ -237,11 +220,12 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
 
 @Composable
 private fun SummaryStat(label: String, value: String, modifier: Modifier = Modifier) {
+    val colors = CloverTheme.colors
     Column(
         modifier.padding(horizontal = 8.dp, vertical = 10.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText3)
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
     }
 }
 
@@ -256,6 +240,7 @@ private fun TrajectoryEventCard(
     record: ToolTraceRecord,
     onHide: (() -> Unit)? = null,
 ) {
+    val colors = CloverTheme.colors
     var confirmHide by remember { mutableStateOf(false) }
     if (confirmHide && onHide != null) {
         HideSessionCardDialog(
@@ -274,18 +259,19 @@ private fun TrajectoryEventCard(
                 Modifier
                     .size(10.dp)
                     .clip(CircleShape)
-                    .background(if (ok) CloverLeaf else CloverError),
+                    .background(if (ok) colors.success else colors.danger),
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                record.name.ifBlank { "(unnamed tool)" },
+                record.name.ifBlank { "未命名工具" },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                color = colors.text,
                 modifier = Modifier.weight(1f),
             )
             if (onHide != null) {
-                IconButton(onClick = { confirmHide = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除轨迹", modifier = Modifier.size(16.dp), tint = CloverText3)
+                IconButton(onClick = { confirmHide = true }) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "隐藏轨迹", modifier = Modifier.size(18.dp), tint = colors.textTertiary)
                 }
             }
             StatusChip(if (ok) "success" else "failure")
@@ -295,12 +281,12 @@ private fun TrajectoryEventCard(
             }
         }
         if (!record.annotation.isNullOrBlank()) {
-            Text(record.annotation, color = CloverText2, style = MaterialTheme.typography.bodyMedium)
+            Text(record.annotation, color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
         }
-        DetailDisclosure("Arguments", record.arguments, json = true, previewLines = 2)
-        DetailDisclosure("Result", record.result, json = true, previewLines = 3)
+        DetailDisclosure("调用参数", record.arguments, json = true, previewLines = 2)
+        DetailDisclosure("返回结果", record.result, json = true, previewLines = 3)
         if (!record.error.isNullOrBlank()) {
-            Text(record.error, color = CloverError, style = MaterialTheme.typography.bodyMedium)
+            Text(record.error, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

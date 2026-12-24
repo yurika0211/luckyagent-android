@@ -81,7 +81,7 @@ class ChatSearchMenuInstrumentedTest {
                         onNewSession = { selected = "新建会话" },
                         onOpenSettings = { selected = "设置" },
                         onOpenModel = {},
-                        onOpenCanvas = { selected = "多 agent 画布" },
+                        onOpenCanvas = { selected = "后台黑板" },
                         onConnect = {},
                         onReconnect = { selected = "重新连接" },
                     )
@@ -89,7 +89,7 @@ class ChatSearchMenuInstrumentedTest {
             }
         }
 
-        listOf("这台电脑", "设置", "重新连接", "多 agent 画布").forEach { label ->
+        listOf("这台电脑", "设置", "重新连接", "后台黑板").forEach { label ->
             compose.onNodeWithContentDescription("更多").performClick()
             compose.onNodeWithText("搜索此会话").assertIsDisplayed()
             compose.onNodeWithText("打开网页").assertIsDisplayed()

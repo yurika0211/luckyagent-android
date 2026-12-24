@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,7 +55,7 @@ fun PairingScannerDialog(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         PairingScanner(onDismiss = onDismiss, onScanned = onScanned)
     }
@@ -142,9 +143,18 @@ private fun PairingScanner(
         Text(
             failure ?: "把 lh qr 的二维码放进画面",
             color = Color.White,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 28.dp),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeDrawingPadding()
+                .padding(top = 28.dp, start = 16.dp, end = 16.dp),
         )
-        TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)) {
+        TextButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(bottom = 24.dp),
+        ) {
             Text("取消", color = Color.White)
         }
     }

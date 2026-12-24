@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.screens.ProcessTimeline
-import com.luckyagent.android.ui.theme.CloverText3
 import com.luckyagent.android.ui.theme.CloverTheme
 
 /** Debug-only screen so a screenshot can show the fixed-height reasoning pane. */
@@ -41,7 +40,7 @@ class PanePreviewActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().padding(top = 48.dp)) {
                     Text(
                         "用户：把思考收进固定高度",
-                        color = CloverText3,
+                        color = CloverTheme.colors.textTertiary,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                     ProcessTimeline(

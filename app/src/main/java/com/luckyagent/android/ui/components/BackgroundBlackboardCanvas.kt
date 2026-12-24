@@ -27,13 +27,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import com.luckyagent.android.ui.screens.formatBackgroundTime
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
@@ -47,6 +47,8 @@ import com.luckyagent.android.data.api.AutonomyDashboardResponse
 import com.luckyagent.android.data.api.AutonomyTaskSummary
 import com.luckyagent.android.data.api.executionSession
 import com.luckyagent.android.ui.graph.*
+import com.luckyagent.android.ui.theme.CloverColors
+import com.luckyagent.android.ui.theme.CloverTheme
 import kotlin.math.max
 
 /** A read-only projection of the existing autonomy dashboard, with the shared graph camera. */
@@ -72,6 +74,7 @@ fun BackgroundBlackboardCanvas(
     val latestGraph by rememberUpdatedState(graph)
     val textMeasurer = rememberTextMeasurer()
     val colors = MaterialTheme.colorScheme
+    val cloverColors = CloverTheme.colors
     val titleStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold, color = colors.onSurface)
     val secondaryStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant)
 
@@ -117,7 +120,7 @@ fun BackgroundBlackboardCanvas(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Canvas(Modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it }
                 .semantics {
-                    contentDescription = "后台协作黑板，${graph.nodes.size} 个节点，${graph.edges.size} 条关系。可通过浏览黑板节点选择任务或 Worker。"
+                    contentDescription = "后台协作黑板，${graph.nodes.size} 个节点，${graph.edges.size} 条关系。可通过浏览黑板节点选择任务或执行节点。"
                     customActions = listOf(
                         CustomAccessibilityAction("浏览黑板节点") { browserOpen = true; true },
                         CustomAccessibilityAction("适应黑板画布") { autoFit = true; true },
@@ -162,7 +165,7 @@ fun BackgroundBlackboardCanvas(
                         to.position.y + to.height / 2,
                     )) else screen(GraphPoint(to.position.x + to.width / 2, to.position.y))
                     val middle = (start.y + end.y) / 2
-                    val color = boardStatusColor(to.status, colors).copy(alpha = if (edge.historical) .5f else .7f)
+                    val color = boardStatusColor(to.status, cloverColors).copy(alpha = if (edge.historical) .5f else .7f)
                     val path = Path().apply {
                         moveTo(start.x, start.y)
                         if (isTask) {
@@ -192,7 +195,7 @@ fun BackgroundBlackboardCanvas(
                     val width = node.width * camera.scale
                     val height = node.height * camera.scale
                     if (top.x + width < 0 || top.y + height < 0 || top.x > size.width || top.y > size.height) return@forEach
-                    val color = boardStatusColor(node.status, colors)
+                    val color = boardStatusColor(node.status, cloverColors)
                     val radius = CornerRadius(minOf(10.dp.toPx(), width / 8))
                     drawRoundRect(colors.surface, top, Size(width, height), radius)
                     if (node.kind == BackgroundNodeKind.Blackboard) {
@@ -204,8 +207,8 @@ fun BackgroundBlackboardCanvas(
                     val inset = 8.dp.toPx()
                     val textWidth = (width - inset * 2).toInt().coerceAtLeast(1)
                     val label = when (node.kind) {
-                        BackgroundNodeKind.Blackboard -> "BLACKBOARD"
-                        BackgroundNodeKind.Worker -> "WORKER · ${backgroundStatusLabel(node.status)}"
+                        BackgroundNodeKind.Blackboard -> "共享黑板"
+                        BackgroundNodeKind.Worker -> "执行节点 · ${backgroundStatusLabel(node.status)}"
                         BackgroundNodeKind.Task -> backgroundStatusLabel(node.status)
                     }
                     val badge = textMeasurer.measure(label, secondaryStyle.copy(color = color), maxLines = 1,
@@ -238,7 +241,7 @@ fun BackgroundBlackboardCanvas(
                 }
             }
         }
-        Text(if (tasks.isEmpty()) "当前范围没有任务 · 点击黑板或 Worker 查看状态" else "拖动画布 · 双指缩放 · 点击节点查看详情", style = MaterialTheme.typography.labelSmall,
+        Text(if (tasks.isEmpty()) "当前范围没有任务 · 点击黑板或执行节点查看状态" else "拖动画布 · 双指缩放 · 点击节点查看详情", style = MaterialTheme.typography.labelSmall,
             color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
     }
 
@@ -251,10 +254,10 @@ fun BackgroundBlackboardCanvas(
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(node.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(when (node.kind) { BackgroundNodeKind.Blackboard -> "共享黑板"; BackgroundNodeKind.Worker -> "Worker"; BackgroundNodeKind.Task -> node.task?.id.orEmpty() },
+                            Text(when (node.kind) { BackgroundNodeKind.Blackboard -> "共享黑板"; BackgroundNodeKind.Worker -> "执行节点"; BackgroundNodeKind.Task -> node.task?.id.orEmpty() },
                                 style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         }
-                        Text(backgroundStatusLabel(node.status), style = MaterialTheme.typography.labelSmall, color = boardStatusColor(node.status, colors))
+                        Text(backgroundStatusLabel(node.status), style = MaterialTheme.typography.labelSmall, color = boardStatusColor(node.status, cloverColors))
                     }
                 }
             }
@@ -269,20 +272,20 @@ fun BackgroundBlackboardCanvas(
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     IconButton(onClick = { selectedId = null }) { Icon(Icons.Outlined.Close, contentDescription = "关闭节点详情") }
                 }
-                Text(backgroundStatusLabel(selected.status), color = boardStatusColor(selected.status, colors), style = MaterialTheme.typography.labelLarge)
+                Text(backgroundStatusLabel(selected.status), color = boardStatusColor(selected.status, cloverColors), style = MaterialTheme.typography.labelLarge)
                 when (selected.kind) {
                     BackgroundNodeKind.Blackboard -> {
                         Text(selected.subtitle)
                         dashboard?.let { runtime ->
-                            Text("Worker ${runtime.pool.workerCount} · 忙碌 ${runtime.pool.busyWorkers} · 空闲 ${runtime.pool.idleWorkers}")
-                            Text("最近心跳：${runtime.lastHeartbeat ?: "尚未收到"}", style = MaterialTheme.typography.bodySmall)
+                            Text("执行节点 ${runtime.pool.workerCount} · 忙碌 ${runtime.pool.busyWorkers} · 空闲 ${runtime.pool.idleWorkers}")
+                            Text("最近心跳：${if (runtime.lastHeartbeat.isNullOrBlank()) "尚未收到" else formatBackgroundTime(runtime.lastHeartbeat)}", style = MaterialTheme.typography.bodySmall)
                             runtime.heartbeatEvents.takeLast(3).asReversed().forEach { event ->
-                                Text("${event.mode} · 领取 ${event.tasksPulled} · 完成 ${event.tasksDone} · 失败 ${event.tasksFailed}", style = MaterialTheme.typography.bodySmall)
+                                Text("${localizedHeartbeatMode(event.mode)} · 领取 ${event.tasksPulled} · 完成 ${event.tasksDone} · 失败 ${event.tasksFailed}", style = MaterialTheme.typography.bodySmall)
                                 event.actions.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
                             }
                         }
                         if (tasks.isEmpty()) Text("当前筛选范围内没有任务。", color = colors.onSurfaceVariant)
-                        Text("黑板连接 Worker；任务按服务器上报的归属连线。虚线表示已完成任务或未上报的 Worker。",
+                        Text("黑板连接执行节点；任务按服务器上报的归属连线。虚线表示已完成任务或未上报的执行节点。",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                     BackgroundNodeKind.Worker -> {
@@ -293,12 +296,12 @@ fun BackgroundBlackboardCanvas(
                                 TextButton(onClick = { selectedId = null; onOpenTask(taskId) }) { Text("查看当前任务") }
                             }
                             worker.sessionId?.takeIf(String::isNotBlank)?.let { sessionId ->
-                                Button(onClick = { selectedId = null; onOpenSession(sessionId) }) { Text("打开 Worker 对话") }
+                                Button(onClick = { selectedId = null; onOpenSession(sessionId) }) { Text("打开执行节点对话") }
                             }
                         }
                     }
                     BackgroundNodeKind.Task -> selected.task?.let { task ->
-                        Text("${task.id} · ${task.priority.ifBlank { "normal" }} · ${selected.workerId ?: "待领取"}", style = MaterialTheme.typography.bodySmall)
+                        Text("${task.id} · ${localizedBoardPriority(task.priority)} · ${selected.workerId ?: "待领取"}", style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { selectedId = null; onOpenTask(task.id) }) { Text("查看任务详情") }
                             task.executionSession()?.let { sessionId ->
@@ -316,9 +319,9 @@ fun BackgroundBlackboardCanvas(
     }
 }
 
-private fun boardStatusColor(status: String, colors: ColorScheme): Color = when (status.lowercase()) {
-    "blocked", "failed", "error" -> colors.error
-    "ready" -> if (colors.surface.luminance() < .5f) Color(0xFFF0C265) else Color(0xFF896100)
-    "idle", "stopped", "unknown", "" -> colors.onSurfaceVariant
-    else -> colors.primary
+private fun boardStatusColor(status: String, colors: CloverColors): Color = when (status.lowercase()) {
+    "blocked", "failed", "error" -> colors.danger
+    "ready" -> colors.warning
+    "idle", "stopped", "unknown", "" -> colors.textTertiary
+    else -> colors.accent
 }
