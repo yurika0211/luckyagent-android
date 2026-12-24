@@ -438,8 +438,11 @@ internal fun outerProcessLabel(
     ownsCurrentTurn: Boolean = true,
 ): String? {
     if (!isLatestProcess || !ownsCurrentTurn) return null
-    if (!isResponding) return processNotice?.trim()?.ifBlank { null }
-    return liveSummary?.trim()?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(160)
+    if (!isResponding) {
+        return processNotice?.trim()?.ifBlank { null }?.let { activityStatusLine(it) ?: it }
+    }
+    val raw = liveSummary?.trim()?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(160)
+    return raw?.let { activityStatusLine(it) ?: it }
 }
 
 /** A status box opened for a new turn before any reasoning or tool text arrives. */
