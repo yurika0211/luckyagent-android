@@ -72,7 +72,7 @@ internal fun WorkspaceScreen(
             AppDestination.Background -> BackgroundScreen(state, vm)
             AppDestination.Memory -> MemoryScreen(state, vm)
             AppDestination.Trajectory -> TrajectoryScreen(state, vm)
-            AppDestination.Settings -> SettingsScreen(state, vm, back, onScan, onPickQrImage)
+            AppDestination.Settings -> SettingsScreen(state, vm, back, onScan, onPickQrImage, navigationOpen = !visible)
             else -> Unit
         }
     }

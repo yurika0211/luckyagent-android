@@ -1259,8 +1259,12 @@ fun ChatScreen(
                     when (edit) {
                         is DrawerEdit.Create -> {
                             vm.createSession(edit.title, edit.project)
-                            if (!usePermanentSessionPane) {
-                                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                            when (resolvedMode) {
+                                SessionPaneMode.Permanent -> Unit
+                                SessionPaneMode.OverlayDrawer -> overlayDrawerOpen = false
+                                SessionPaneMode.CompactPager -> compactPagerScope.launch {
+                                    compactPagerState.animateScrollToPage(CompactChatPage)
+                                }
                             }
                         }
                         is DrawerEdit.Rename -> vm.renameSession(edit.id, edit.title)
