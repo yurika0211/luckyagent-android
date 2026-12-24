@@ -9,6 +9,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import com.luckyagent.android.ui.components.LocalPageSwitch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.ui.AppDestination
@@ -20,12 +25,17 @@ import com.luckyagent.android.ui.components.ScreenHeader
 @Composable
 fun RuntimeConfigScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(
-            eyebrow = "服务配置",
-            title = appDestinationTitle(AppDestination.RuntimeConfig),
-            subtitle = "保存后会影响这台电脑上的服务 · ${state.settings.apiBase.ifBlank { "未设置服务地址" }}",
-            onBack = onBack,
-        )
+        // Invalid numeric input and pending secret clears only exist in Compose.
+        val editing = remember(state.taskConnection, state.runtimeConfigEtag) { mutableStateOf(false) }
+        val switch = LocalPageSwitch.current
+        CompositionLocalProvider(LocalPageSwitch provides if (editing.value) null else switch) {
+            ScreenHeader(
+                eyebrow = "服务配置",
+                title = appDestinationTitle(AppDestination.RuntimeConfig),
+                subtitle = "保存后会影响这台电脑上的服务 · ${state.settings.apiBase.ifBlank { "未设置服务地址" }}",
+                onBack = onBack,
+            )
+        }
         Column(
             Modifier
                 .weight(1f)
@@ -35,7 +45,9 @@ fun RuntimeConfigScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit)
                 .imePadding()
                 .padding(16.dp),
         ) {
-            RuntimeSettingsPanel(state, vm)
+            key(state.taskConnection, state.runtimeConfigEtag) {
+                RuntimeSettingsPanel(state, vm) { editing.value = true }
+            }
         }
     }
 }

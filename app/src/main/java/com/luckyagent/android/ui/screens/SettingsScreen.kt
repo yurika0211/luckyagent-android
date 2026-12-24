@@ -107,10 +107,10 @@ import com.luckyagent.android.ui.theme.tabularDigits
 fun SettingsScreen(
     state: AppUiState,
     vm: AppViewModel,
-    navigationOpen: Boolean = false,
     onBack: (() -> Unit)? = null,
     onScan: () -> Unit = {},
     onPickQrImage: () -> Unit = {},
+    navigationOpen: Boolean = false,
 ) {
     val s = state.settings
     val colors = CloverTheme.colors
@@ -248,7 +248,7 @@ private fun SettingsConnectionSummary(
 }
 
 @Composable
-private fun StandaloneConnectionCard(state: AppUiState, settings: ClientSettings, vm: AppViewModel) {
+internal fun StandaloneConnectionCard(state: AppUiState, settings: ClientSettings, vm: AppViewModel) {
     val colors = CloverTheme.colors
     var apiBase by rememberSaveable(settings.standaloneApiBase) { mutableStateOf(settings.standaloneApiBase) }
     var apiKey by rememberSaveable(settings.standaloneApiKey) { mutableStateOf(settings.standaloneApiKey) }
@@ -305,7 +305,7 @@ private fun SettingsSectionTitle(title: String) {
 }
 
 @Composable
-private fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
+internal fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
     val colors = CloverTheme.colors
     val haptics = rememberCloverHaptics()
     val hasWallpaper = LocalHasWallpaper.current
@@ -529,7 +529,7 @@ private fun AppearancePreview(
 }
 
 @Composable
-private fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
+internal fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
     val colors = CloverTheme.colors
     val context = LocalContext.current
     val permissionMissing = android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -664,7 +664,7 @@ private fun requestNoticePermission(context: android.content.Context, enabled: B
 }
 
 @Composable
-private fun SettingsUpdateCard(state: AppUiState, vm: AppViewModel) {
+internal fun SettingsUpdateCard(state: AppUiState, vm: AppViewModel) {
     val colors = CloverTheme.colors
     val update = state.update
     CloverCard {
@@ -838,7 +838,7 @@ private fun SettingsSessionCard(s: ClientSettings, vm: AppViewModel, hiddenCards
 }
 
 @Composable
-private fun RuntimeEndpointDialog(
+internal fun RuntimeEndpointDialog(
     endpoint: RuntimeEndpoint,
     onDismiss: () -> Unit,
     onSave: (RuntimeEndpoint) -> Unit,
@@ -926,7 +926,7 @@ private fun SettingsField(label: String, value: String, onValueChange: (String) 
 }
 
 @Composable
-private fun SettingsLiveCard(state: AppUiState, vm: AppViewModel) {
+internal fun SettingsLiveCard(state: AppUiState, vm: AppViewModel) {
     val colors = CloverTheme.colors
     CloverCard {
         Text("连接检查", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)

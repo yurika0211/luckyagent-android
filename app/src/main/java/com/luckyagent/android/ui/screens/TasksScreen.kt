@@ -42,7 +42,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import com.luckyagent.android.BuildConfig
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -94,55 +96,61 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-@Composable
-fun TasksScreen(state: AppUiState, vm: AppViewModel) {
+internal fun visibleTasks(state: AppUiState): List<TaskSummary> {
     val query = state.taskQuery.trim().lowercase()
     val sessionId = state.settings.sessionId
-    val tasks = remember(state.tasks, state.taskFilter, state.taskQuery, state.hiddenSessionCards, sessionId) {
-        state.tasks.filter { task ->
-            if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Task, task.id)) return@filter false
-            val status = task.status.lowercase()
-            val matchesFilter = when (state.taskFilter) {
-                TaskFilter.All -> true
-                TaskFilter.Active -> status == "pending" || status == "running" || status == "blocked"
-                TaskFilter.Completed -> status == "completed"
-                TaskFilter.Failed -> status == "failed" || status == "timeout"
-                TaskFilter.Cancelled -> status == "cancelled"
-            }
-            val matchesQuery = query.isBlank() || listOf(
-                task.id,
-                task.description,
-                task.source,
-                task.mode,
-                task.status,
-            ).any { it.lowercase().contains(query) }
-            matchesFilter && matchesQuery
+    return state.tasks.filter { task ->
+        if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Task, task.id)) return@filter false
+        val status = task.status.lowercase()
+        val matchesFilter = when (state.taskFilter) {
+            TaskFilter.All -> true
+            TaskFilter.Active -> status == "pending" || status == "running" || status == "blocked"
+            TaskFilter.Completed -> status == "completed"
+            TaskFilter.Failed -> status == "failed" || status == "timeout"
+            TaskFilter.Cancelled -> status == "cancelled"
         }
+        val matchesQuery = query.isBlank() || listOf(
+            task.id,
+            task.description,
+            task.source,
+            task.mode,
+            task.status,
+        ).any { it.lowercase().contains(query) }
+        matchesFilter && matchesQuery
+    }
+}
+
+@Composable
+fun TasksScreen(state: AppUiState, vm: AppViewModel) {
+    val tasks = remember(state.tasks, state.taskFilter, state.taskQuery, state.hiddenSessionCards, state.settings.sessionId) {
+        visibleTasks(state)
     }
 
     val detail = state.selectedTask
+    val selected = state.selectedTaskId != null
     val activeTaskId = state.selectedTaskId ?: detail?.root?.summary?.id
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val useMasterDetail = maxWidth >= 760.dp
-        val showSingleDetailHeader = !useMasterDetail && detail != null
-        val masterDetailSelected = if (useMasterDetail) activeTaskId else detail?.root?.summary?.id
+        val showSingleDetailHeader = !useMasterDetail && selected
+        val masterDetailSelected = if (useMasterDetail) activeTaskId else state.selectedTaskId
         Column(Modifier.fillMaxSize()) {
             ScreenHeader(
                 eyebrow = "任务调度",
                 title = if (showSingleDetailHeader) "任务详情" else appDestinationTitle(AppDestination.Tasks),
-                subtitle = if (showSingleDetailHeader) {
-                    detail!!.root.summary.description.ifBlank { detail.root.summary.id }
-                } else {
-                    if (state.taskPolling) "正在跟踪进行中的任务" else "由当前会话衍生的协作任务"
+                subtitle = when {
+                    showSingleDetailHeader && detail == null -> state.selectedTaskId.orEmpty()
+                    showSingleDetailHeader && detail != null -> detail.root.summary.description.ifBlank { detail.root.summary.id }
+                    state.taskPolling -> "正在跟踪进行中的任务"
+                    else -> "由当前会话衍生的协作任务"
                 },
                 onBack = if (showSingleDetailHeader) vm::clearSelectedTask else ({ vm.navigate(AppDestination.Chat) }),
                 actions = {
                     IconButton(onClick = {
                         if (showSingleDetailHeader) {
-                            vm.selectTask(detail!!.root.summary.id)
+                            vm.refreshSelectedTask()
                         } else {
                             vm.refreshTasks()
-                            activeTaskId?.let { vm.selectTask(it) }
+                            if (selected) vm.refreshSelectedTask()
                         }
                     }) {
                         Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
@@ -166,40 +174,80 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
                     )
                 },
                 detailContent = { itemId, applyHorizontalInsets ->
-                    val currentDetail = detail?.takeIf { it.root.summary.id == itemId }
-                    when {
-                        currentDetail != null -> {
-                            TaskDetailContent(
-                                state = state,
-                                detail = currentDetail,
-                                vm = vm,
-                                applyHorizontalInsets = applyHorizontalInsets,
-                            )
-                        }
-                        state.taskDetailLoading -> {
-                            WorkspaceSkeletonList(
-                                style = WorkspaceSkeletonStyle.Card,
-                                rows = 3,
-                                contentPadding = rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets),
-                            )
-                        }
-                        state.taskDetailError != null -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets)),
+                    Column(Modifier.fillMaxSize()) {
+                        val visit = state.taskVisit
+                        if (BuildConfig.FLUTTER_TASK_DETAIL) {
+                            var enabled by remember(visit) { mutableStateOf(vm.taskTrialEnabled()) }
+                            TextButton(
+                                onClick = {
+                                    enabled = !enabled
+                                    vm.setTaskTrialEnabled(enabled)
+                                },
+                                modifier = Modifier.windowInsetsPadding(
+                                    if (applyHorizontalInsets) LocalContentHorizontalInsets.current else WindowInsets(0, 0, 0, 0),
+                                ),
                             ) {
-                                ErrorLine(state.taskDetailError, Modifier.padding(horizontal = 0.dp))
-                                LoadFailedState("任务详情", { vm.selectTask(itemId) })
+                                Text(if (enabled) "关闭试用并切回原版" else "开启 Flutter 试用（下次进入生效）")
                             }
                         }
-                        detail != null -> {
-                            TaskDetailContent(
-                                state = state,
-                                detail = detail,
-                                vm = vm,
-                                applyHorizontalInsets = applyHorizontalInsets,
-                            )
+                        val snapshot = state.taskTrialSnapshot
+                        if (BuildConfig.FLUTTER_TASK_DETAIL && snapshot != null && state.selectedTaskId == itemId) {
+                            if (state.taskDetailLoading) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
+                            state.taskDetailError?.let { ErrorLine(it) }
+                            key(visit) {
+                                FlutterTaskHost(
+                                    snapshot = if (state.taskDetailCancelling) {
+                                        snapshot + mapOf("canCancel" to false, "cancelling" to true)
+                                    } else {
+                                        snapshot
+                                    },
+                                    onOpenResult = { vm.handleTaskTrialAction(state, "taskResult", "") },
+                                    onAction = { name, value -> vm.handleTaskTrialAction(state, name, value) },
+                                    onFallback = { vm.fallbackTaskTrial(visit) },
+                                    modifier = Modifier.fillMaxWidth().weight(1f),
+                                )
+                            }
+                        } else {
+                            val currentDetail = detail?.takeIf { it.root.summary.id == itemId }
+                            when {
+                                currentDetail != null -> {
+                                    TaskDetailContent(
+                                        state = state,
+                                        detail = currentDetail,
+                                        vm = vm,
+                                        cancelling = state.taskDetailCancelling,
+                                        applyHorizontalInsets = applyHorizontalInsets,
+                                    )
+                                }
+                                state.taskDetailLoading -> {
+                                    WorkspaceSkeletonList(
+                                        style = WorkspaceSkeletonStyle.Card,
+                                        rows = 3,
+                                        contentPadding = rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets),
+                                    )
+                                }
+                                state.taskDetailError != null -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets)),
+                                    ) {
+                                        ErrorLine(state.taskDetailError, Modifier.padding(horizontal = 0.dp))
+                                        LoadFailedState("任务详情", { vm.selectTask(itemId) })
+                                    }
+                                }
+                                detail != null -> {
+                                    TaskDetailContent(
+                                        state = state,
+                                        detail = detail,
+                                        vm = vm,
+                                        cancelling = state.taskDetailCancelling,
+                                        applyHorizontalInsets = applyHorizontalInsets,
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -464,6 +512,7 @@ private fun TaskDetailContent(
     state: AppUiState,
     detail: TaskDetail,
     vm: AppViewModel,
+    cancelling: Boolean = state.taskDetailCancelling,
     applyHorizontalInsets: Boolean = true,
 ) {
     val colors = CloverTheme.colors
@@ -528,7 +577,7 @@ private fun TaskDetailContent(
                     TaskMetric("失败", summary.failedChildren.toString(), colors.danger)
                 }
                 if (!summary.status.isTerminalTaskStatus()) {
-                    Button(onClick = { vm.cancelTask(summary) }) {
+                    Button(onClick = { vm.cancelTask(summary) }, enabled = !cancelling) {
                         Icon(Icons.Outlined.Close, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("取消任务")
@@ -567,7 +616,7 @@ private fun TaskDetailContent(
             item {
                 TaskSectionHeader("执行时间线", "任务推进过程中的关键事件")
             }
-            items(detail.events, key = { event -> "${event.type}-${event.time}-${event.childId}" }) { event ->
+            itemsIndexed(detail.events, key = { index, event -> "$index-${event.type}-${event.time}-${event.childId}" }) { _, event ->
                 TaskEventCard(event)
             }
         } else if (detail.origin == TaskOrigin.Legacy) {
@@ -675,7 +724,6 @@ private fun localizedAgentPayloadKey(key: String): String = when (key.lowercase(
     "reason" -> "原因"
     else -> key.replace('_', ' ')
 }
-
 internal fun agentMessageSummary(message: AgentMessage): String? {
     val preferred = listOf("error", "output", "position", "vote", "content", "message", "summary", "state")
     for (key in preferred) {
@@ -755,7 +803,7 @@ internal fun TaskFlowStrip(
     }
 }
 
-private fun jsonLabel(value: kotlinx.serialization.json.JsonElement): String =
+internal fun jsonLabel(value: kotlinx.serialization.json.JsonElement): String =
     (value as? JsonPrimitive)?.content ?: value.toString()
 
 @Composable
@@ -986,7 +1034,17 @@ internal fun localizedEventType(type: String): String = when (type.lowercase()) 
     else -> type.ifBlank { "事件" }.replace('.', ' ').replace('_', ' ')
 }
 
-private fun String.taskReadableAction(task: TaskSummary): String = when {
+internal fun friendlyTaskMode(mode: String): String = localizedTaskMode(mode)
+
+internal fun friendlyTaskSource(source: String): String = localizedTaskSource(source)
+
+internal fun friendlyTaskRole(role: String): String = localizedTaskRole(role)
+
+internal fun friendlyAgentMessageType(type: String): String = localizedAgentMessageType(type)
+
+internal fun friendlyEventType(type: String): String = localizedEventType(type)
+
+internal fun String.taskReadableAction(task: TaskSummary): String = when {
     taskNeedsAttention() -> task.error?.takeIf { it.isNotBlank() } ?: "此任务需要留意或处理"
     taskIsActive() && task.childCount > 0 -> "已完成 ${task.completedChildren} / ${task.childCount} 个步骤"
     taskIsActive() -> "正在处理该任务"
@@ -1012,7 +1070,7 @@ private fun StatusDot(status: String) {
     Box(Modifier.size(10.dp).clip(CircleShape).background(taskStatusColor(status)))
 }
 
-private fun formatTaskTime(raw: String?): String {
+internal fun formatTaskTime(raw: String?): String {
     if (raw.isNullOrBlank()) return "—"
     return runCatching {
         Instant.parse(raw).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault()))

@@ -40,7 +40,7 @@ import kotlinx.serialization.json.contentOrNull
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
+fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel, onEdit: () -> Unit = {}) {
     val colors = CloverTheme.colors
     val schema = state.runtimeConfigSchema
     var clearSecrets by remember(state.runtimeConfigRevision) { mutableStateOf(emptySet<String>()) }
@@ -94,7 +94,10 @@ fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel) {
                             root = state.runtimeConfigDraft,
                             vm = vm,
                             cleared = clearSecrets.contains(field.path),
+                            enabled = !busy,
+                            onEdit = onEdit,
                             onClearChanged = { cleared ->
+                                onEdit()
                                 clearSecrets = if (cleared) clearSecrets + field.path else clearSecrets - field.path
                             },
                             onValidationChanged = { hasError ->
@@ -170,6 +173,8 @@ private fun RuntimeConfigField(
     root: JsonObject?,
     vm: AppViewModel,
     cleared: Boolean,
+    enabled: Boolean,
+    onEdit: () -> Unit,
     onClearChanged: (Boolean) -> Unit,
     onValidationChanged: (Boolean) -> Unit,
 ) {
@@ -191,14 +196,20 @@ private fun RuntimeConfigField(
         ) {
             Text(field.path + if (field.secret) "（密钥）" else "", color = colors.text)
             Checkbox(
+                enabled = enabled,
                 checked = runtimeConfigBoolean(current),
-                onCheckedChange = { vm.updateRuntimeConfigDraft(field.path, JsonPrimitive(it)) },
+                onCheckedChange = {
+                    onEdit()
+                    vm.updateRuntimeConfigDraft(field.path, JsonPrimitive(it))
+                },
             )
         }
     } else {
         OutlinedTextField(
+            enabled = enabled,
             value = text,
             onValueChange = { value ->
+                onEdit()
                 text = value
                 if (field.secret && value.isEmpty()) {
                     parseError = null
@@ -218,7 +229,7 @@ private fun RuntimeConfigField(
             singleLine = field.type != "object" && field.type != "array",
         )
         if (field.secret) {
-            TextButton(onClick = { onClearChanged(!cleared) }) { Text(if (cleared) "已标记清空" else "清空密钥") }
+            TextButton(enabled = enabled, onClick = { onClearChanged(!cleared) }) { Text(if (cleared) "已标记清空" else "清空密钥") }
         }
     }
 }

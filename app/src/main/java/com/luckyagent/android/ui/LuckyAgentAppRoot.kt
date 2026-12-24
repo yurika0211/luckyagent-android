@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
@@ -78,8 +79,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -88,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +104,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.luckyagent.android.BuildConfig
 import com.luckyagent.android.data.settings.AppearanceStore
 import com.luckyagent.android.perf.PerfFrameTracker
 import com.luckyagent.android.perf.PerfProbe
@@ -113,28 +118,27 @@ import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.cloverImageOutline
 import com.luckyagent.android.ui.components.rememberAppearanceFile
 import com.luckyagent.android.ui.components.rememberCloverHaptics
-import com.luckyagent.android.ui.screens.BackgroundScreen
 import com.luckyagent.android.ui.screens.ChatScreen
-import com.luckyagent.android.ui.screens.CronScreen
 import com.luckyagent.android.ui.screens.FirstConnectionScreen
-import com.luckyagent.android.ui.screens.GatewaysScreen
-import com.luckyagent.android.ui.screens.MemoryScreen
-import com.luckyagent.android.ui.screens.PluginsScreen
-import com.luckyagent.android.ui.screens.RuntimeConfigScreen
-import com.luckyagent.android.ui.screens.SettingsScreen
-import com.luckyagent.android.ui.screens.SkillsScreen
-import com.luckyagent.android.ui.screens.TasksScreen
-import com.luckyagent.android.ui.screens.TrajectoryScreen
+import com.luckyagent.android.ui.screens.FlutterPairing
+import com.luckyagent.android.ui.screens.FlutterTaskHost
+import com.luckyagent.android.ui.screens.LocalFlutterPresentation
+import com.luckyagent.android.ui.screens.ShellTrial
+import com.luckyagent.android.ui.screens.WorkspaceScreen
 import com.luckyagent.android.ui.screens.appDestinationTitle
 import com.luckyagent.android.ui.screens.computerNavDestinations
 import com.luckyagent.android.ui.screens.decodeQrUri
+import com.luckyagent.android.ui.screens.flutterPresentation
 import com.luckyagent.android.ui.screens.needsConnectionSetup
 import com.luckyagent.android.ui.theme.CloverColors
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.tabularDigits
+import java.net.URI
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal val AppNavRailWidth = 88.dp
 /** Minimum comfortable width reserved for primary chat/content when side panes are fixed. */
@@ -235,6 +239,18 @@ private fun StandaloneComputerPage(dest: AppDestination, vm: AppViewModel) {
 @Composable
 fun LuckyAgentAppRoot(vm: AppViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val trial = remember(context) { ShellTrial(context.applicationContext) }
+    val wallpaper = state.settings.chatBackgroundFile
+        .takeIf { it == AppearanceStore.BACKGROUND_FILE }
+        ?.let { AppearanceStore.file(context, it).isFile } == true
+    CompositionLocalProvider(LocalFlutterPresentation provides state.settings.flutterPresentation(wallpaper)) {
+        LuckyAgentLayout(vm, state, trial)
+    }
+}
+
+@Composable
+private fun LuckyAgentLayout(vm: AppViewModel, state: AppUiState, trial: ShellTrial) {
     val navigationPager = rememberPagerState(initialPage = 1, pageCount = { 2 })
     val compactNavigationDiagnosticsEnabled = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 700
     SideEffect {
@@ -265,6 +281,7 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
         { scope.launch { navigationPager.animateScrollToPage(0) }; Unit }
     }
     val setupRequired = needsConnectionSetup(state.settings, state.computerLink)
+    val guard = remember { NavigationGuard() }
 
     // Chat owns a continuous navigation/chat/sessions pager on compact layouts.
     // Other destinations reuse the same full-page navigation beside their content.
@@ -324,8 +341,10 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
         }
 
         AppScaffold(
+            guard = guard,
             state = state,
             vm = vm,
+            trial = trial,
             useRail = useRail,
             sessionPaneMode = breakpoints.sessionPaneMode,
             setupRequired = setupRequired,
@@ -338,10 +357,18 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
     }
 }
 
+// Both the compact pager and the wide rail can leave a page without pressing Back.
+internal class NavigationGuard {
+    var intercept: ((() -> Unit) -> Unit)? = null
+    fun leave(next: () -> Unit) = intercept?.invoke(next) ?: next()
+}
+
 @Composable
 private fun AppScaffold(
+    guard: NavigationGuard,
     state: AppUiState,
     vm: AppViewModel,
+    trial: ShellTrial,
     useRail: Boolean,
     sessionPaneMode: SessionPaneMode,
     setupRequired: Boolean,
@@ -354,14 +381,26 @@ private fun AppScaffold(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberCloverHaptics()
-    var scanningPairing by remember { mutableStateOf(false) }
+    fun pairingVisit(): String = vm.ui.value.let { current ->
+        "${current.taskConnection}:${current.settings.connectionMode}:${current.destination}:" +
+            needsConnectionSetup(current.settings, current.computerLink)
+    }
+    var permissionVisit by rememberSaveable { mutableStateOf<String?>(null) }
+    var galleryVisit by rememberSaveable { mutableStateOf<String?>(null) }
+    var scanningVisit by rememberSaveable { mutableStateOf<String?>(null) }
     val cameraPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-    ) { granted -> scanningPairing = granted }
+    ) { granted ->
+        val expected = permissionVisit
+        permissionVisit = null
+        if (granted && expected == pairingVisit()) scanningVisit = expected
+    }
     val qrImagePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val expected = galleryVisit
+        galleryVisit = null
+        if (uri == null || expected != pairingVisit()) return@rememberLauncherForActivityResult
         val text = runCatching { decodeQrUri(context, uri) }.getOrNull()
         if (text.isNullOrBlank()) {
             haptics.reject()
@@ -371,13 +410,26 @@ private fun AppScaffold(
             vm.applyPairingQr(text)
         }
     }
-    val startPairingScan = {
+    val startPairingScan: () -> Unit = {
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(
             context,
             android.Manifest.permission.CAMERA,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (granted) scanningPairing = true
-        else cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+        if (granted) scanningVisit = pairingVisit()
+        else if (permissionVisit == null) {
+            permissionVisit = pairingVisit()
+            cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+    val pickPairingImage: () -> Unit = {
+        if (galleryVisit == null) {
+            galleryVisit = pairingVisit()
+            qrImagePicker.launch(
+                androidx.activity.result.PickVisualMediaRequest(
+                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
+                ),
+            )
+        }
     }
     val surfaceOpacity = com.luckyagent.android.ui.components.SurfaceOpacity(
         chrome = state.settings.chromeOpacity.coerceIn(0, 100) / 100f,
@@ -418,61 +470,39 @@ private fun AppScaffold(
             CloverWallpaperBackdrop(state.settings)
             Row(Modifier.fillMaxSize()) {
                 if (useRail && !setupRequired) {
-                    Box(
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = surfaceOpacity.drawer))
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
-                            .fillMaxHeight(),
-                    ) {
-                        NavigationRail(
-                            modifier = Modifier
-                                .widthIn(min = AppNavRailWidth)
-                                .width(AppNavRailWidth)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
-                            containerColor = Color.Transparent,
-                        ) {
-                            Spacer(Modifier.height(16.dp))
-                            BrandMark(state.settings.avatarFile, state.settings.avatarVersion, size = 42.dp, corner = 14.dp)
-                            Spacer(Modifier.height(16.dp))
-                            RailDestination(nav(AppDestination.Chat), state, vm)
-                            Text(
-                                "这台电脑",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CloverTheme.colors.textTertiary,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                            )
-                            computerNavItems.forEach { RailDestination(it, state, vm) }
-                            Spacer(Modifier.height(12.dp))
-                            RailDestination(nav(AppDestination.Settings), state, vm)
-                            Spacer(Modifier.height(12.dp))
-                            HostTelemetryMiniCard(
-                                telemetry = state.hostTelemetry,
-                                compact = true,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                            )
-                        }
-                    }
+                    AppNavigationRail(
+                        state = state,
+                        vm = vm,
+                        guard = guard,
+                        trial = trial,
+                        surfaceOpacity = surfaceOpacity,
+                    )
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     Box(Modifier.widthIn(max = 1440.dp).fillMaxSize()) {
                         if (setupRequired) {
-                            FirstConnectionScreen(
-                                state = state,
-                                onScan = startPairingScan,
-                                onPickQrImage = {
-                                    qrImagePicker.launch(
-                                        androidx.activity.result.PickVisualMediaRequest(
-                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                        ),
-                                    )
-                                },
-                                onSubmit = vm::submitFirstConnection,
-                                onRetry = { vm.verifyComputerConnection() },
-                                onUseStandalone = vm::useStandaloneConnection,
-                            )
+                            if (trial.pairing) {
+                                FlutterPairing(
+                                    state = state,
+                                    trial = trial,
+                                    current = { vm.ui.value },
+                                    onScan = startPairingScan,
+                                    onPickQrImage = pickPairingImage,
+                                    onSubmit = vm::submitFirstConnection,
+                                    onRetry = { vm.verifyComputerConnection() },
+                                    onUseStandalone = vm::useStandaloneConnection,
+                                )
+                            } else {
+                                FirstConnectionScreen(
+                                    state = state,
+                                    onScan = startPairingScan,
+                                    onPickQrImage = pickPairingImage,
+                                    onSubmit = vm::submitFirstConnection,
+                                    onRetry = { vm.verifyComputerConnection() },
+                                    onUseStandalone = vm::useStandaloneConnection,
+                                    onTryFlutter = if (BuildConfig.FLUTTER_TASK_DETAIL) ({ trial.updatePairing(true) }) else null,
+                                )
+                            }
                         } else {
                             AnimatedContent(
                                 targetState = state.destination,
@@ -501,22 +531,23 @@ private fun AppScaffold(
                                         sessionPaneMode = sessionPaneMode,
                                         onOpenSettings = { vm.navigate(AppDestination.Settings) },
                                         navigationContent = if (useRail) null else { onSelect, onClose ->
-                                            NavigationPage(state = state, onSelect = onSelect, onClose = onClose)
+                                            AppNavigationMenu(
+                                                state = state,
+                                                trial = trial,
+                                                onSelect = onSelect,
+                                                onClose = onClose,
+                                            )
                                         },
                                     )
                                 } else if (useRail) {
                                     SecondaryDestinationContent(
+                                        guard = guard,
+                                        trial = trial,
                                         destination = destination,
                                         state = state,
                                         vm = vm,
                                         onScan = startPairingScan,
-                                        onPickQrImage = {
-                                            qrImagePicker.launch(
-                                                androidx.activity.result.PickVisualMediaRequest(
-                                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                                ),
-                                            )
-                                        },
+                                        onPickQrImage = pickPairingImage,
                                     )
                                 } else {
                                     val focusManager = LocalFocusManager.current
@@ -535,12 +566,13 @@ private fun AppScaffold(
                                         userScrollEnabled = navigationPager.settledPage == 0,
                                     ) { page ->
                                         if (page == 0) {
-                                            NavigationPage(
+                                            AppNavigationMenu(
                                                 state = state,
+                                                trial = trial,
                                                 onSelect = { target ->
                                                     scope.launch {
                                                         navigationPager.scrollToPage(1)
-                                                        vm.navigate(target)
+                                                        guard.leave { vm.navigate(target) }
                                                     }
                                                 },
                                                 onClose = { scope.launch { navigationPager.animateScrollToPage(1) } },
@@ -555,18 +587,14 @@ private fun AppScaffold(
                                             )
                                         } else {
                                             SecondaryDestinationContent(
+                                                guard = guard,
+                                                trial = trial,
                                                 destination = destination,
                                                 state = state,
                                                 vm = vm,
                                                 navigationOpen = navigationOpen,
                                                 onScan = startPairingScan,
-                                                onPickQrImage = {
-                                                    qrImagePicker.launch(
-                                                        androidx.activity.result.PickVisualMediaRequest(
-                                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                                        ),
-                                                    )
-                                                },
+                                                onPickQrImage = pickPairingImage,
                                             )
                                         }
                                     }
@@ -605,13 +633,16 @@ private fun AppScaffold(
                         .padding(top = 8.dp),
                 )
             }
-            if (scanningPairing) {
+            val activeScan = scanningVisit
+            if (activeScan != null && activeScan == pairingVisit()) {
                 com.luckyagent.android.ui.screens.PairingScannerDialog(
-                    onDismiss = { scanningPairing = false },
+                    onDismiss = { scanningVisit = null },
                     onScanned = { text ->
-                        haptics.confirm()
-                        scanningPairing = false
-                        vm.applyPairingQr(text)
+                        scanningVisit = null
+                        if (activeScan == pairingVisit()) {
+                            haptics.confirm()
+                            vm.applyPairingQr(text)
+                        }
                     },
                 )
             }
@@ -622,6 +653,8 @@ private fun AppScaffold(
 
 @Composable
 private fun SecondaryDestinationContent(
+    guard: NavigationGuard,
+    trial: ShellTrial,
     destination: AppDestination,
     state: AppUiState,
     vm: AppViewModel,
@@ -630,42 +663,213 @@ private fun SecondaryDestinationContent(
     onPickQrImage: () -> Unit,
 ) {
     if (state.settings.connectionMode == "standalone" && destination.readsFromComputer()) {
-        StandaloneComputerPage(destination, vm)
+        if (trial.navigation) {
+            FlutterComputerPlaceholder(state, vm, trial)
+        } else {
+            StandaloneComputerPage(destination, vm)
+        }
         return
     }
-    when (destination) {
-        AppDestination.Chat -> Unit
-        AppDestination.Tasks -> TasksScreen(state = state, vm = vm)
-        AppDestination.Background -> BackgroundScreen(state = state, vm = vm)
-        AppDestination.Cron -> CronScreen(state = state, vm = vm)
-        AppDestination.Trajectory -> TrajectoryScreen(state = state, vm = vm)
-        AppDestination.Gateways -> GatewaysScreen(state = state, vm = vm)
-        AppDestination.Skills -> SkillsScreen(state = state, vm = vm)
-        AppDestination.Plugins -> PluginsScreen(state = state, vm = vm)
-        AppDestination.Memory -> MemoryScreen(state = state, vm = vm)
-        AppDestination.RuntimeConfig -> RuntimeConfigScreen(
+    WorkspaceScreen(
+        guard = guard,
+        state = state,
+        vm = vm,
+        onScan = onScan,
+        onPickQrImage = onPickQrImage,
+        visible = !navigationOpen,
+    )
+}
+
+@Composable
+private fun AppNavigationMenu(
+    state: AppUiState,
+    trial: ShellTrial,
+    onSelect: (AppDestination) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (trial.navigation) {
+        FlutterNavigation(
             state = state,
-            vm = vm,
-            onBack = { vm.navigate(AppDestination.Chat) },
+            trial = trial,
+            rail = false,
+            onSelect = onSelect,
+            onClose = onClose,
+            modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         )
-        AppDestination.Settings -> SettingsScreen(
+    } else {
+        NavigationPage(
             state = state,
-            vm = vm,
-            navigationOpen = navigationOpen,
-            onBack = { vm.navigate(AppDestination.Chat) },
-            onScan = onScan,
-            onPickQrImage = onPickQrImage,
+            onSelect = onSelect,
+            onClose = onClose,
+            modifier = modifier,
+            onTryFlutter = if (BuildConfig.FLUTTER_TASK_DETAIL) ({ trial.updateNavigation(true) }) else null,
         )
     }
 }
 
 @Composable
-private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel) {
+private fun AppNavigationRail(
+    state: AppUiState,
+    vm: AppViewModel,
+    guard: NavigationGuard,
+    trial: ShellTrial,
+    surfaceOpacity: com.luckyagent.android.ui.components.SurfaceOpacity,
+) {
+    Box(
+        modifier = Modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = surfaceOpacity.drawer))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
+            .fillMaxHeight(),
+    ) {
+        if (trial.navigation) {
+            FlutterNavigation(
+                state = state,
+                trial = trial,
+                rail = true,
+                onSelect = { dest -> guard.leave { vm.navigate(dest) } },
+                onClose = {},
+                modifier = Modifier.width(AppNavRailWidth).fillMaxHeight(),
+            )
+        } else {
+            NavigationRail(
+                modifier = Modifier
+                    .widthIn(min = AppNavRailWidth)
+                    .width(AppNavRailWidth)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
+                containerColor = Color.Transparent,
+            ) {
+                Spacer(Modifier.height(16.dp))
+                BrandMark(state.settings.avatarFile, state.settings.avatarVersion, size = 42.dp, corner = 14.dp)
+                Spacer(Modifier.height(16.dp))
+                RailDestination(nav(AppDestination.Chat), state, vm, guard)
+                Text(
+                    "这台电脑",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CloverTheme.colors.textTertiary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                )
+                computerNavItems.forEach { RailDestination(it, state, vm, guard) }
+                Spacer(Modifier.height(12.dp))
+                RailDestination(nav(AppDestination.Settings), state, vm, guard)
+                if (BuildConfig.FLUTTER_TASK_DETAIL) {
+                    IconButton(onClick = { trial.updateNavigation(true) }) {
+                        Icon(Icons.Outlined.Apps, contentDescription = "试用 Flutter 导航")
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                HostTelemetryMiniCard(
+                    telemetry = state.hostTelemetry,
+                    compact = true,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+internal fun navigationComputerHost(address: String): String = runCatching {
+    val uri = URI(address)
+    val host = uri.host ?: return ""
+    if (uri.port < 0) host else "$host:${uri.port}"
+}.getOrDefault("")
+
+@Composable
+private fun FlutterNavigation(
+    state: AppUiState,
+    trial: ShellTrial,
+    rail: Boolean,
+    onSelect: (AppDestination) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier,
+) {
+    val context = LocalContext.current
+    val colors = CloverTheme.colors
+    val avatarFile = state.settings.avatarFile
+        .takeIf { it == AppearanceStore.AVATAR_FILE }
+        ?.let { AppearanceStore.file(context, it) }
+    val modified = avatarFile?.lastModified()
+    val avatar by produceState<ByteArray?>(null, avatarFile, modified) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                avatarFile?.takeIf { it.length() in 1L..512L * 1024 }?.readBytes()
+            }.getOrNull()
+        }
+    }
+    val snapshot = mapOf(
+        "page" to if (rail) "navigationRail" else "navigation",
+        "selected" to state.destination.name,
+        "items" to navItems.map { item ->
+            mapOf(
+                "target" to item.dest.name,
+                "label" to item.label,
+                "badge" to (badgeColor(item.dest, state, colors)?.toArgb()?.toLong()?.and(0xffffffffL) ?: 0L),
+            )
+        },
+        "standalone" to (state.settings.connectionMode == "standalone"),
+        "live" to com.luckyagent.android.ui.components.socketStateLive(state.socketState),
+        "connection" to com.luckyagent.android.ui.components.socketStateLabel(
+            state.socketState,
+            responding = state.isResponding,
+            addressMissing = state.settings.apiBase.isBlank(),
+        ),
+        "computer" to navigationComputerHost(state.settings.apiBase),
+        "resources" to state.hostResourceLines.take(3),
+    ).let { navigation -> avatar?.let { navigation + ("avatar" to it) } ?: navigation }
+    FlutterTaskHost(
+        snapshot = snapshot,
+        modifier = modifier,
+        onOpenResult = {},
+        onFallback = { trial.updateNavigation(false) },
+        onAction = { name, value ->
+            if (trial.navigation) when (name) {
+                "native" -> trial.updateNavigation(false)
+                "closeNavigation" -> if (!rail) onClose()
+                "navigate" -> navItems.singleOrNull { it.dest.name == value }?.let { onSelect(it.dest) }
+            }
+        },
+    )
+}
+
+@Composable
+private fun FlutterComputerPlaceholder(state: AppUiState, vm: AppViewModel, trial: ShellTrial) {
+    val destination = state.destination
+    val openNavigation = LocalOpenNavigationDrawer.current
+    FlutterTaskHost(
+        snapshot = mapOf(
+            "page" to "standaloneComputer",
+            "title" to appDestinationTitle(destination),
+            "showNavigation" to (openNavigation != null),
+        ),
+        modifier = Modifier.fillMaxSize(),
+        onOpenResult = {},
+        onFallback = { trial.updateNavigation(false) },
+        onAction = { name, _ ->
+            val current = vm.ui.value
+            if (trial.navigation && current.destination == destination &&
+                current.settings.connectionMode == "standalone"
+            ) when (name) {
+                "native" -> trial.updateNavigation(false)
+                "openNavigation" -> openNavigation?.invoke()
+                "switchRuntime" -> {
+                    vm.useRuntimeConnection()
+                    vm.navigate(destination)
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel, guard: NavigationGuard) {
     val badge = badgeColor(item.dest, state, CloverTheme.colors)
     val selected = state.destination == item.dest
     NavigationRailItem(
         selected = selected,
-        onClick = { vm.navigate(item.dest) },
+        onClick = { guard.leave { vm.navigate(item.dest) } },
         icon = {
             val iconView: @Composable () -> Unit = {
                 Crossfade(
@@ -691,6 +895,7 @@ private fun NavigationPage(
     onSelect: (AppDestination) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    onTryFlutter: (() -> Unit)? = null,
 ) {
     val colors = CloverTheme.colors
     val live = com.luckyagent.android.ui.components.socketStateLive(state.socketState)
@@ -718,6 +923,11 @@ private fun NavigationPage(
                     color = colors.textTertiary,
                     modifier = Modifier.padding(top = 2.dp),
                 )
+            }
+            if (onTryFlutter != null) {
+                IconButton(onClick = onTryFlutter) {
+                    Icon(Icons.Outlined.Apps, contentDescription = "试用 Flutter 导航")
+                }
             }
             IconButton(onClick = onClose) {
                 Icon(Icons.Outlined.Close, contentDescription = "关闭导航", tint = colors.textSecondary)

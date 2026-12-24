@@ -1,0 +1,17 @@
+name: task_detail
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: ^3.5.0
+dependencies:
+  flutter:
+    sdk: flutter
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  module:
+    androidX: true
+    androidPackage: com.luckyagent.task_detail
+    iosBundleIdentifier: com.luckyagent.taskDetail
