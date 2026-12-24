@@ -158,4 +158,25 @@ class SettingsRepositoryThemeTest {
         reloadedMedia.update { it.copy(fontFamily = "comic-sans") }
         assertEquals("sans", reloadedMedia.snapshot().fontFamily)
     }
+
+    @Test
+    fun chatBackgroundDimDefaultsToZeroAndPersistsRange() {
+        val prefs = InMemorySharedPreferences()
+        val repo = SettingsRepository(prefs, json)
+        assertEquals(0, repo.snapshot().chatBackgroundDim)
+
+        repo.update { it.copy(chatBackgroundDim = 25) }
+        assertEquals(25, repo.snapshot().chatBackgroundDim)
+        assertEquals(25, SettingsRepository(prefs, json).snapshot().chatBackgroundDim)
+
+        repo.update { it.copy(chatBackgroundDim = 0) }
+        assertEquals(0, repo.snapshot().chatBackgroundDim)
+        assertEquals(0, SettingsRepository(prefs, json).snapshot().chatBackgroundDim)
+
+        prefs.edit().putInt("chat_background_dim", 120).apply()
+        assertEquals(70, SettingsRepository(prefs, json).snapshot().chatBackgroundDim)
+
+        prefs.edit().putInt("chat_background_dim", -10).apply()
+        assertEquals(0, SettingsRepository(prefs, json).snapshot().chatBackgroundDim)
+    }
 }

@@ -4121,7 +4121,7 @@ class AppViewModel(
                     if (fileName == com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE &&
                         current.chatBackgroundFile.isBlank()
                     ) {
-                        applied.copy(chatBackgroundDim = 12)
+                        applied.copy(chatBackgroundDim = 0)
                     } else {
                         applied
                     }
