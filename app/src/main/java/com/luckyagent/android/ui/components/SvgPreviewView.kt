@@ -35,7 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -60,39 +60,46 @@ import java.io.ByteArrayInputStream
  * created only while the card is on screen, and destroyed when it leaves.
  */
 @Composable
-internal fun InlineSvgPreview(source: String, svg: SvgDocument) {
+internal fun InlineSvgPreview(
+    source: String,
+    svg: SvgDocument,
+    active: Boolean = true,
+) {
     var show by remember(source) { mutableStateOf(false) }
     var crashed by remember(source) { mutableStateOf(false) }
-    var widthPx by remember(source) { mutableIntStateOf(0) }
     var measured by remember(source) { mutableStateOf<SvgFrame?>(null) }
     // A declared frame is exact. Without one the square card holds the drawing
     // until the laid-out size comes back from the WebView.
     val frame = svg.frame ?: measured
-    val density = LocalDensity.current
     val viewport = LocalConfiguration.current.screenHeightDp.toFloat()
-    val widthDp = with(density) { widthPx.toDp().value }.takeIf { it > 0f } ?: 320f
-    val height = svgCardHeight(frame, widthDp, viewport).dp
     val colors = CloverTheme.colors
-    val shape = RoundedCornerShape(10.dp)
+    val isDark = CloverTheme.isDark
     val paperColor = CloverLightColors.surface
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .height(height)
-            .clip(shape)
-            .background(if (!crashed) paperColor else colors.surfaceAlt)
-            .border(1.dp, colors.border, shape)
-            .onSizeChanged { widthPx = it.width },
-    ) {
+    val liveContent = active && !show
+    RichArtifactFrame(
+        active = liveContent,
+        label = "SVG 图形",
+        contentHash = source.hashCode(),
+        contentLength = source.length,
+        isDark = isDark,
+        measuredHeightDpForWidth = { w -> frame?.let { svgCardHeight(it, w, viewport) } },
+        fallbackHeightDpForWidth = { w -> svgCardHeight(null, w, viewport) },
+        backgroundColor = if (!crashed && liveContent) paperColor else colors.surfaceAlt,
+        expandButtonTint = if (!crashed && liveContent) CloverLightColors.text else colors.text,
+        expandButtonBackground = (if (!crashed && liveContent) paperColor else colors.surfaceAlt).copy(alpha = 0.85f),
+        expandContentDescription = "全屏查看 SVG",
+        onExpand = { show = true },
+        minHeightDp = 24f,
+        maxHeightDp = 1000f,
+    ) { widthDp ->
         if (crashed) {
             Text(
                 HTML_RENDER_CRASH_MESSAGE,
-                modifier = Modifier.padding(8.dp),
+                modifier = Modifier.padding(12.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.danger,
             )
-        } else if (!show) {
+        } else {
             SvgPage(
                 svg = svg,
                 fit = !svgCardScrolls(frame, widthDp, viewport),
@@ -102,20 +109,6 @@ internal fun InlineSvgPreview(source: String, svg: SvgDocument) {
                     if (svg.frame == null && w > 0 && h > 0) measured = SvgFrame(w.toFloat(), h.toFloat())
                 },
                 onCrashed = { crashed = true },
-            )
-        }
-        IconButton(
-            onClick = { show = true },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(4.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background((if (!crashed) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
-        ) {
-            Icon(
-                Icons.Outlined.OpenInFull,
-                contentDescription = "全屏查看 SVG",
-                tint = if (!crashed) CloverLightColors.text else colors.text,
             )
         }
     }

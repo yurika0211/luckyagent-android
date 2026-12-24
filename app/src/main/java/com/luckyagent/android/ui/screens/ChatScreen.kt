@@ -10,25 +10,44 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -92,6 +111,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 
@@ -115,7 +135,6 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.GridOn
-import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Close
@@ -234,11 +253,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -309,6 +331,8 @@ import com.luckyagent.android.ui.components.socketStateLive
 import com.luckyagent.android.ui.components.socketStateLabel
 import com.luckyagent.android.data.settings.AppearanceStore
 import com.luckyagent.android.ui.components.CloverSearchField
+import com.luckyagent.android.ui.components.SlashCommandPopup
+import com.luckyagent.android.ui.components.cloverPressScale
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.tabularDigits
@@ -334,6 +358,7 @@ import com.luckyagent.android.data.media.CaptureTarget
 import com.luckyagent.android.data.media.VoiceRecorder
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -344,10 +369,24 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import com.luckyagent.android.ui.util.MessageQuote
 import com.luckyagent.android.ui.util.quotePreview
+import com.luckyagent.android.ui.util.AttachmentCategoryTone
 import com.luckyagent.android.ui.util.FileVisualKind
+import com.luckyagent.android.ui.util.VoiceCapsuleMode
 import com.luckyagent.android.ui.util.artifactDownloadUrl
+import com.luckyagent.android.ui.util.attachmentCategoryLabel
+import com.luckyagent.android.ui.util.attachmentCategoryTone
+import com.luckyagent.android.ui.util.availableComposerCommands
+import com.luckyagent.android.ui.util.bubbleExtraTopSpacingDp
+import com.luckyagent.android.ui.util.extractSlashCommandQuery
 import com.luckyagent.android.ui.util.fileVisualKind
 import com.luckyagent.android.ui.util.fileVisualLabel
+import com.luckyagent.android.ui.util.filterSlashCommands
+import com.luckyagent.android.ui.util.pushWaveformSample
+import com.luckyagent.android.ui.util.resolveVoiceCapsuleMode
+import com.luckyagent.android.ui.util.selectSlashCommandText
+import com.luckyagent.android.ui.util.shouldShowComposerStopButton
+import com.luckyagent.android.ui.util.smoothVoiceSample
+import com.luckyagent.android.ui.util.voiceBarHeightDp
 import com.luckyagent.android.ui.util.canDownloadAttachment
 import com.luckyagent.android.ui.util.composerDownloadCaption
 import com.luckyagent.android.ui.components.HtmlPreviewDialog
@@ -900,13 +939,19 @@ fun ChatScreen(
         }
     }
 
-    fun startVoiceCapture() {
+    var pendingVoiceAutoLock by remember { mutableStateOf(false) }
+    var pendingVoiceStartOnGrant by remember { mutableStateOf(false) }
+
+    fun startVoiceCapture(autoLock: Boolean = false) {
         if (isRecordingVoice) return
         val target = CaptureMediaStore.newVoiceTarget(context)
         runCatching {
             voiceRecorder.start(context, target.file)
             pendingVoiceTarget = target
             isRecordingVoice = true
+            voiceLocked = autoLock
+            holdPhase = if (autoLock) HoldTalkPhase.Locked else HoldTalkPhase.Holding
+            lockProgress = if (autoLock) 1f else 0f
             recordingStartedAtMs = System.currentTimeMillis()
             recordingElapsedSec = 0
             captureHint = null
@@ -914,6 +959,9 @@ fun ChatScreen(
             target.file.delete()
             pendingVoiceTarget = null
             isRecordingVoice = false
+            voiceLocked = false
+            holdPhase = HoldTalkPhase.Idle
+            lockProgress = 0f
             recordingStartedAtMs = null
             captureHint = it.message ?: "无法开始录音"
         }
@@ -980,7 +1028,15 @@ fun ChatScreen(
         if (granted) launchCameraCapture() else captureHint = "需要相机权限才能拍照"
     }
     val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startVoiceCapture() else captureHint = "需要麦克风权限才能录音"
+        val autoLock = pendingVoiceAutoLock
+        val startOnGrant = pendingVoiceStartOnGrant
+        pendingVoiceAutoLock = false
+        pendingVoiceStartOnGrant = false
+        when {
+            !granted -> captureHint = "需要麦克风权限才能录音"
+            startOnGrant -> startVoiceCapture(autoLock = autoLock)
+            else -> captureHint = "已获得麦克风权限，请再次按住说话"
+        }
     }
 
     fun requestCameraCapture() {
@@ -988,9 +1044,19 @@ fun ChatScreen(
         else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    fun requestVoiceCapture() {
-        if (hasPermission(Manifest.permission.RECORD_AUDIO)) startVoiceCapture()
-        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    fun requestVoiceCapture(
+        autoLock: Boolean = false,
+        startOnPermissionGrant: Boolean = autoLock,
+    ) {
+        if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            pendingVoiceAutoLock = false
+            pendingVoiceStartOnGrant = false
+            startVoiceCapture(autoLock = autoLock)
+        } else {
+            pendingVoiceAutoLock = autoLock
+            pendingVoiceStartOnGrant = startOnPermissionGrant
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     var sessionPaneExpanded by rememberSaveable { mutableStateOf(true) }
@@ -1125,12 +1191,14 @@ fun ChatScreen(
             }
             holdPhase = phase
             lockProgress = progress
-            if (phase == HoldTalkPhase.Locking && progress >= 1f && !voiceLocked) {
+            if (isRecordingVoice && phase == HoldTalkPhase.Locking && progress >= 1f && !voiceLocked) {
                 voiceLocked = true
                 haptics.confirm()
                 noteLockHint()
             }
-            if (pastSlop && !isRecordingVoice) requestVoiceCapture()
+            if (pastSlop && !isRecordingVoice && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                requestVoiceCapture(autoLock = false, startOnPermissionGrant = false)
+            }
         }
 
         if (usePermanentSessionPane) {
@@ -1161,8 +1229,9 @@ fun ChatScreen(
                     },
                     onVoiceCapture = {
                         showAttachmentOptions = false
-                        requestVoiceCapture()
+                        requestVoiceCapture(autoLock = true, startOnPermissionGrant = true)
                     },
+                    onHoldVoicePermission = { requestVoiceCapture(autoLock = false, startOnPermissionGrant = false) },
                     onVisualPick = {
                         showAttachmentOptions = false
                         visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -1186,8 +1255,9 @@ fun ChatScreen(
                     micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
                     onHoldRelease = { phase, pastSlop ->
                         if (voiceLocked) return@ChatConversation
-                        if (holdTalkTapWasAccidental(phase, pastSlop)) {
+                        if (!isRecordingVoice || holdTalkTapWasAccidental(phase, pastSlop)) {
                             holdPhase = HoldTalkPhase.Idle
+                            lockProgress = 0f
                             return@ChatConversation
                         }
                         stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
@@ -1261,8 +1331,9 @@ fun ChatScreen(
                             },
                             onVoiceCapture = {
                                 showAttachmentOptions = false
-                                requestVoiceCapture()
+                                requestVoiceCapture(autoLock = true, startOnPermissionGrant = true)
                             },
+                            onHoldVoicePermission = { requestVoiceCapture(autoLock = false, startOnPermissionGrant = false) },
                             onVisualPick = {
                                 showAttachmentOptions = false
                                 visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -1286,8 +1357,9 @@ fun ChatScreen(
                             micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
                             onHoldRelease = { phase, pastSlop ->
                                 if (voiceLocked) return@ChatConversation
-                                if (holdTalkTapWasAccidental(phase, pastSlop)) {
+                                if (!isRecordingVoice || holdTalkTapWasAccidental(phase, pastSlop)) {
                                     holdPhase = HoldTalkPhase.Idle
+                                    lockProgress = 0f
                                     return@ChatConversation
                                 }
                                 stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
@@ -1477,6 +1549,7 @@ private fun ChatConversation(
     onToggleAttachment: () -> Unit,
     onCameraCapture: () -> Unit,
     onVoiceCapture: () -> Unit,
+    onHoldVoicePermission: () -> Unit = onVoiceCapture,
     onVisualPick: () -> Unit,
     onFilePick: () -> Unit,
     onExpandDraft: () -> Unit,
@@ -1715,26 +1788,34 @@ private fun ChatConversation(
                 dismissedIds = state.dismissedWorkCardIds,
             )
         }
-        if (workCard != null) {
-            WorkReturnCard(
-                card = workCard,
-                onClose = { vm.dismissWorkCard(workCard.id) },
-                onCancel = { vm.cancelWorkCard(workCard.id) },
-                onOpenResult = {
-                    val session = workCard.sessionId
-                    if (!session.isNullOrBlank()) vm.openSession(session)
-                    if (workCard.terminal) vm.dismissWorkCard(workCard.id)
-                },
-                onOpenDetail = {
-                    if (workCard.kind == WorkCardKind.Background) {
-                        vm.selectBackgroundTask(workCard.id)
-                        vm.navigate(AppDestination.Background)
-                    } else {
-                        vm.selectTask(workCard.id)
-                        vm.navigate(AppDestination.Tasks)
-                    }
-                },
-            )
+        var lastWorkCard by remember(state.settings.apiBase, state.settings.sessionId) { mutableStateOf<WorkCard?>(null) }
+        if (workCard != null) lastWorkCard = workCard
+        AnimatedVisibility(
+            visible = workCard != null,
+            enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+        ) {
+            lastWorkCard?.let { card ->
+                WorkReturnCard(
+                    card = card,
+                    onClose = { vm.dismissWorkCard(card.id) },
+                    onCancel = { vm.cancelWorkCard(card.id) },
+                    onOpenResult = {
+                        val session = card.sessionId
+                        if (!session.isNullOrBlank()) vm.openSession(session)
+                        if (card.terminal) vm.dismissWorkCard(card.id)
+                    },
+                    onOpenDetail = {
+                        if (card.kind == WorkCardKind.Background) {
+                            vm.selectBackgroundTask(card.id)
+                            vm.navigate(AppDestination.Background)
+                        } else {
+                            vm.selectTask(card.id)
+                            vm.navigate(AppDestination.Tasks)
+                        }
+                    },
+                )
+            }
         }
         // The composer plus menu decides whether the card exists at all; the
         // delete key still removes it for this session only.
@@ -2014,15 +2095,15 @@ private fun ChatConversation(
                         top = 8.dp,
                         bottom = 8.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         items = displayRows,
-                        key = { it.key },
-                        contentType = { row ->
+                        key = { _, row -> row.key },
+                        contentType = { _, row ->
                             if (row is com.luckyagent.android.ui.util.UnreadSeparatorRow) "unread" else "message"
                         },
-                    ) { row ->
+                    ) { rowIndex, row ->
                         if (row is com.luckyagent.android.ui.util.UnreadSeparatorRow || row is com.luckyagent.android.ui.util.DateSeparatorRow) {
                             val label = when (row) {
                                 is com.luckyagent.android.ui.util.UnreadSeparatorRow -> "${row.count} 条未读"
@@ -2036,9 +2117,9 @@ private fun ChatConversation(
                                 style = MaterialTheme.typography.labelMedium.tabularDigits(),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
-                            return@items
+                            return@itemsIndexed
                         }
-                        val item = timelineByKey[row.key] ?: return@items
+                        val item = timelineByKey[row.key] ?: return@itemsIndexed
                         when (item) {
                             is ChatTimelineItem.Message -> {
                             val edges = neighborEdges[item.key]
@@ -2082,10 +2163,15 @@ private fun ChatConversation(
                                 flatTop = edges?.flatTop == true,
                                 flatBottom = edges?.flatBottom == true,
                                 showAvatar = edges?.showAvatar != false,
+                                extraTopSpacingDp = bubbleExtraTopSpacingDp(
+                                    flatTop = edges?.flatTop == true,
+                                    isFirstRow = rowIndex == 0,
+                                ),
                             )
                             }
                             is ChatTimelineItem.Process -> ProcessTimeline(
                                 steps = item.steps,
+                                sessionKey = "${state.settings.apiBase}|${state.settings.sessionId}",
                                 highlighted = item.key == activeHitId,
                                 isResponding = state.isResponding && processOwnsTurn(item.steps, timeline),
                                 showCurrentRound = state.isResponding && processOwnsTurn(item.steps, timeline),
@@ -2219,35 +2305,74 @@ private fun ChatConversation(
             }
         }
 
-        if (recap != null && !state.isResponding) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(LocalContentHorizontalInsets.current)
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = CloverTheme.colors.surface.copy(alpha = state.settings.recapOpacity.coerceIn(0, 100) / 100f),
-                border = BorderStroke(1.dp, CloverTheme.colors.border),
-            ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable { recapCollapsed = !recapCollapsed }
-                            .heightIn(min = 44.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+        var lastRecap by remember(state.settings.apiBase, state.settings.sessionId) { mutableStateOf<String?>(null) }
+        if (recap != null) lastRecap = recap
+        AnimatedVisibility(
+            visible = recap != null && !state.isResponding,
+            enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+        ) {
+            lastRecap?.let { visibleRecap ->
+                val chevronRotation by animateFloatAsState(
+                    targetValue = if (recapCollapsed) 0f else 180f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                    label = "recap-chevron",
+                )
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(LocalContentHorizontalInsets.current)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(CloverRadii.Nested),
+                    color = CloverTheme.colors.surface.copy(alpha = state.settings.recapOpacity.coerceIn(0, 100) / 100f),
+                    border = BorderStroke(1.dp, CloverTheme.colors.border),
+                ) {
+                    Column(
+                        Modifier
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .animateContentSize(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
                     ) {
-                        Text("◇  ${recapLabel(recap)}", style = MaterialTheme.typography.labelMedium,
-                            color = CloverTheme.colors.textSecondary, modifier = Modifier.weight(1f))
-                        Icon(if (recapCollapsed) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
-                            contentDescription = recapLabel(recap), tint = CloverTheme.colors.textTertiary)
-                    }
-                    if (!recapCollapsed) {
-                        Text(recap, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { recapCollapsed = !recapCollapsed }
+                                .heightIn(min = 44.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "◇  ${recapLabel(visibleRecap)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CloverTheme.colors.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                Icons.Outlined.ExpandMore,
+                                contentDescription = recapLabel(visibleRecap),
+                                tint = CloverTheme.colors.textTertiary,
+                                modifier = Modifier.graphicsLayer { rotationZ = chevronRotation },
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = !recapCollapsed,
+                            enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                            exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+                        ) {
+                            Text(
+                                visibleRecap,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CloverTheme.colors.textSecondary,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (state.pendingApprovals.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = state.pendingApprovals.isNotEmpty(),
+            enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+        ) {
             // Pinned just above the composer. The recap card may sit above it,
             // but a pending decision must never scroll away with the history.
             ApprovalCards(
@@ -2268,6 +2393,7 @@ private fun ChatConversation(
             onToggleAttachment = onToggleAttachment,
             onCameraCapture = onCameraCapture,
             onVoiceCapture = onVoiceCapture,
+            onHoldVoicePermission = onHoldVoicePermission,
             onVisualPick = onVisualPick,
             onFilePick = onFilePick,
             onExpandDraft = onExpandDraft,
@@ -2382,7 +2508,8 @@ private fun WorkReturnCard(
     CloverCard(
         Modifier
             .windowInsetsPadding(LocalContentHorizontalInsets.current)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .animateContentSize(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -2844,6 +2971,7 @@ internal fun BubbleRow(
     flatTop: Boolean = false,
     flatBottom: Boolean = false,
     showAvatar: Boolean = true,
+    extraTopSpacingDp: Int = 0,
 ) {
     var menuExpanded by remember(bubble.id) { mutableStateOf(false) }
     var infoExpanded by remember(bubble.id) { mutableStateOf(false) }
@@ -2853,7 +2981,10 @@ internal fun BubbleRow(
     val isUser = bubble.role.equals("user", ignoreCase = true)
     val isSystem = bubble.role.equals("system", ignoreCase = true)
     Row(
-        Modifier.fillMaxWidth().semantics { selected = highlighted }
+        Modifier
+            .fillMaxWidth()
+            .then(if (extraTopSpacingDp > 0) Modifier.padding(top = extraTopSpacingDp.dp) else Modifier)
+            .semantics { selected = highlighted }
             .then(if (highlighted) Modifier.background(CloverTheme.colors.accent.copy(alpha = .16f), RoundedCornerShape(12.dp)) else Modifier),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top,
@@ -2894,11 +3025,13 @@ internal fun BubbleRow(
                         Spacer(Modifier.height(4.dp))
                     }
                     Column {
-                        bubble.quote?.let { quote ->
-                            QuoteCard(quote = quote, compact = true)
-                            Spacer(Modifier.height(8.dp))
+                        if (!isUser) {
+                            bubble.quote?.let { quote ->
+                                QuoteCard(quote = quote, compact = true)
+                                Spacer(Modifier.height(8.dp))
+                            }
                         }
-                        if (bubble.content.isNotBlank()) {
+                        if (bubble.content.isNotBlank() || (isUser && bubble.quote != null)) {
                             val shape = RoundedCornerShape(
                                 topStart = if (flatTop && !isUser) 4.dp else 18.dp,
                                 topEnd = if (flatTop && isUser) 4.dp else 18.dp,
@@ -2912,7 +3045,12 @@ internal fun BubbleRow(
                                         if (growing && !dragging) {
                                             // Measure natural content once; do not feed an
                                             // animated height back into the next target.
-                                            Modifier.animateContentSize(animationSpec = tween(180))
+                                            Modifier.animateContentSize(
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMediumLow,
+                                                ),
+                                            )
                                         } else {
                                             Modifier
                                         },
@@ -2946,22 +3084,32 @@ internal fun BubbleRow(
                                             },
                                         ),
                                 ) {
-                                    // Markdown owns block boundaries; blank lines may
-                                    // belong to a code fence, diagram, or HTML body.
-                                    val messageBody = @Composable {
-                                        MarkdownText(
-                                            markdown = bubble.content,
-                                            color = if (isUser) CloverTheme.colors.onUserBubble else CloverTheme.colors.text,
-                                            imageHeaders = imageHeaders,
-                                            imageBaseUrl = imageBaseUrl,
-                                            streaming = bubble.streaming,
-                                            active = surfaceActive,
-                                        )
+                                    if (isUser) {
+                                        bubble.quote?.let { quote ->
+                                            QuoteCard(quote = quote, compact = true, nestedInUserBubble = true)
+                                            if (bubble.content.isNotBlank()) {
+                                                Spacer(Modifier.height(6.dp))
+                                            }
+                                        }
                                     }
-                                    if (selectingText) {
-                                        SelectionContainer { messageBody() }
-                                    } else {
-                                        messageBody()
+                                    if (bubble.content.isNotBlank()) {
+                                        // Markdown owns block boundaries; blank lines may
+                                        // belong to a code fence, diagram, or HTML body.
+                                        val messageBody = @Composable {
+                                            MarkdownText(
+                                                markdown = bubble.content,
+                                                color = if (isUser) CloverTheme.colors.onUserBubble else CloverTheme.colors.text,
+                                                imageHeaders = imageHeaders,
+                                                imageBaseUrl = imageBaseUrl,
+                                                streaming = bubble.streaming,
+                                                active = surfaceActive,
+                                            )
+                                        }
+                                        if (selectingText) {
+                                            SelectionContainer { messageBody() }
+                                        } else {
+                                            messageBody()
+                                        }
                                     }
                                 }
                             }
@@ -3238,13 +3386,29 @@ private fun MessageMenuItem(
 }
 
 @Composable
-private fun QuoteCard(quote: MessageQuote, compact: Boolean = false, onClear: (() -> Unit)? = null) {
+private fun QuoteCard(
+    quote: MessageQuote,
+    compact: Boolean = false,
+    nestedInUserBubble: Boolean = false,
+    onClear: (() -> Unit)? = null,
+) {
+    val shape = RoundedCornerShape(if (nestedInUserBubble) 10.dp else CloverRadii.Nested)
+    val bg = if (nestedInUserBubble) {
+        CloverTheme.colors.onUserBubble.copy(alpha = 0.08f)
+    } else {
+        CloverTheme.colors.surfaceAlt
+    }
+    val borderColor = if (nestedInUserBubble) {
+        CloverTheme.colors.borderStrong.copy(alpha = 0.18f)
+    } else {
+        CloverTheme.colors.border.copy(alpha = 0.28f)
+    }
     Row(
         Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(CloverTheme.colors.surfaceAlt)
-            .border(0.5.dp, CloverTheme.colors.border.copy(alpha = .28f), RoundedCornerShape(8.dp))
+            .then(if (nestedInUserBubble) Modifier else Modifier.fillMaxWidth())
+            .clip(shape)
+            .background(bg)
+            .border(0.5.dp, borderColor, shape)
             .padding(horizontal = 8.dp, vertical = if (compact) 5.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -3256,7 +3420,7 @@ private fun QuoteCard(quote: MessageQuote, compact: Boolean = false, onClear: ((
                 .background(CloverTheme.colors.accent.copy(alpha = .72f)),
         )
         Spacer(Modifier.width(7.dp))
-        Column(Modifier.weight(1f)) {
+        Column(if (nestedInUserBubble) Modifier.weight(1f, fill = false) else Modifier.weight(1f)) {
             Text(
                 "回复 ${quoteRoleLabel(quote.role)}",
                 style = MaterialTheme.typography.labelSmall,
@@ -3493,6 +3657,11 @@ private fun ApprovalCard(
         val kind = option.kind.orEmpty().lowercase()
         kind.contains("reject") || kind.contains("deny") || kind.contains("cancel")
     }
+    val approvalChevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "approval-chevron",
+    )
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -3500,7 +3669,9 @@ private fun ApprovalCard(
         border = BorderStroke(1.dp, CloverTheme.colors.accent.copy(alpha = .35f)),
     ) {
         Column(
-            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            Modifier
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .animateContentSize(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3512,10 +3683,12 @@ private fun ApprovalCard(
                 }
                 IconButton(onClick = { expanded = !expanded }, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
                     Icon(
-                        if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        Icons.Outlined.ExpandMore,
                         contentDescription = if (expanded) "收起" else "展开",
                         tint = CloverTheme.colors.textTertiary,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer { rotationZ = approvalChevronRotation },
                     )
                 }
                 if (!needsInput && allow != null) {
@@ -3537,49 +3710,58 @@ private fun ApprovalCard(
                     ) { Text(deny.label, style = MaterialTheme.typography.labelMedium, color = CloverTheme.colors.textSecondary) }
                 }
             }
-            if (expanded && !needsInput) {
-                approval.reason?.takeIf { it.isNotBlank() && it != summary }?.let { reason ->
-                    Text(reason, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary)
-                }
-                approval.params?.let { params ->
-                    Text(
-                        params.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CloverTheme.colors.textTertiary,
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (expanded && needsInput) {
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CloverTheme.colors.text,
-                )
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    modifier = Modifier.fillMaxWidth().then(if (secure) Modifier else Modifier.heightIn(min = 88.dp)),
-                    label = { Text(if (secure) "凭据" else "填写内容") },
-                    placeholder = { Text(if (secure) "输入后只保存在本机加密库" else "输入后点提交") },
-                    visualTransformation = if (secure) PasswordVisualTransformation() else VisualTransformation.None,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = if (secure) KeyboardType.Password else KeyboardType.Text,
-                        imeAction = if (secure) ImeAction.Done else ImeAction.Default,
-                    ),
-                    singleLine = secure,
-                    minLines = if (secure) 1 else 3,
-                )
-                if (secure) {
-                    Text(
-                        "明文不会发给模型，也不会出现在聊天记录里。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CloverTheme.colors.textSecondary,
-                    )
+            AnimatedVisibility(
+                visible = expanded && !needsInput,
+                enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    approval.reason?.takeIf { it.isNotBlank() && it != summary }?.let { reason ->
+                        Text(reason, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary)
+                    }
+                    approval.params?.let { params ->
+                        Text(
+                            params.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CloverTheme.colors.textTertiary,
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-            if (expanded && needsInput) {
+            AnimatedVisibility(
+                visible = expanded && needsInput,
+                enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CloverTheme.colors.text,
+                    )
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.fillMaxWidth().then(if (secure) Modifier else Modifier.heightIn(min = 88.dp)),
+                        label = { Text(if (secure) "凭据" else "填写内容") },
+                        placeholder = { Text(if (secure) "输入后只保存在本机加密库" else "输入后点提交") },
+                        visualTransformation = if (secure) PasswordVisualTransformation() else VisualTransformation.None,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (secure) KeyboardType.Password else KeyboardType.Text,
+                            imeAction = if (secure) ImeAction.Done else ImeAction.Default,
+                        ),
+                        singleLine = secure,
+                        minLines = if (secure) 1 else 3,
+                    )
+                    if (secure) {
+                        Text(
+                            "明文不会发给模型，也不会出现在聊天记录里。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CloverTheme.colors.textSecondary,
+                        )
+                    }
                 if (approval.options.isEmpty()) {
                     Text("没有可用的审批选项", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 } else {
@@ -3606,6 +3788,7 @@ private fun ApprovalCard(
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -3615,6 +3798,7 @@ private fun ApprovalCard(
 @Composable
 internal fun ProcessTimeline(
     steps: List<ChatBubble>,
+    sessionKey: String = "",
     isResponding: Boolean,
     showCurrentRound: Boolean = false,
     liveSummary: String? = null,
@@ -3671,8 +3855,17 @@ internal fun ProcessTimeline(
                 modifier = Modifier.size(18.dp),
             )
         }
-        currentRoundReasoning(steps, showCurrentRound)?.let { body ->
-            CurrentRoundPane(body, imageHeaders, imageBaseUrl)
+        val currentReasoning = currentRoundReasoning(steps, showCurrentRound)
+        var lastReasoning by remember(sessionKey, steps.firstOrNull()?.id) { mutableStateOf<ChatBubble?>(null) }
+        if (currentReasoning != null) lastReasoning = currentReasoning
+        AnimatedVisibility(
+            visible = currentReasoning != null,
+            enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+        ) {
+            lastReasoning?.let { body ->
+                CurrentRoundPane(body, imageHeaders, imageBaseUrl)
+            }
         }
     }
 }
@@ -3706,6 +3899,7 @@ private fun CurrentRoundPane(
             .heightIn(max = 160.dp)
             .clip(shape)
             .background(surface)
+            .animateContentSize(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow))
             .onSizeChanged { viewportHeight = it.height }
             .testTag("current-round-pane"),
     ) {
@@ -3780,11 +3974,17 @@ private fun ThinkingSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "thinking-header") {
+                val activeThinking = steps.any { (!it.toolDone && it.role == "tool") || it.streaming } ||
+                    collabLabel?.contains("中") == true
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("🧠", style = MaterialTheme.typography.titleLarge)
+                    CloverBreathingMark(
+                        size = 20.dp,
+                        animate = activeThinking,
+                        monochromeTint = if (activeThinking) null else CloverTheme.colors.accent,
+                    )
                     Spacer(Modifier.width(10.dp))
                     Text(
                         collabLabel ?: "思考了 ${steps.size} 步",
@@ -3825,26 +4025,93 @@ private fun ThinkingSheet(
                     }
                 }
             }
-            items(steps) { step ->
-                when {
-                    step.role == "compact" -> CompactProgressRow(step.content)
-                    step.role == "reasoning" || step.isIntermediate -> ReasoningPart(step, imageHeaders, imageBaseUrl)
-                    else -> ToolPart(
-                        step,
-                        imageHeaders,
-                        imageBaseUrl,
-                        onDownload,
-                        onCancelDownload,
-                        onOpenFile,
-                        downloadFor,
-                        onQuote,
-                        onCopy,
-                        onExpand,
-                        expanding = expandingHistoryIndex >= 0 && expandingHistoryIndex == step.historyIndex,
-                    )
+            itemsIndexed(
+                items = steps,
+                key = { index, step -> "${step.id}-$index" },
+            ) { index, step ->
+                val colors = CloverTheme.colors
+                val isToolStep = step.role != "compact" && step.role != "reasoning" && !step.isIntermediate
+                val nodeColor = when {
+                    step.role == "compact" -> colors.info
+                    step.role == "reasoning" || step.isIntermediate -> colors.accent
+                    step.toolSuccess == false -> colors.danger
+                    !step.toolDone -> colors.accent
+                    else -> colors.leaf
+                }
+                ThinkingTimelineRow(
+                    statusColor = nodeColor,
+                    dotOffsetDp = if (isToolStep) 22.dp else 12.dp,
+                    showTopSpine = index > 0,
+                    showBottomSpine = index < steps.lastIndex,
+                ) {
+                    when {
+                        step.role == "compact" -> CompactProgressRow(step.content)
+                        step.role == "reasoning" || step.isIntermediate -> ReasoningPart(step, imageHeaders, imageBaseUrl)
+                        else -> ToolPart(
+                            step,
+                            imageHeaders,
+                            imageBaseUrl,
+                            onDownload,
+                            onCancelDownload,
+                            onOpenFile,
+                            downloadFor,
+                            onQuote,
+                            onCopy,
+                            onExpand,
+                            expanding = expandingHistoryIndex >= 0 && expandingHistoryIndex == step.historyIndex,
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ThinkingTimelineRow(
+    statusColor: Color,
+    dotOffsetDp: androidx.compose.ui.unit.Dp,
+    showTopSpine: Boolean,
+    showBottomSpine: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val spineColor = CloverTheme.colors.border
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val spineX = 7.dp.toPx()
+                val dotY = dotOffsetDp.toPx().coerceAtMost(size.height / 2f)
+                val dotRadius = 4.dp.toPx()
+                val gap = 3.dp.toPx()
+                val strokePx = 1.5.dp.toPx()
+                if (showTopSpine && dotY - dotRadius - gap > 0f) {
+                    drawLine(
+                        color = spineColor,
+                        start = Offset(spineX, 0f),
+                        end = Offset(spineX, dotY - dotRadius - gap),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                if (showBottomSpine && dotY + dotRadius + gap < size.height) {
+                    drawLine(
+                        color = spineColor,
+                        start = Offset(spineX, dotY + dotRadius + gap),
+                        end = Offset(spineX, size.height),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                drawCircle(
+                    color = statusColor,
+                    radius = dotRadius,
+                    center = Offset(spineX, dotY),
+                )
+            }
+            .padding(start = 22.dp),
+    ) {
+        content()
     }
 }
 
@@ -3907,86 +4174,95 @@ private fun ToolPart(
 ) {
     var expanded by remember(bubble.id) { mutableStateOf(false) }
     var menuExpanded by remember(bubble.id) { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    onClick = { expanded = !expanded },
-                    onLongClick = { menuExpanded = true },
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "tool-part-chevron",
+    )
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .combinedClickable(
+                        onClick = { expanded = !expanded },
+                        onLongClick = { menuExpanded = true },
+                    )
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!bubble.toolDone && bubble.toolSuccess != false) {
+                    CloverBreathingMark(
+                        size = 12.dp,
+                        animate = true,
+                        monochromeTint = CloverTheme.colors.accent,
+                    )
+                    Spacer(Modifier.width(9.dp))
+                }
+                Text(
+                    bubble.toolName ?: "工具调用",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CloverTheme.colors.textSecondary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!bubble.toolDone && bubble.toolSuccess != false) {
-                CloverBreathingMark(
-                    size = 12.dp,
-                    animate = true,
-                    monochromeTint = CloverTheme.colors.accent,
+                Text(
+                    when {
+                        !bubble.toolDone -> "运行中"
+                        bubble.toolSuccess == false -> "失败"
+                        else -> "完成"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (bubble.toolSuccess == false) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
                 )
-            } else {
-                Box(
-                    Modifier.size(7.dp).clip(CircleShape).background(
-                        if (bubble.toolSuccess == false) CloverTheme.colors.danger else CloverTheme.colors.leaf,
-                    ),
+                Icon(
+                    Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "收起工具详情" else "展开工具详情",
+                    tint = CloverTheme.colors.textTertiary,
+                    modifier = Modifier
+                        .padding(start = 2.dp)
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
                 )
             }
-            Spacer(Modifier.width(9.dp))
-            Text(
-                bubble.toolName ?: "工具调用",
-                style = MaterialTheme.typography.bodySmall,
-                color = CloverTheme.colors.textSecondary,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                when {
-                    !bubble.toolDone -> "运行中"
-                    bubble.toolSuccess == false -> "失败"
-                    else -> "完成"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (bubble.toolSuccess == false) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
-            )
-            Icon(
-                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = if (expanded) "收起工具详情" else "展开工具详情",
-                tint = CloverTheme.colors.textTertiary,
-                modifier = Modifier.padding(start = 2.dp).size(18.dp),
+            MessageActionMenu(
+                expanded = menuExpanded,
+                onDismiss = { menuExpanded = false },
+                onQuote = { onQuote(bubble) },
+                onCopy = { onCopy(bubble) },
             )
         }
-        MessageActionMenu(
-            expanded = menuExpanded,
-            onDismiss = { menuExpanded = false },
-            onQuote = { onQuote(bubble) },
-            onCopy = { onCopy(bubble) },
-        )
-    }
-    AnimatedVisibility(visible = expanded) {
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, bottom = 4.dp)) {
-            bubble.toolArgs?.takeIf { it.isNotBlank() }?.let {
-                Text("输入", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
-                MonoBlock(it)
-            }
-            bubble.toolOutput?.takeIf { it.isNotBlank() }?.let {
-                Text(if (bubble.toolSuccess == false) "错误" else "结果", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
-                MarkdownText(
-                    markdown = it,
-                    color = CloverTheme.colors.textSecondary,
-                    imageHeaders = imageHeaders,
-                    imageBaseUrl = imageBaseUrl,
-                )
-                if (bubble.contentTruncated) {
-                    FullTextButton(bubble, expanding, onExpand)
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 6.dp)) {
+                bubble.toolArgs?.takeIf { it.isNotBlank() }?.let {
+                    Text("输入", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                    MonoBlock(it)
                 }
-            }
-            bubble.attachments.forEach { media ->
-                ChatMediaPreview(
-                    media, imageHeaders, imageBaseUrl, onDownload, downloadFor(media),
-                    onCancelDownload = onCancelDownload,
-                    onOpenFile = onOpenFile,
-                )
+                bubble.toolOutput?.takeIf { it.isNotBlank() }?.let {
+                    Text(if (bubble.toolSuccess == false) "错误" else "结果", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                    MarkdownText(
+                        markdown = it,
+                        color = CloverTheme.colors.textSecondary,
+                        imageHeaders = imageHeaders,
+                        imageBaseUrl = imageBaseUrl,
+                    )
+                    if (bubble.contentTruncated) {
+                        FullTextButton(bubble, expanding, onExpand)
+                    }
+                }
+                bubble.attachments.forEach { media ->
+                    ChatMediaPreview(
+                        media, imageHeaders, imageBaseUrl, onDownload, downloadFor(media),
+                        onCancelDownload = onCancelDownload,
+                        onOpenFile = onOpenFile,
+                    )
+                }
             }
         }
     }
@@ -3994,13 +4270,25 @@ private fun ToolPart(
 
 @Composable
 private fun MonoBlock(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 2.dp, vertical = 4.dp),
-    )
+    val shape = RoundedCornerShape(CloverRadii.Nested)
+    SelectionContainer {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(shape)
+                .background(CloverTheme.colors.surfaceAlt)
+                .border(1.dp, CloverTheme.colors.border, shape)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = CloverTheme.colors.text,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 @Composable
@@ -4014,6 +4302,7 @@ private fun ComposerBar(
     onToggleAttachment: () -> Unit,
     onCameraCapture: () -> Unit,
     onVoiceCapture: () -> Unit,
+    onHoldVoicePermission: () -> Unit = onVoiceCapture,
     onVisualPick: () -> Unit,
     onFilePick: () -> Unit,
     onExpandDraft: () -> Unit,
@@ -4057,6 +4346,41 @@ private fun ComposerBar(
     val hasInput = state.composer.isNotBlank() || state.pendingMedia.isNotEmpty() || state.pendingQuote != null
     val isStopCommand = state.composer.trim().equals("/stop", ignoreCase = true)
     val shownActivity = activityStatusLine(state.activityLine)
+    val slashQuery = extractSlashCommandQuery(state.composer)
+    val luckySupported = showsLuckyComposer(state.settings.connectionMode, state.socketState)
+    val availableCommands = remember(state.commands, state.settings.connectionMode, luckySupported) {
+        availableComposerCommands(state.commands, state.settings.connectionMode, luckySupported)
+    }
+    val filteredCommands = remember(availableCommands, slashQuery) {
+        slashQuery?.let { filterSlashCommands(availableCommands, it) }.orEmpty()
+    }
+    var composerFieldValue by remember {
+        mutableStateOf(TextFieldValue(state.composer, TextRange(state.composer.length)))
+    }
+    LaunchedEffect(state.composer) {
+        if (composerFieldValue.text != state.composer) {
+            composerFieldValue = TextFieldValue(
+                text = state.composer,
+                selection = TextRange(state.composer.length),
+            )
+        }
+    }
+    fun selectSlashCommand(cmd: com.luckyagent.android.data.api.RuntimeCommand) {
+        val next = selectSlashCommandText(cmd)
+        composerFieldValue = TextFieldValue(
+            text = next,
+            selection = TextRange(next.length),
+        )
+        onChange(next)
+    }
+    var slashDismissed by remember(state.composer) { mutableStateOf(false) }
+    val showSlashPopup = slashQuery != null && filteredCommands.isNotEmpty() && !isRecordingVoice && !slashDismissed
+    var selectedSlashIndex by remember(slashQuery, filteredCommands) { mutableIntStateOf(0) }
+    LaunchedEffect(slashQuery, state.settings.connectionMode, state.commandsLoaded) {
+        if (slashQuery != null && state.settings.connectionMode != "standalone" && !state.commandsLoaded) {
+            vm.loadCommands()
+        }
+    }
     LaunchedEffect(showContextSheet) {
         if (showContextSheet) vm.refreshContextInspect()
     }
@@ -4167,111 +4491,14 @@ private fun ComposerBar(
                 Spacer(Modifier.height(6.dp))
             }
         }
-        if (isRecordingVoice) {
-            val slideLabel = when {
-                voiceLocked -> if (voicePaused) "已暂停" else "已锁定"
-                holdPhase == HoldTalkPhase.CancelArmed -> "松手取消"
-                else -> "左滑取消"
-            }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp)) {
-                if (!voiceLocked && state.settings.voiceLockHintShown < 3) {
-                    Text("上滑可锁定", color = CloverTheme.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
-                }
-                if (voiceLocked && voicePaused && !state.settings.voicePauseHintSeen) {
-                    Text("暂停后可继续", color = CloverTheme.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
-                }
-                if (voiceLocked) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Start,
-                    ) {
-                        TextButton(
-                            onClick = onCancelVoice,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.Close,
-                                contentDescription = null,
-                                tint = CloverTheme.colors.danger,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "取消",
-                                color = CloverTheme.colors.danger,
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CloverBreathingMark(
-                        size = 14.dp,
-                        animate = !voicePaused,
-                        monochromeTint = CloverTheme.colors.danger,
-                    )
-                    Icon(
-                        if (voiceLocked) Icons.Outlined.Lock else Icons.Outlined.Mic,
-                        contentDescription = null,
-                        tint = CloverTheme.colors.danger,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .graphicsLayer {
-                                translationY = if (voiceLocked) 0f else -lockProgress * 18.dp.toPx()
-                            },
-                    )
-                    Text(
-                        text = "$slideLabel ${formatElapsed(recordingElapsedSec)}",
-                        color = CloverTheme.colors.textSecondary,
-                        style = MaterialTheme.typography.bodyMedium.tabularDigits(),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    VoiceWaveform(paused = voicePaused, level = voiceLevel, modifier = Modifier.weight(1f))
-                    if (voiceLocked) {
-                        TextButton(
-                            onClick = onPauseVoice,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(if (voicePaused) "继续" else "暂停", maxLines = 1, softWrap = false)
-                        }
-                        Button(
-                            onClick = onStopVoice,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CloverTheme.colors.danger,
-                                contentColor = CloverTheme.colors.onDanger,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 34.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.Stop,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("结束", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        } else if (!expandError.isNullOrBlank()) {
+        if (!isRecordingVoice && !expandError.isNullOrBlank()) {
             Text(
                 text = expandError,
                 color = CloverTheme.colors.danger,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
             )
-        } else if (!captureHint.isNullOrBlank()) {
+        } else if (!isRecordingVoice && !captureHint.isNullOrBlank()) {
             Text(
                 text = captureHint,
                 color = CloverTheme.colors.danger,
@@ -4377,109 +4604,252 @@ private fun ComposerBar(
                 onRetry = vm::retryLuckySegment,
             )
         }
+        AnimatedVisibility(
+            visible = showSlashPopup,
+            enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+        ) {
+            SlashCommandPopup(
+                commands = filteredCommands,
+                selectedIndex = selectedSlashIndex.coerceIn(0, (filteredCommands.size - 1).coerceAtLeast(0)),
+                onSelect = ::selectSlashCommand,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        val voiceMode = resolveVoiceCapsuleMode(holdPhase, voiceLocked, voicePaused)
+        val pillColor = when {
+            isRecordingVoice && voiceMode == VoiceCapsuleMode.CancelArmed -> CloverTheme.colors.dangerSoft
+            isRecordingVoice -> CloverTheme.colors.surfaceElevated
+            else -> CloverTheme.colors.surface.copy(alpha = state.settings.composerOpacity.coerceIn(0, 100) / 100f)
+        }
+        val pillBorder = when {
+            isRecordingVoice && voiceMode == VoiceCapsuleMode.CancelArmed -> BorderStroke(1.dp, CloverTheme.colors.danger)
+            isRecordingVoice -> BorderStroke(1.dp, CloverTheme.colors.accent.copy(alpha = 0.55f))
+            else -> BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .4f))
+        }
+        val showStop = shouldShowComposerStopButton(
+            isResponding = chatWorking,
+            inputText = state.composer,
+            hasPendingMedia = state.pendingMedia.isNotEmpty() || state.pendingQuote != null,
+        )
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = CloverTheme.colors.surface.copy(alpha = state.settings.composerOpacity.coerceIn(0, 100) / 100f),
+            color = pillColor,
             shape = RoundedCornerShape(CloverRadii.ComposerPill),
-            border = BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .4f)),
+            border = pillBorder,
             shadowElevation = 0.dp,
         ) {
-        Row(
-            Modifier
-                .padding(start = 2.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
-                .heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = onToggleAttachment,
-                modifier = Modifier.size(44.dp),
+            Row(
+                Modifier
+                    .padding(start = 2.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    if (showAttachmentOptions) Icons.Outlined.Close else Icons.Outlined.Add,
-                    contentDescription = if (showAttachmentOptions) "关闭附件选项" else "添加附件",
-                    tint = CloverTheme.colors.textSecondary,
-                )
-            }
-            BasicTextField(
-                value = state.composer,
-                onValueChange = onChange,
-                cursorBrush = SolidColor(CloverTheme.colors.accent),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 44.dp, max = 140.dp)
-                    .padding(horizontal = 2.dp, vertical = 12.dp),
-                decorationBox = { inner ->
-                    if (state.composer.isEmpty()) {
-                        Text(
-                            when {
-                                state.luckyActive -> "继续添加，提交时一起发给电脑"
-                                state.settings.connectionMode == "standalone" -> "直接问模型，/search 搜索"
-                                else -> "问 LuckyAgent"
-                            },
-                            color = CloverTheme.colors.textTertiary,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                AnimatedContent(
+                    targetState = isRecordingVoice,
+                    modifier = Modifier.weight(1f),
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(160)) togetherWith fadeOut(animationSpec = tween(120))
+                    },
+                    label = "composer-capsule-left-center",
+                ) { recording ->
+                    if (recording) {
+                        VoiceRecorderCapsuleLeftCenter(
+                            mode = voiceMode,
+                            voiceLocked = voiceLocked,
+                            voicePaused = voicePaused,
+                            recordingElapsedSec = recordingElapsedSec,
+                            voiceLevel = voiceLevel,
+                            onCancelVoice = onCancelVoice,
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = onToggleAttachment,
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Icon(
+                                    if (showAttachmentOptions) Icons.Outlined.Close else Icons.Outlined.Add,
+                                    contentDescription = if (showAttachmentOptions) "关闭附件选项" else "添加附件",
+                                    tint = CloverTheme.colors.textSecondary,
+                                )
+                            }
+                            BasicTextField(
+                                value = composerFieldValue,
+                                onValueChange = { next ->
+                                    composerFieldValue = next
+                                    if (next.text != state.composer) {
+                                        onChange(next.text)
+                                    }
+                                },
+                                cursorBrush = SolidColor(CloverTheme.colors.accent),
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp, max = 140.dp)
+                                    .padding(horizontal = 2.dp, vertical = 12.dp)
+                                    .onPreviewKeyEvent { event ->
+                                        if (!showSlashPopup || event.type != KeyEventType.KeyDown) {
+                                            return@onPreviewKeyEvent false
+                                        }
+                                        when (event.key) {
+                                            Key.DirectionDown -> {
+                                                selectedSlashIndex = (selectedSlashIndex + 1) % filteredCommands.size
+                                                true
+                                            }
+                                            Key.DirectionUp -> {
+                                                selectedSlashIndex = (selectedSlashIndex - 1 + filteredCommands.size) % filteredCommands.size
+                                                true
+                                            }
+                                            Key.Escape -> {
+                                                slashDismissed = true
+                                                true
+                                            }
+                                            Key.Tab, Key.Enter, Key.NumPadEnter -> {
+                                                val chosen = filteredCommands.getOrNull(selectedSlashIndex) ?: return@onPreviewKeyEvent false
+                                                haptics.tick()
+                                                selectSlashCommand(chosen)
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    },
+                                decorationBox = { inner ->
+                                    if (state.composer.isEmpty()) {
+                                        Text(
+                                            when {
+                                                state.luckyActive -> "继续添加，提交时一起发给电脑"
+                                                state.settings.connectionMode == "standalone" -> "直接问模型，/search 搜索"
+                                                else -> "问 LuckyAgent"
+                                            },
+                                            color = CloverTheme.colors.textTertiary,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    inner()
+                                },
+                            )
+                            if (showsContextRing(state.settings.connectionMode, state.socketState)) {
+                                ContextUsageButton(
+                                    state = state,
+                                    onClick = { showContextSheet = true },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!voiceLocked) {
+                    key("hold-talk-gesture-anchor") {
+                        HoldTalkButton(
+                            recording = isRecordingVoice,
+                            locked = voiceLocked,
+                            cancelArmed = holdPhase == HoldTalkPhase.CancelArmed,
+                            lockProgress = lockProgress,
+                            micGranted = micGranted,
+                            onGesture = onHoldTalk,
+                            onRelease = onHoldRelease,
+                            onNeedPermission = onHoldVoicePermission,
                         )
                     }
-                    inner()
-                },
-            )
-            if (showsContextRing(state.settings.connectionMode, state.socketState)) {
-                ContextUsageButton(
-                    state = state,
-                    onClick = { showContextSheet = true },
-                )
-            }
-            if (voiceCaptureAction(isRecordingVoice && voiceLocked) == VoiceCaptureAction.Stop) {
-                IconButton(
-                    onClick = onStopVoice,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(CloverTheme.colors.danger.copy(alpha = 0.14f)),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Stop,
-                        contentDescription = voiceCaptureButtonContentDescription(isRecordingVoice = true),
-                        tint = CloverTheme.colors.danger,
-                    )
                 }
-            } else {
-                HoldTalkButton(
-                    recording = isRecordingVoice,
-                    locked = voiceLocked,
-                    cancelArmed = holdPhase == HoldTalkPhase.CancelArmed,
-                    micGranted = micGranted,
-                    onGesture = onHoldTalk,
-                    onRelease = onHoldRelease,
-                    onNeedPermission = onVoiceCapture,
-                )
-            }
-            // Same source of truth as the label above; recomputing the condition
-            // here is how the text and the spinner drift apart.
-            if (activityLabel == ComposerActivityLabel.Executing) {
-                Box(
-                    Modifier.size(44.dp).clip(CircleShape).background(CloverTheme.colors.surfaceAlt),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                if (!isRecordingVoice) {
+                    // Same source of truth as the label above; recomputing the condition
+                    // here is how the text and the spinner drift apart.
+                    if (activityLabel == ComposerActivityLabel.Executing) {
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape).background(CloverTheme.colors.surfaceAlt),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = showStop,
+                            transitionSpec = {
+                                (fadeIn(tween(150)) + scaleIn(initialScale = 0.88f, animationSpec = tween(150))) togetherWith
+                                    (fadeOut(tween(120)) + scaleOut(targetScale = 0.88f, animationSpec = tween(120)))
+                            },
+                            label = "composer-send-stop",
+                        ) { stopVisible ->
+                            if (stopVisible) {
+                                val stopInteraction = remember { MutableInteractionSource() }
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .cloverPressScale(interactionSource = stopInteraction)
+                                        .clip(CircleShape)
+                                        .background(CloverTheme.colors.danger)
+                                        .clickable(
+                                            interactionSource = stopInteraction,
+                                            indication = null,
+                                        ) {
+                                            haptics.reject()
+                                            vm.stopResponse()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Stop,
+                                        contentDescription = "停止生成",
+                                        tint = CloverTheme.colors.onDanger,
+                                    )
+                                }
+                            } else {
+                                SendButton(
+                                    enabled = hasInput || chatWorking && isStopCommand,
+                                    contentDescription = if (isStopCommand) "发送 /stop" else "发送",
+                                    onClick = {
+                                        haptics.confirm()
+                                        onSend()
+                                    },
+                                    onLongClick = {},
+                                )
+                            }
+                        }
+                    }
+                } else if (!voiceLocked) {
+                    // Preserve the trailing 44.dp slot so HoldTalkButton never shifts horizontally mid-drag.
+                    Spacer(Modifier.size(44.dp))
+                } else if (voiceLocked) {
+                    IconButton(
+                        onClick = onPauseVoice,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (voicePaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                            contentDescription = if (voicePaused) "继续录音" else "暂停录音",
+                            tint = CloverTheme.colors.textSecondary,
+                        )
+                    }
+                    val voiceSendInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .cloverPressScale(interactionSource = voiceSendInteraction)
+                            .clip(CircleShape)
+                            .background(CloverTheme.colors.accent)
+                            .clickable(
+                                interactionSource = voiceSendInteraction,
+                                indication = null,
+                                onClick = onStopVoice,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = voiceCaptureButtonContentDescription(isRecordingVoice = true),
+                            tint = CloverTheme.colors.onAccent,
+                        )
+                    }
                 }
-            } else {
-                SendButton(
-                    enabled = hasInput || chatWorking && isStopCommand,
-                    contentDescription = if (isStopCommand) "发送 /stop" else "发送",
-                    onClick = {
-                        haptics.confirm()
-                        onSend()
-                    },
-                    onLongClick = {},
-                )
             }
-        }
         }
         if (showContextSheet) {
             ContextInspectSheet(
@@ -4580,10 +4950,77 @@ private fun LuckyComposerControl(
 }
 
 @Composable
+private fun VoiceRecorderCapsuleLeftCenter(
+    mode: VoiceCapsuleMode,
+    voiceLocked: Boolean,
+    voicePaused: Boolean,
+    recordingElapsedSec: Int,
+    voiceLevel: () -> Float,
+    onCancelVoice: () -> Unit,
+) {
+    val colors = CloverTheme.colors
+    val cancelArmed = mode == VoiceCapsuleMode.CancelArmed
+    val primaryTint = if (cancelArmed) colors.danger else colors.accent
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (voiceLocked) 0.dp else 10.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (voiceLocked) {
+            IconButton(
+                onClick = onCancelVoice,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "取消录音",
+                    tint = colors.danger,
+                )
+            }
+        }
+        CloverBreathingMark(
+            size = 14.dp,
+            animate = !voicePaused,
+            monochromeTint = colors.danger,
+        )
+        Text(
+            text = formatElapsed(recordingElapsedSec),
+            color = if (cancelArmed) colors.danger else colors.text,
+            style = MaterialTheme.typography.bodyMedium.tabularDigits(),
+            maxLines = 1,
+            softWrap = false,
+        )
+        VoiceWaveform(
+            paused = voicePaused,
+            level = voiceLevel,
+            tint = primaryTint,
+            modifier = Modifier.weight(1f),
+        )
+        if (!voiceLocked) {
+            Text(
+                text = when (mode) {
+                    VoiceCapsuleMode.CancelArmed -> "松手取消"
+                    VoiceCapsuleMode.Locking -> "上滑锁定"
+                    else -> "左滑取消"
+                },
+                color = if (cancelArmed) colors.danger else colors.textTertiary,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun HoldTalkButton(
     recording: Boolean,
     locked: Boolean,
     cancelArmed: Boolean,
+    lockProgress: Float,
     micGranted: Boolean,
     onGesture: (HoldTalkPhase, Float, Boolean) -> Unit,
     onRelease: (HoldTalkPhase, Boolean) -> Unit,
@@ -4644,13 +5081,41 @@ private fun HoldTalkButton(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val colors = CloverTheme.colors
+        val progress = if (recording && !locked) lockProgress.coerceIn(0f, 1f) else 0f
+        if (recording && !locked) {
+            Canvas(Modifier.fillMaxSize().padding(3.dp)) {
+                drawArc(
+                    color = colors.border.copy(alpha = 0.45f),
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                )
+                if (progress > 0f) {
+                    drawArc(
+                        color = if (cancelArmed) colors.danger else colors.accent,
+                        startAngle = -90f,
+                        sweepAngle = 360f * progress,
+                        useCenter = false,
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+            }
+        }
         Icon(
-            Icons.Outlined.Mic,
+            if (recording && !locked && progress >= 0.75f) Icons.Outlined.Lock else Icons.Outlined.Mic,
             contentDescription = "按住说话",
             tint = when {
-                cancelArmed -> CloverTheme.colors.danger
-                recording -> CloverTheme.colors.accent
-                else -> CloverTheme.colors.textSecondary
+                cancelArmed -> colors.danger
+                recording -> colors.accent
+                else -> colors.textSecondary
+            },
+            modifier = Modifier.graphicsLayer {
+                translationY = if (recording && !locked) -progress * 8.dp.toPx() else 0f
+                val s = if (recording && !locked) 1f + progress * 0.12f else 1f
+                scaleX = s
+                scaleY = s
             },
         )
     }
@@ -5732,32 +6197,41 @@ private fun AttachmentAction(
  * so silence stays flat and speech shows as it happens.
  */
 @Composable
-private fun VoiceWaveform(paused: Boolean, level: () -> Float, modifier: Modifier = Modifier) {
-    val bars = 10
-    val levels = remember { mutableStateListOf<Float>().apply { repeat(bars) { add(0f) } } }
+private fun VoiceWaveform(
+    paused: Boolean,
+    level: () -> Float,
+    tint: Color = CloverTheme.colors.accent,
+    modifier: Modifier = Modifier,
+) {
+    var history by remember { mutableStateOf(List(24) { 0f }) }
+    var smoothed by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(paused) {
         if (paused) return@LaunchedEffect
         level() // getMaxAmplitude reports the peak since the last call; drop the pause gap.
         while (true) {
-            kotlinx.coroutines.delay(90)
-            levels.removeAt(0)
-            levels.add(level())
+            kotlinx.coroutines.delay(70)
+            val next = smoothVoiceSample(smoothed, level())
+            smoothed = next
+            history = pushWaveformSample(history, next, capacity = 24)
         }
     }
-    Row(
-        modifier,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        levels.forEach { sample ->
-            // Paused bars hold the last live shape; sampling has already stopped.
-            val shown = sample
-            Box(
-                Modifier
-                    .width(2.dp)
-                    .height((5f + shown * 13f).dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(CloverTheme.colors.leaf),
+    Canvas(modifier = modifier.height(24.dp)) {
+        val count = history.size.coerceAtLeast(1)
+        val barWidthPx = 2.5.dp.toPx()
+        val totalGap = (size.width - barWidthPx * count).coerceAtLeast(0f)
+        val gapPx = if (count > 1) totalGap / (count - 1) else 0f
+        val stepPx = barWidthPx + gapPx
+        val centerY = size.height / 2f
+        val corner = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
+        history.forEachIndexed { index, sample ->
+            val barHeightPx = voiceBarHeightDp(sample).dp.toPx().coerceAtMost(size.height)
+            val left = index * stepPx
+            val alpha = 0.42f + 0.58f * sample.coerceIn(0f, 1f)
+            drawRoundRect(
+                color = tint.copy(alpha = alpha),
+                topLeft = Offset(left, centerY - barHeightPx / 2f),
+                size = Size(barWidthPx, barHeightPx),
+                cornerRadius = corner,
             )
         }
     }
@@ -6267,15 +6741,83 @@ private fun AttachmentFileCard(
     val subtitle = fileBubbleSubtitle(descriptor.fileSize, descriptor.mimeType, safeName, download, lockedTotal)
     val openReady = action == FileBubbleAction.Open
     val fraction = download?.percent?.let { it / 100f }
+    val colors = CloverTheme.colors
+    val isHtml = kind.equals("html", ignoreCase = true) || isHtmlAttachment(descriptor.mimeType, safeName)
+    val visualKind = fileVisualKind(safeName, descriptor.mimeType)
+    val tone = attachmentCategoryTone(visualKind, isHtml)
+    val categoryTag = attachmentCategoryLabel(visualKind, isHtml)
+    val (badgeFg, badgeBg) = when (tone) {
+        AttachmentCategoryTone.Pdf -> colors.danger to colors.dangerSoft
+        AttachmentCategoryTone.Code -> colors.info to colors.infoSoft
+        AttachmentCategoryTone.Spreadsheet -> colors.success to colors.successSoft
+        AttachmentCategoryTone.Archive -> colors.warning to colors.warningSoft
+        AttachmentCategoryTone.Document -> colors.accent to colors.accentSoft
+        AttachmentCategoryTone.Image -> colors.accent to colors.accentSoft
+        AttachmentCategoryTone.Audio -> colors.info to colors.infoSoft
+        AttachmentCategoryTone.Video -> colors.accent to colors.accentSoft
+        AttachmentCategoryTone.Html -> colors.info to colors.infoSoft
+        AttachmentCategoryTone.Generic -> colors.textSecondary to colors.surface
+    }
+    val categoryIcon = if (isHtml) Icons.Outlined.Code else fileVisualIcon(visualKind)
+    val cardShape = RoundedCornerShape(CloverRadii.Nested)
     Column(
         modifier = Modifier
             .widthIn(max = 320.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(CloverTheme.colors.surfaceAlt)
+            .clip(cardShape)
+            .background(colors.surfaceAlt)
+            .border(1.dp, colors.border, cardShape)
             .clickable(enabled = openReady) { onOpen(media) }
-            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(CloverRadii.Chip))
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = categoryIcon,
+                    contentDescription = categoryTag,
+                    tint = badgeFg,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = shownName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = categoryTag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeFg,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(CloverRadii.Chip))
+                            .background(badgeBg)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.tabularDigits(),
+                        color = if (action == FileBubbleAction.Retry) colors.danger else colors.textTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
             FileBubbleButton(
                 action = action,
                 progress = if (action == FileBubbleAction.Cancel) fraction else null,
@@ -6288,23 +6830,6 @@ private fun AttachmentFileCard(
                     }
                 },
             )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = shownName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CloverTheme.colors.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Clip,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (action == FileBubbleAction.Retry) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }
@@ -6325,43 +6850,72 @@ private fun FileBubbleButton(
     Box(
         Modifier
             .size(48.dp)
+            .alpha(if (enabled || action == FileBubbleAction.Cancel) 1f else 0.38f)
             .clip(CircleShape)
             .background(CloverTheme.colors.surface)
             .clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        if (action == FileBubbleAction.Cancel) {
-            val trackColor = CloverTheme.colors.border
-            val accentColor = CloverTheme.colors.accent
-            Canvas(Modifier.size(28.dp)) {
-                val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                drawArc(
-                    color = trackColor,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    style = stroke,
-                )
-                val sweep = ((progress ?: 0f).coerceIn(0f, 1f)) * 360f
-                if (sweep > 0f) {
-                    drawArc(
-                        color = accentColor,
-                        startAngle = -90f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        style = stroke,
+        when (action) {
+            FileBubbleAction.Cancel -> {
+                if (progress == null) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp,
+                        color = CloverTheme.colors.accent,
+                        trackColor = CloverTheme.colors.border,
                     )
+                } else {
+                    val trackColor = CloverTheme.colors.border
+                    val accentColor = CloverTheme.colors.accent
+                    Canvas(Modifier.size(28.dp)) {
+                        val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                        drawArc(
+                            color = trackColor,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            style = stroke,
+                        )
+                        val sweep = progress.coerceIn(0f, 1f) * 360f
+                        if (sweep > 0f) {
+                            drawArc(
+                                color = accentColor,
+                                startAngle = -90f,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                style = stroke,
+                            )
+                        }
+                    }
                 }
+                Icon(Icons.Outlined.Close, contentDescription = null, tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
             }
-            Icon(Icons.Outlined.Close, contentDescription = null, tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
-        } else {
-            val icon = if (action == FileBubbleAction.Open) {
-                Icons.Outlined.InsertDriveFile
-            } else {
-                Icons.Outlined.Download
+            FileBubbleAction.Retry -> {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = null,
+                    tint = CloverTheme.colors.danger,
+                    modifier = Modifier.size(20.dp),
+                )
             }
-            Icon(icon, contentDescription = null, tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(20.dp))
+            FileBubbleAction.Open -> {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.InsertDriveFile,
+                    contentDescription = null,
+                    tint = CloverTheme.colors.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            FileBubbleAction.Download -> {
+                Icon(
+                    imageVector = Icons.Outlined.Download,
+                    contentDescription = null,
+                    tint = CloverTheme.colors.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -6478,7 +7032,10 @@ private fun fileVisualIcon(kind: FileVisualKind) = when (kind) {
     FileVisualKind.Code -> Icons.Outlined.Code
     FileVisualKind.Spreadsheet -> Icons.Outlined.GridOn
     FileVisualKind.Document -> Icons.Outlined.Description
-    FileVisualKind.Unknown -> Icons.Outlined.InsertDriveFile
+    FileVisualKind.Image -> Icons.Outlined.PhotoLibrary
+    FileVisualKind.Audio -> Icons.Outlined.AudioFile
+    FileVisualKind.Video -> Icons.Outlined.VideoFile
+    FileVisualKind.Unknown -> Icons.AutoMirrored.Outlined.InsertDriveFile
 }
 
 private fun pendingFileIcon(mimeType: String, fileName: String) = when {

@@ -421,6 +421,7 @@ data class AppUiState(
     val skillsQuery: String = "",
     val pluginManager: PluginManagerUiState = PluginManagerUiState(),
     val commands: List<RuntimeCommand> = emptyList(),
+    val commandsLoaded: Boolean = false,
     val commandsError: String? = null,
     val commandExecuting: Boolean = false,
     val commandExecution: CommandExecution? = null,
@@ -641,6 +642,7 @@ class AppViewModel(
     private var attachmentDownloadJob: Job? = null
     private var pluginsLoadJob: Job? = null
     private var pluginsMutationJob: Job? = null
+    private var commandsLoadJob: Job? = null
     /** In-flight slash command; cancelled when the phone leaves the computer connection. */
     private var runtimeCommandJob: Job? = null
     /** The standalone reply in flight, if any. */
@@ -670,6 +672,9 @@ class AppViewModel(
                         pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
                         models = if (endpointChanged) emptyList() else current.models,
                         activeModels = if (endpointChanged) emptyMap() else current.activeModels,
+                        commands = if (endpointChanged) emptyList() else current.commands,
+                        commandsLoaded = if (endpointChanged) false else current.commandsLoaded,
+                        commandsError = if (endpointChanged) null else current.commandsError,
                         modelsLoaded = if (endpointChanged) false else current.modelsLoaded,
                         modelsLoading = if (endpointChanged) false else current.modelsLoading,
                         modelsError = if (endpointChanged) null else current.modelsError,
@@ -752,6 +757,7 @@ class AppViewModel(
             // Keep the composer chip useful as soon as the runtime is reachable; this is
             // asynchronous and never gates sending a chat message.
             loadModels()
+            loadCommands()
         }
     }
 
@@ -760,6 +766,8 @@ class AppViewModel(
         if (settings.connectionMode == "standalone") return
         pluginsLoadJob?.cancel()
         pluginsMutationJob?.cancel()
+        commandsLoadJob?.cancel()
+        commandsLoadJob = null
         _ui.update { it.copy(pluginManager = PluginManagerUiState()) }
         if (_ui.value.destination == AppDestination.Plugins) refreshPlugins()
         val target = settings.sessionId.ifBlank { "android-main" }
@@ -791,6 +799,9 @@ class AppViewModel(
                 isResponding = false,
                 outboundQueue = outboundChatQueue.items(target),
                 pendingQuote = null,
+                commands = emptyList(),
+                commandsLoaded = false,
+                commandsError = null,
                 contextInspect = null,
                 contextInspectError = null,
                 contextInspectLoading = true,
@@ -807,6 +818,7 @@ class AppViewModel(
         restoreOutboundQueue()
         loadHistory(target)
         refreshContextInspect(target)
+        loadCommands()
     }
 
     private fun handleApprovalEvent(data: kotlinx.serialization.json.JsonElement?) {
@@ -3214,6 +3226,24 @@ class AppViewModel(
         _ui.update { it.copy(snackbarMessage = message) }
     }
 
+    fun loadCommands(force: Boolean = false) {
+        if (isStandaloneConnection()) return
+        val snapshot = container.settingsRepository.snapshot()
+        if (snapshot.apiBase.isBlank() || snapshot.apiKey.isBlank()) return
+        if (!force && (_ui.value.commandsLoaded || commandsLoadJob?.isActive == true)) return
+        commandsLoadJob?.cancel()
+        commandsLoadJob = viewModelScope.launch {
+            val result = container.api.listCommands()
+            if (isStandaloneConnection()) return@launch
+            if (!currentCacheConnectionMatches(snapshot.apiBase, snapshot.apiKey)) return@launch
+            result.onSuccess { list ->
+                _ui.update { it.copy(commands = list, commandsLoaded = true, commandsError = null) }
+            }.onFailure { err ->
+                _ui.update { it.copy(commandsError = err.message ?: "无法读取运行时命令列表") }
+            }
+        }
+    }
+
     fun loadModels(force: Boolean = false) {
         if (isStandaloneConnection()) return
         val current = _ui.value
@@ -3907,6 +3937,8 @@ class AppViewModel(
                 contextInspectJob?.cancel()
                 pluginsLoadJob?.cancel()
                 pluginsMutationJob?.cancel()
+                commandsLoadJob?.cancel()
+                commandsLoadJob = null
                 runtimeCommandJob?.cancel()
                 runtimeCommandJob = null
                 historySessionId = null
@@ -3926,6 +3958,8 @@ class AppViewModel(
                         historyLoadingMore = false,
                         historyHasMore = false,
                         isResponding = false,
+                        commands = emptyList(),
+                        commandsLoaded = false,
                         commandExecuting = false,
                         commandExecution = null,
                         commandsError = null,
@@ -3993,6 +4027,7 @@ class AppViewModel(
                 connectSocket()
                 startApprovalPolling()
                 loadModels()
+                loadCommands(force = true)
             }
         }
         if (settingsChanged && next.connectionMode == "runtime" && !connectionModeChanged) {
@@ -4076,7 +4111,10 @@ class AppViewModel(
                     healthText = result.exceptionOrNull()?.message ?: it.healthText,
                 )
             }
-            if (result.isSuccess) connectSocket(force = true)
+            if (result.isSuccess) {
+                connectSocket(force = true)
+                loadCommands(force = true)
+            }
         }
     }
 
@@ -6057,7 +6095,7 @@ class AppViewModel(
                 )
                 return@launch
             }
-            _ui.update { it.copy(commands = commands, commandsError = null) }
+            _ui.update { it.copy(commands = commands, commandsLoaded = true, commandsError = null) }
 
             val runtimeCommand = commands.firstOrNull { it.name == command.name }
             if (runtimeCommand == null) {
@@ -6128,6 +6166,10 @@ class AppViewModel(
         }
     }
 
+    fun stopResponse() {
+        if (isStandaloneConnection()) stopStandalone() else cancelRun()
+    }
+
     fun cancelRun() {
         val sessionId = currentSessionId()
         activeRuns[sessionId]?.values?.firstOrNull()?.let { run ->
@@ -6136,6 +6178,7 @@ class AppViewModel(
         // The runtime cancels the active run and every queued run for the
         // session. Drop their local indicators together so no stale queued row
         // remains after pressing Stop.
+        outboundChatQueue.items(sessionId).forEach(::removePersistedOutbound)
         outboundChatQueue.removeSession(sessionId)
         publishOutboundQueue(sessionId)
         clearRuns(sessionId)
