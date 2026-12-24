@@ -14,9 +14,11 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.luckyagent.android.data.AppContainer
+import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiDelta
 import com.luckyagent.android.data.openui.asOpenUiDelta
 import com.luckyagent.android.data.openui.chartApplyErrorFor
+import com.luckyagent.android.data.openui.mergePatch
 import com.luckyagent.android.data.notification.CronPopup
 import com.luckyagent.android.data.notification.RuntimeNoticeKind
 import com.luckyagent.android.data.notification.RuntimeNoticePolicy
@@ -537,6 +539,8 @@ data class AppUiState(
     val snackbarMessage: String? = null,
     /** Widget id chosen on an OpenUI tree, keyed by tree id. */
     val openUiSelection: Map<String, String> = emptyMap(),
+    /** OpenUI tree ids whose action send is currently in flight. */
+    val openUiInFlightTreeIds: Set<String> = emptySet(),
     /** Server error for a chart Apply that is still on the last good picture. */
     val openUiChartError: String? = null,
     val appearanceBusy: Boolean = false,
@@ -632,6 +636,7 @@ class AppViewModel(
     private var pendingOpenUi: OpenUiDelta? = null
     /** Turn that owns [pendingOpenUi]; a later turn must not inherit it. */
     private var pendingOpenUiTurnId: String? = null
+    private val openUiWidgetStateStore = OpenUiWidgetStateStore()
     private val assistantPending = StringBuilder()
     private var assistantFlushJob: Job? = null
     private var currentTurnId = "turn-0"
@@ -776,7 +781,7 @@ class AppViewModel(
         viewModelScope.launch {
             container.wsClient.state.collect { st ->
                 if (!isStandaloneConnection()) {
-                    _ui.update { it.copy(socketState = st) }
+                    _ui.update { applySocketStateToUi(it, st) }
                     if (st == SocketState.Connected || st == SocketState.Running) {
                         dispatchPendingSessions()
                     }
@@ -858,15 +863,19 @@ class AppViewModel(
         resetAssistantStream()
         toolStepIndex.clear()
         _ui.update {
-            it.copy(
-                sessions = emptyList(),
-                sessionsLoading = true,
-                sessionsError = null,
-                showingOfflineCache = false,
-                bubbles = emptyList(),
-                historyLoading = true,
-                historyLoadingMore = false,
-                historyHasMore = false,
+            clearOpenUiOnEndpointChange(
+                it.copy(
+                    sessions = emptyList(),
+                    sessionsLoading = true,
+                    sessionsError = null,
+                    showingOfflineCache = false,
+                    bubbles = emptyList(),
+                    historyLoading = true,
+                    historyLoadingMore = false,
+                    historyHasMore = false,
+                ),
+                openUiWidgetStateStore,
+            ).copy(
                 isResponding = false,
                 outboundQueue = outboundChatQueue.items(target),
                 pendingQuote = null,
@@ -1129,6 +1138,7 @@ class AppViewModel(
                                 _ui.update {
                                     it.copy(
                                         isResponding = false,
+                                        openUiInFlightTreeIds = emptySet(),
                                         activityLine = "已取消。可以重新发送这一条。",
                                         liveSummary = null,
                                         processNotice = "已取消",
@@ -1186,6 +1196,7 @@ class AppViewModel(
                                     it.copy(
                                         activityLine = "请求失败 · ${failureNextStep(msg)}",
                                         isResponding = false,
+                                        openUiInFlightTreeIds = emptySet(),
                                         liveSummary = null,
                                         processNotice = "请求失败",
                                         progressSteps = it.progressSteps.map { step ->
@@ -2584,20 +2595,26 @@ class AppViewModel(
 
 
     private fun attachOpenUi(tree: OpenUiDelta) {
-        val bubbles = _ui.value.bubbles.toMutableList()
-        // A tree belongs to the answer being streamed, not to a card of its own.
-        // The tool round that produced it has already folded, so wait for the
-        // answer bubble when it does not exist yet.
-        val idx = bubbles.indexOfLast {
-            it.role.equals("assistant", true) && !it.isIntermediate && (it.streaming || it.openUi != null)
+        val updatedBubbles = attachOpenUiDeltaToBubbles(_ui.value.bubbles, tree)
+        if (updatedBubbles != null) {
+            _ui.update {
+                it.copy(
+                    bubbles = updatedBubbles,
+                    openUiInFlightTreeIds = it.openUiInFlightTreeIds - tree.treeId,
+                )
+            }
+            return
         }
-        if (idx >= 0) {
-            bubbles[idx] = bubbles[idx].copy(openUi = tree)
+        val currentPending = pendingOpenUi
+        pendingOpenUi = if (tree.patch && currentPending != null &&
+            pendingOpenUiTurnId == currentTurnId && currentPending.treeId == tree.treeId
+        ) {
+            currentPending.mergePatch(tree)
         } else {
-            pendingOpenUi = tree
-            pendingOpenUiTurnId = currentTurnId
+            tree
         }
-        _ui.value = _ui.value.copy(bubbles = bubbles)
+        pendingOpenUiTurnId = currentTurnId
+        _ui.update { it.copy(openUiInFlightTreeIds = it.openUiInFlightTreeIds - tree.treeId) }
     }
 
     /** Hands the waiting tree to the answer bubble, once, inside its own turn. */
@@ -2674,6 +2691,7 @@ class AppViewModel(
             st.copy(
                 bubbles = updated,
                 isResponding = false,
+                openUiInFlightTreeIds = emptySet(),
                 liveSummary = null,
                 processNotice = null,
             )
@@ -3249,10 +3267,22 @@ class AppViewModel(
             toolOutput = bubble.toolOutput,
         )
 
+    fun readOpenUiWidgetState(treeId: String, widgetId: String): String? =
+        openUiWidgetStateStore.read(currentSessionId(), treeId, widgetId)
+
+    fun writeOpenUiWidgetState(treeId: String, widgetId: String, stateJson: String): Boolean =
+        openUiWidgetStateStore.write(currentSessionId(), treeId, widgetId, stateJson)
+
     fun sendOpenUiAction(treeId: String, widgetId: String, label: String) {
         if (treeId.isBlank() || widgetId.isBlank()) return
+        if (treeId in _ui.value.openUiInFlightTreeIds) return
         val previous = _ui.value.openUiSelection[treeId]
-        _ui.update { it.copy(openUiSelection = it.openUiSelection + (treeId to widgetId)) }
+        _ui.update {
+            it.copy(
+                openUiSelection = it.openUiSelection + (treeId to widgetId),
+                openUiInFlightTreeIds = it.openUiInFlightTreeIds + treeId,
+            )
+        }
         val values = if (label.isBlank()) emptyMap() else mapOf("label" to label)
         val sent = container.wsClient.sendUiAction(currentSessionId(), treeId, widgetId, values)
         if (!sent) {
@@ -3261,10 +3291,34 @@ class AppViewModel(
                 if (previous == null) next.remove(treeId) else next[treeId] = previous
                 state.copy(
                     openUiSelection = next,
+                    openUiInFlightTreeIds = state.openUiInFlightTreeIds - treeId,
                     snackbarMessage = "无法发送选项，请检查连接",
                 )
             }
         }
+    }
+
+    fun sendOpenUiStructuredAction(action: OpenUiAction): Boolean {
+        if (action.treeId.isBlank() || action.widgetId.isBlank()) return false
+        if (action.treeId in _ui.value.openUiInFlightTreeIds) return false
+        _ui.update { it.copy(openUiInFlightTreeIds = it.openUiInFlightTreeIds + action.treeId) }
+        val sent = container.wsClient.sendUiAction(
+            currentSessionId(),
+            action.treeId,
+            action.widgetId,
+            action.values,
+            action,
+        )
+        if (!sent) {
+            _ui.update {
+                it.copy(
+                    openUiInFlightTreeIds = it.openUiInFlightTreeIds - action.treeId,
+                    snackbarMessage = "无法发给模型",
+                )
+            }
+            return false
+        }
+        return true
     }
 
     /** Chart apply may be sent again. It does not lock Actions selection. */
@@ -3978,6 +4032,17 @@ class AppViewModel(
         val next = container.settingsRepository.snapshot()
         if (!prev.sameComposerExpansionScope(next)) invalidateComposerExpansion()
         container.perfDiagnostics.onSettingsChanged(prev, next)
+        val endpointChanged =
+            prev.apiBase != next.apiBase ||
+                prev.wsUrl != next.wsUrl ||
+                prev.apiKey != next.apiKey ||
+                prev.useBearer != next.useBearer ||
+                prev.connectionMode != next.connectionMode ||
+                prev.activeRuntimeEndpointId != next.activeRuntimeEndpointId
+        if (endpointChanged) {
+            openUiWidgetStateStore.clearAll()
+            _ui.update { it.copy(openUiInFlightTreeIds = emptySet()) }
+        }
         val connectionModeChanged = prev.connectionMode != next.connectionMode
         val settingsChanged =
             prev.apiBase != next.apiBase ||
@@ -4319,6 +4384,7 @@ class AppViewModel(
                 historyLoading = true,
                 historyLoadingMore = false,
                 historyHasMore = false,
+                openUiInFlightTreeIds = emptySet(),
                 isResponding = activeRuns[target]?.isNotEmpty() == true,
                 outboundQueue = outboundChatQueue.items(target),
                 progressSteps = if (parked != null && activeRuns[target]?.isNotEmpty() == true) parked.progressSteps else emptyList(),
@@ -7112,22 +7178,24 @@ class AppViewModel(
                 resetAssistantStream()
                 toolStepIndex.clear()
                 _ui.update {
-                    it.copy(
-                        bubbles = emptyList(),
-                        historyLoading = false,
-                        historyRefreshing = false,
-                        historyLoadingMore = false,
-                        historyHasMore = false,
-                        isResponding = activeRuns[session.id]?.isNotEmpty() == true,
-                        outboundQueue = outboundChatQueue.items(session.id),
-                        activityLine = if (projectFailed) {
-                            "会话已新建，但没能归到「$trimmedProject」分类。请在会话菜单里重试分类。"
-                        } else {
-                            "已新建会话"
-                        },
-                        pendingQuote = null,
-                        contextInspect = null,
-                        contextInspectError = null,
+                    clearOpenUiOnSessionCreate(
+                        it.copy(
+                            bubbles = emptyList(),
+                            historyLoading = false,
+                            historyRefreshing = false,
+                            historyLoadingMore = false,
+                            historyHasMore = false,
+                            isResponding = activeRuns[session.id]?.isNotEmpty() == true,
+                            outboundQueue = outboundChatQueue.items(session.id),
+                            activityLine = if (projectFailed) {
+                                "会话已新建，但没能归到「$trimmedProject」分类。请在会话菜单里重试分类。"
+                            } else {
+                                "已新建会话"
+                            },
+                            pendingQuote = null,
+                            contextInspect = null,
+                            contextInspectError = null,
+                        ),
                     )
                 }
                 connectSocket()
@@ -7563,4 +7631,87 @@ class AppViewModelFactory(
         }
         throw IllegalArgumentException("Unknown ViewModel: ${modelClass.name}")
     }
+}
+
+internal class OpenUiWidgetStateStore(
+    private val maxEntries: Int = 64,
+    private val maxEntryBytes: Int = 64 * 1024,
+) {
+    private val entries = LinkedHashMap<Triple<String, String, String>, String>(maxEntries.coerceAtLeast(1), 0.75f, true)
+
+    @Synchronized
+    fun read(sessionId: String, treeId: String, widgetId: String): String? =
+        if (widgetId.isBlank()) null else entries[Triple(sessionId, treeId, widgetId)]
+
+    @Synchronized
+    fun write(sessionId: String, treeId: String, widgetId: String, stateJson: String): Boolean {
+        if (widgetId.isBlank() || stateJson.toByteArray(Charsets.UTF_8).size > maxEntryBytes) return false
+        entries[Triple(sessionId, treeId, widgetId)] = stateJson
+        while (entries.size > maxEntries) {
+            val iterator = entries.entries.iterator()
+            if (!iterator.hasNext()) break
+            iterator.next()
+            iterator.remove()
+        }
+        return true
+    }
+
+    @Synchronized
+    fun clearAll() {
+        entries.clear()
+    }
+
+    @Synchronized
+    fun size(): Int = entries.size
+}
+
+internal fun attachOpenUiDeltaToBubbles(
+    bubbles: List<ChatBubble>,
+    tree: OpenUiDelta,
+): List<ChatBubble>? {
+    val updated = bubbles.toMutableList()
+    if (tree.patch && tree.treeId.isNotBlank()) {
+        val patchIdx = updated.indexOfLast { it.openUi?.treeId == tree.treeId }
+        if (patchIdx >= 0) {
+            updated[patchIdx] = updated[patchIdx].copy(openUi = updated[patchIdx].openUi!!.mergePatch(tree))
+            return updated
+        }
+    }
+    val idx = updated.indexOfLast {
+        it.role.equals("assistant", true) && !it.isIntermediate && (it.streaming || it.openUi != null)
+    }
+    if (idx < 0) return null
+    val existing = updated[idx].openUi
+    val nextTree = if (tree.patch && existing != null && (existing.treeId == tree.treeId || existing.treeId.isBlank() || tree.treeId.isBlank())) {
+        existing.mergePatch(tree)
+    } else {
+        tree
+    }
+    updated[idx] = updated[idx].copy(openUi = nextTree)
+    return updated
+}
+
+internal fun clearOpenUiOnEndpointChange(
+    state: AppUiState,
+    store: OpenUiWidgetStateStore,
+): AppUiState {
+    store.clearAll()
+    return state.copy(openUiInFlightTreeIds = emptySet())
+}
+
+internal fun clearOpenUiOnSessionCreate(state: AppUiState): AppUiState =
+    state.copy(openUiInFlightTreeIds = emptySet())
+
+internal fun applySocketStateToUi(
+    state: AppUiState,
+    nextSocketState: SocketState,
+): AppUiState {
+    val disconnected = nextSocketState == SocketState.Idle ||
+        nextSocketState == SocketState.Reconnecting ||
+        nextSocketState == SocketState.Error ||
+        nextSocketState == SocketState.Closed
+    return state.copy(
+        socketState = nextSocketState,
+        openUiInFlightTreeIds = if (disconnected) emptySet() else state.openUiInFlightTreeIds,
+    )
 }
