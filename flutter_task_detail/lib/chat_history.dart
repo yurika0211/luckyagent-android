@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
@@ -28,6 +30,28 @@ class _ChatHistoryState extends State<ChatHistory> {
   double? searchReturnOffset;
   int scrollRevision = 0;
 
+  // Short timelines are laid out from the top in a shrink-wrapped viewport;
+  // longer ones use a lazy, bottom-anchored viewport. The mode is corrected
+  // from measured scroll metrics after every layout instead of being guessed
+  // from the message count, which laid out every row of most sessions eagerly
+  // and flipped mode in the middle of a streaming reply.
+  late bool compact;
+  bool layoutCheckScheduled = false;
+
+  static const refreshPullThreshold = 72.0;
+  static const olderPrefetchExtent = 160.0;
+  double refreshPull = 0;
+  bool refreshArmed = false;
+  Completer<void>? refreshWait;
+  Timer? refreshTimer;
+  bool refreshAcknowledged = false;
+  int refreshTicks = 0;
+
+  // The oldest item sits at maxScrollExtent in the reversed list. Auto-loading
+  // one older page there mirrors the native timeline; the key remembers which
+  // page was already requested so a failed load does not loop.
+  String? olderRequestedKey;
+
   List<Map> get rows => (widget.data['rows'] as List).cast<Map>();
   bool get searching => isSearching(widget.data);
 
@@ -35,11 +59,19 @@ class _ChatHistoryState extends State<ChatHistory> {
       data['searching'] == true ||
       (data['searchHit'] as String? ?? '').isNotEmpty;
 
+  bool refreshingIn(Map data) =>
+      data['refreshing'] == true ||
+      (data['refreshing'] == null && data['loading'] == true);
+
   @override
   void initState() {
     super.initState();
+    // First-frame hint only; the layout check replaces it with the measured
+    // answer as soon as the list has been laid out once.
+    compact = rows.length <= 12;
     controller.addListener(onScroll);
     scheduleRead();
+    scheduleLayoutCheck();
   }
 
   @override
@@ -55,6 +87,22 @@ class _ChatHistoryState extends State<ChatHistory> {
         oldWidget.data['window'] != data['window'] ||
         oldWidget.data['searchHit'] != data['searchHit']) {
       repositionAfterLayout(restore: searchClosed);
+    }
+    if (data['olderKey'] != oldWidget.data['olderKey'] ||
+        data['clipped'] != oldWidget.data['clipped'] ||
+        data['more'] != oldWidget.data['more']) {
+      olderRequestedKey = null;
+    }
+    if (refreshWait != null && !refreshWait!.isCompleted) {
+      refreshTicks++;
+      if (refreshingIn(data)) refreshAcknowledged = true;
+      if (refreshAcknowledged && !refreshingIn(data)) {
+        finishRefresh();
+      } else if (!refreshAcknowledged && refreshTicks >= 3) {
+        // The host had nothing to refresh, or answered without a loading
+        // snapshot; do not keep the indicator waiting.
+        finishRefresh();
+      }
     }
     scheduleRead();
   }
@@ -97,10 +145,132 @@ class _ChatHistoryState extends State<ChatHistory> {
     final next = controller.offset > 64;
     if (next != away) setState(() => away = next);
     if (controller.offset <= 1) scheduleRead();
+    maybeLoadOlder();
+  }
+
+  void scheduleLayoutCheck() {
+    if (layoutCheckScheduled) return;
+    layoutCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      layoutCheckScheduled = false;
+      if (!mounted || !controller.hasClients) return;
+      final fits = controller.position.maxScrollExtent <= 0.0;
+      if (fits != compact) {
+        setState(() => compact = fits);
+        return;
+      }
+      maybeLoadOlder();
+    });
+  }
+
+  void maybeLoadOlder() {
+    if (!mounted || !controller.hasClients || searching) return;
+    final data = widget.data;
+    if (data['loading'] == true || rows.isEmpty) return;
+    final position = controller.position;
+    if (position.maxScrollExtent <= 0.0) return;
+    if (position.pixels < position.maxScrollExtent - olderPrefetchExtent) {
+      // Only re-arm once the reader has actually left the oldest edge.
+      if (position.pixels < position.maxScrollExtent - olderPrefetchExtent * 2) {
+        olderRequestedKey = null;
+      }
+      return;
+    }
+    final olderKey = data['olderKey'] as String? ?? '';
+    final clipped = data['clipped'] == true && olderKey.isNotEmpty;
+    final more = data['more'] == true;
+    if (clipped) {
+      if (olderRequestedKey == olderKey) return;
+      olderRequestedKey = olderKey;
+      widget.action('historyOlder', olderKey);
+    } else if (more) {
+      if (olderRequestedKey == 'more') return;
+      olderRequestedKey = 'more';
+      widget.action('historyMore');
+    }
+  }
+
+  bool onScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0 || searching) return false;
+    final metrics = notification.metrics;
+    if (notification is ScrollEndNotification) {
+      final armed = refreshArmed;
+      refreshPull = 0;
+      if (armed) {
+        setState(() => refreshArmed = false);
+        unawaited(startRefresh());
+      }
+      return false;
+    }
+    if (metrics.axisDirection != AxisDirection.up) return false;
+    if (notification is OverscrollNotification) {
+      // In the reversed list the oldest message sits at maxScrollExtent and
+      // the newest at offset zero. Pulling further down past the oldest edge
+      // is the refresh gesture; overscroll at the newest edge is ignored.
+      if (metrics.pixels >= metrics.maxScrollExtent &&
+          notification.overscroll > 0) {
+        pullRefreshBy(notification.overscroll);
+      } else if (refreshPull > 0) {
+        resetPull();
+      }
+    } else if (notification is ScrollUpdateNotification &&
+        metrics.pixels < metrics.maxScrollExtent &&
+        refreshPull > 0) {
+      resetPull();
+    }
+    return false;
+  }
+
+  void pullRefreshBy(double distance) {
+    if (distance <= 0) return;
+    refreshPull += distance;
+    if (!refreshArmed && refreshPull >= refreshPullThreshold) {
+      setState(() => refreshArmed = true);
+    }
+  }
+
+  void resetPull() {
+    refreshPull = 0;
+    if (refreshArmed) setState(() => refreshArmed = false);
+  }
+
+  Future<void> startRefresh() {
+    final pending = refreshWait;
+    if (pending != null) {
+      if (!pending.isCompleted) return pending.future;
+      refreshWait = null;
+    }
+    if (searching || widget.data['loading'] == true) return Future.value();
+    final waiting = Completer<void>();
+    refreshWait = waiting;
+    refreshAcknowledged = false;
+    refreshTicks = 0;
+    setState(() {});
+    widget.action('historyRefresh');
+    refreshTimer?.cancel();
+    refreshTimer = Timer(const Duration(seconds: 12), () {
+      if (!mounted || refreshWait != waiting) return;
+      setState(finishRefresh);
+    });
+    return waiting.future;
+  }
+
+  void finishRefresh() {
+    refreshTimer?.cancel();
+    refreshTimer = null;
+    final waiting = refreshWait;
+    refreshWait = null;
+    refreshAcknowledged = false;
+    refreshTicks = 0;
+    if (waiting != null && !waiting.isCompleted) waiting.complete();
   }
 
   @override
   void dispose() {
+    refreshTimer?.cancel();
+    final waiting = refreshWait;
+    refreshWait = null;
+    if (waiting != null && !waiting.isCompleted) waiting.complete();
     controller.dispose();
     super.dispose();
   }
@@ -467,12 +637,14 @@ class _ChatHistoryState extends State<ChatHistory> {
   Widget older() {
     final data = widget.data;
     final loading = data['loading'] == true;
+    final loadingMore = data['loadingMore'] == true;
+    final refreshing = data['refreshing'] == true;
     return Column(
       children: [
         if (data['notice'] != null) StateNotice(data['notice']),
-        if (loading)
+        if (loading && !loadingMore && !refreshing)
           const StateNotice('正在读取对话…')
-        else if (!searching)
+        else if (!searching && !loading && !refreshing)
           Wrap(
             children: [
               if (data['clipped'] == true && data['olderKey'] != '')
@@ -493,9 +665,63 @@ class _ChatHistoryState extends State<ChatHistory> {
     );
   }
 
+  Widget refreshBanner(BuildContext context) {
+    final data = widget.data;
+    final refreshing = data['refreshing'] == true || refreshWait != null;
+    final loadingMore = data['loadingMore'] == true;
+    final String? label = refreshing
+        ? '正在刷新'
+        : loadingMore
+            ? '正在读取更早的对话'
+            : refreshArmed
+                ? '松开刷新'
+                : null;
+    // Keep a positioned child so the enclosing Stack still sizes itself from
+    // its constraints instead of from non-positioned children.
+    if (label == null) {
+      return const Positioned.fill(child: SizedBox.shrink());
+    }
+    final busy = refreshing || loadingMore;
+    final theme = Theme.of(context);
+    return Positioned(
+      top: 6,
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        child: Center(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest
+                  .withValues(alpha: .94),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (busy) ...[
+                    const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Text(label, style: theme.textTheme.labelSmall),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = widget.data;
+    scheduleLayoutCheck();
     final messages = rows;
     final pending = data['responding'] == true &&
         data['newer'] != true &&
@@ -532,16 +758,14 @@ class _ChatHistoryState extends State<ChatHistory> {
                 // Older pages append at the far end. This preserves the reader's
                 // position while streaming replies naturally stick to offset zero.
                 Positioned.fill(
-                  child: RefreshIndicator(
-                    onRefresh: () async {
-                      if (!searching && data['loading'] != true)
-                        widget.action('historyRefresh');
-                    },
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: onScrollNotification,
                     child: Align(
                       alignment: Alignment.topCenter,
                       child: ListView.builder(
-                        // Short sessions start at the top. Large timelines keep a lazy viewport.
-                        shrinkWrap: messages.length * 14 < box.maxHeight,
+                        // Short sessions start at the top once measured; large
+                        // timelines keep a lazy viewport.
+                        shrinkWrap: compact,
                         physics: const AlwaysScrollableScrollPhysics(),
                         reverse: true,
                         controller: controller,
@@ -614,6 +838,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                       icon: const Icon(Icons.arrow_downward),
                     ),
                   ),
+                refreshBanner(context),
               ],
             ),
           ),

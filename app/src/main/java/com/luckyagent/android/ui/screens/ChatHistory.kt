@@ -120,6 +120,8 @@ internal fun chatHistorySnapshot(
     put("searchHit", anchor.orEmpty())
     put("more", state.historyHasMore)
     put("loading", state.historyLoading || state.historyRefreshing || state.historyLoadingMore)
+    put("refreshing", state.historyRefreshing)
+    put("loadingMore", state.historyLoadingMore)
     put("responding", state.isResponding)
     put("cursor", state.readCursorMessageId.orEmpty())
     if (state.showingOfflineCache || state.activityLine == SessionCachePolicy.REFRESH_FAILED_LABEL) {

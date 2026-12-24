@@ -100,15 +100,15 @@ void main() {
   });
 
   testWidgets('短历史顶部起排，只有最新回复显示操作栏，支持下拉刷新', (tester) async {
-    await tester.pumpWidget(
-      page({
-        'rows': [
-          {'key': 'a', 'id': 'a', 'role': 'assistant', 'body': '上一条'},
-          {'key': 'b', 'id': 'b', 'role': 'user', 'body': '问题'},
-          {'key': 'c', 'id': 'c', 'role': 'assistant', 'body': '回复'},
-        ],
-      }),
-    );
+    final data = {
+      'rows': [
+        {'key': 'a', 'id': 'a', 'role': 'assistant', 'body': '上一条'},
+        {'key': 'b', 'id': 'b', 'role': 'user', 'body': '问题'},
+        {'key': 'c', 'id': 'c', 'role': 'assistant', 'body': '回复'},
+      ],
+    };
+    await tester.pumpWidget(page(data));
+    expect(tester.widget<ListView>(find.byType(ListView)).shrinkWrap, isTrue);
     expect(tester.getTopLeft(find.text('上一条')), const Offset(12, 14));
     expect(tester.getTopLeft(find.text('问题')).dx, 24);
     expect(find.text('刷新对话'), findsNothing);
@@ -116,8 +116,14 @@ void main() {
     await tester.tap(find.byTooltip('引用消息'));
     expect(calls.last, ('historyQuote', 'c'));
     await tester.drag(find.text('上一条'), const Offset(0, 300));
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(calls, contains(('historyRefresh', '')));
+    expect(find.text('正在刷新'), findsOneWidget);
+    await tester.pumpWidget(page({...data, 'refreshing': true, 'loading': true}));
+    expect(find.text('正在刷新'), findsOneWidget);
+    await tester.pumpWidget(page({...data, 'refreshing': false, 'loading': false}));
+    await tester.pump();
+    expect(find.text('正在刷新'), findsNothing);
   });
 
   testWidgets('日期、运行详情与最新回复操作在窄屏保持原生顺序', (tester) async {
@@ -234,5 +240,98 @@ void main() {
     await tester.tap(find.byTooltip('回到底部'));
     await tester.pumpAndSettle();
     expect(find.text('第二段'), findsOneWidget);
+  });
+
+  testWidgets('长历史保持懒加载，到最早处继续下拉才刷新', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final data = <String, dynamic>{
+      'rows': [
+        for (var i = 0; i < 60; i++)
+          {'id': 'm$i', 'key': 'm$i', 'role': 'user', 'body': '第$i条消息'},
+      ],
+    };
+    await tester.pumpWidget(page(data));
+    await tester.pump();
+    expect(tester.widget<ListView>(find.byType(ListView)).shrinkWrap, isFalse);
+    final position =
+        tester.state<ScrollableState>(find.byType(Scrollable)).position;
+    expect(position.pixels, 0);
+
+    // 在最新消息处向下拖动只是翻看更早消息，不应误触刷新。
+    await tester.drag(find.byType(ListView), const Offset(0, 200));
+    await tester.pump();
+    expect(calls.where((call) => call.$1 == 'historyRefresh'), isEmpty);
+    expect(position.pixels, greaterThan(0));
+
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    await tester.drag(find.byType(ListView), const Offset(0, 200));
+    await tester.pump();
+    expect(calls, contains(('historyRefresh', '')));
+    expect(find.text('正在刷新'), findsOneWidget);
+    await tester.pumpWidget(page({...data, 'refreshing': true, 'loading': true}));
+    expect(find.text('正在刷新'), findsOneWidget);
+    await tester.pumpWidget(page({...data, 'refreshing': false, 'loading': false}));
+    await tester.pump();
+    expect(find.text('正在刷新'), findsNothing);
+  });
+
+  testWidgets('短会话内容撑满视口后改用懒加载视口', (tester) async {
+    tester.view.physicalSize = const Size(360, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final long = List.filled(40, '很长的一段回复内容').join('\n');
+    Map history(String body) => {
+          'rows': [
+            for (var i = 0; i < 3; i++)
+              {'id': 'm$i', 'key': 'm$i', 'role': 'user', 'body': body},
+          ],
+        };
+    await tester.pumpWidget(page(history('短消息')));
+    await tester.pump();
+    expect(tester.widget<ListView>(find.byType(ListView)).shrinkWrap, isTrue);
+    await tester.pumpWidget(page(history(long)));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<ListView>(find.byType(ListView)).shrinkWrap, isFalse);
+    final position =
+        tester.state<ScrollableState>(find.byType(Scrollable)).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+  });
+
+  testWidgets('长历史滑到最早处自动加载更早一页且同一页不重复请求', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Map history(String older) => {
+          'rows': [
+            for (var i = 0; i < 40; i++)
+              {'id': 'm$i', 'key': 'm$i', 'role': 'user', 'body': '第$i条消息'},
+          ],
+          'clipped': true,
+          'olderKey': older,
+        };
+    await tester.pumpWidget(page(history('m0')));
+    await tester.pump();
+    final position =
+        tester.state<ScrollableState>(find.byType(Scrollable)).position;
+    expect(calls.where((call) => call.$1 == 'historyOlder'), isEmpty);
+    position.jumpTo(position.maxScrollExtent - 80);
+    await tester.pump();
+    expect(
+      calls.where((call) => call.$1 == 'historyOlder').toList(),
+      [('historyOlder', 'm0')],
+    );
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    expect(calls.where((call) => call.$1 == 'historyOlder').length, 1);
+
+    await tester.pumpWidget(page(history('m-20')));
+    await tester.pump();
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    expect(calls.where((call) => call.$1 == 'historyOlder').length, 2);
   });
 }
