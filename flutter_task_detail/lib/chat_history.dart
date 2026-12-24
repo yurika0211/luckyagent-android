@@ -676,7 +676,11 @@ class _ChatHistoryState extends State<ChatHistory> {
             : refreshArmed
                 ? '松开刷新'
                 : null;
-    if (label == null) return const SizedBox.shrink();
+    // Keep a positioned child so the enclosing Stack still sizes itself from
+    // its constraints instead of from non-positioned children.
+    if (label == null) {
+      return const Positioned.fill(child: SizedBox.shrink());
+    }
     final busy = refreshing || loadingMore;
     final theme = Theme.of(context);
     return Positioned(
