@@ -9,6 +9,12 @@ class LuckyAgentApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (BuildConfig.FLUTTER_TASK_DETAIL) {
+            val trial = getSharedPreferences("m1_flutter", MODE_PRIVATE)
+            if (trial.getBoolean("in_progress", false)) {
+                trial.edit().clear().apply()
+            }
+        }
         container = AppContainer(this)
     }
 }

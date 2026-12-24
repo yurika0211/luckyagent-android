@@ -53,7 +53,7 @@ import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
 import com.luckyagent.android.ui.theme.CloverTheme
 
-private data class GatewayOption(
+internal data class GatewayOption(
     val name: String,
     val label: String,
     val description: String,
@@ -61,7 +61,7 @@ private data class GatewayOption(
     val needsToken: Boolean = false,
 )
 
-private val gatewayOptions = listOf(
+internal val gatewayOptions = listOf(
     GatewayOption(
         name = "telegram",
         label = "Telegram",

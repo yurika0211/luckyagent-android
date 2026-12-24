@@ -51,6 +51,7 @@ fun FirstConnectionScreen(
     onSubmit: (String, String) -> Unit,
     onRetry: () -> Unit,
     onUseStandalone: () -> Unit,
+    onTryFlutter: (() -> Unit)? = null,
 ) {
     val colors = CloverTheme.colors
     var manual by rememberSaveable { mutableStateOf(state.settings.apiKey.isNotBlank()) }
@@ -82,12 +83,15 @@ fun FirstConnectionScreen(
                 )
             }
             if (waitOfferShown) {
-                Row(
+                Column(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    TextButton(onClick = { retries++; onRetry() }) { Text("重试") }
-                    TextButton(onClick = { formShown = true }) { Text("改地址或扫码") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { retries++; onRetry() }) { Text("重试") }
+                        TextButton(onClick = { formShown = true }) { Text("改地址或扫码") }
+                    }
+                    onTryFlutter?.let { TextButton(onClick = it) { Text("试用 Flutter 连接引导") } }
                 }
             }
         }
@@ -169,5 +173,6 @@ fun FirstConnectionScreen(
         }
         Spacer(Modifier.height(12.dp))
         TextButton(onClick = onUseStandalone, enabled = !probing) { Text("不用电脑，直接问模型") }
+        onTryFlutter?.let { TextButton(onClick = it) { Text("试用 Flutter 连接引导") } }
     }
 }

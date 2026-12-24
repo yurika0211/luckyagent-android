@@ -54,6 +54,7 @@ import kotlinx.serialization.json.JsonElement
 
 private val prettyDisclosureJson = Json { prettyPrint = true }
 
+internal val LocalPageSwitch = compositionLocalOf<(@Composable () -> Unit)?> { null }
 val LocalOpenNavigationDrawer = compositionLocalOf<(() -> Unit)?> { null }
 
 data class SurfaceOpacity(
@@ -128,8 +129,10 @@ fun ScreenHeader(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    content = actions,
-                )
+                ) {
+                    LocalPageSwitch.current?.invoke()
+                    actions()
+                }
             }
             HorizontalDivider(color = colors.border.copy(alpha = .55f))
         }

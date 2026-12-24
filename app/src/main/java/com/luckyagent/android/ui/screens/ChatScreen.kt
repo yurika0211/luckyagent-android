@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 
 package com.luckyagent.android.ui.screens
 
@@ -34,8 +34,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,9 +45,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import com.luckyagent.android.ui.util.HoldTalkGesture
@@ -204,8 +200,6 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -279,17 +273,25 @@ import com.luckyagent.android.ui.AttachmentDownloadPhase
 import com.luckyagent.android.ui.AttachmentDownloadUi
 import com.luckyagent.android.ui.PendingMedia
 import com.luckyagent.android.ui.components.CloverCard
-import com.luckyagent.android.ui.components.HideSessionCardDialog
 import com.luckyagent.android.ui.components.MarkdownText
 import com.luckyagent.android.ui.components.OpenUiTree
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.ui.components.LocalOpenNavigationDrawer
-import com.luckyagent.android.ui.components.rememberAppearanceFile
 import com.luckyagent.android.ui.components.socketStateLive
 import com.luckyagent.android.ui.components.socketStateLabel
-import com.luckyagent.android.data.settings.AppearanceStore
-import com.luckyagent.android.ui.components.CloverSearchField
-import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.CloverAccent
+import com.luckyagent.android.ui.theme.CloverBg
+import com.luckyagent.android.ui.theme.CloverBgSide
+import com.luckyagent.android.ui.theme.CloverError
+import com.luckyagent.android.ui.theme.CloverLeaf
+import com.luckyagent.android.ui.theme.CloverLine
+import com.luckyagent.android.ui.theme.CloverSurface
+import com.luckyagent.android.ui.theme.CloverSurface2
+import com.luckyagent.android.ui.theme.CloverText
+import com.luckyagent.android.ui.theme.CloverText2
+import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.CloverUserBubble
+import com.luckyagent.android.ui.theme.CloverWarning
 import com.luckyagent.android.perf.PerfFrameTracker
 import com.luckyagent.android.perf.PerfProbe
 import kotlinx.coroutines.flow.collect
@@ -807,8 +809,9 @@ fun ChatScreen(
     navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val trial = remember { ChatTrial(context.applicationContext) }
     var showAttachmentOptions by remember { mutableStateOf(false) }
-    var pendingCameraTarget by remember { mutableStateOf<CaptureTarget?>(null) }
+    val pickerRequests = vm.chatPickerRequests
     var pendingVoiceTarget by remember { mutableStateOf<CaptureTarget?>(null) }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceLocked by remember { mutableStateOf(false) }
@@ -820,12 +823,16 @@ fun ChatScreen(
     var recordingElapsedSec by remember { mutableStateOf(0) }
     var captureHint by remember { mutableStateOf<String?>(null) }
     val voiceRecorder = remember { VoiceRecorder() }
+    var recordingId by remember { mutableIntStateOf(0) }
+    var voiceOrigin by remember { mutableStateOf<AppUiState?>(null) }
 
     fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     val visualPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
-        if (uris.isNotEmpty()) {
+        val origin = pickerRequests.visualOrigin
+        pickerRequests.visualOrigin = null
+        if (origin != null && vm.chatCurrent(origin) && uris.isNotEmpty()) {
             uris.forEach { uri ->
                 runCatching {
                     context.contentResolver.takePersistableUriPermission(
@@ -838,7 +845,9 @@ fun ChatScreen(
         }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
+        val origin = pickerRequests.fileOrigin
+        pickerRequests.fileOrigin = null
+        if (origin != null && vm.chatCurrent(origin) && uris.isNotEmpty()) {
             uris.forEach { uri ->
                 runCatching {
                     context.contentResolver.takePersistableUriPermission(
@@ -851,9 +860,15 @@ fun ChatScreen(
         }
     }
     val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-        val target = pendingCameraTarget
-        pendingCameraTarget = null
+        val target = pickerRequests.cameraTarget
+        pickerRequests.cameraTarget = null
+        val origin = pickerRequests.cameraOrigin
+        pickerRequests.cameraOrigin = null
         if (target == null) return@rememberLauncherForActivityResult
+        if (origin == null || !vm.chatCurrent(origin)) {
+            target.file.delete()
+            return@rememberLauncherForActivityResult
+        }
         if (success && target.file.exists() && target.file.length() > 0L) {
             vm.addPickedMedia(context.contentResolver, listOf(target.uri))
             captureHint = null
@@ -865,25 +880,31 @@ fun ChatScreen(
 
     fun launchCameraCapture() {
         if (isRecordingVoice) {
+            pickerRequests.cameraOrigin = null
             captureHint = "请先结束录音"
             return
         }
         val target = CaptureMediaStore.newPhotoTarget(context)
-        pendingCameraTarget = target
+        pickerRequests.cameraTarget = target
         runCatching { takePictureLauncher.launch(target.uri) }.onFailure {
-            pendingCameraTarget = null
+            pickerRequests.cameraTarget = null
+            pickerRequests.cameraOrigin = null
             target.file.delete()
-            captureHint = it.message ?: "无法打开相机"
+            captureHint = "无法打开相机"
         }
     }
 
-    fun startVoiceCapture() {
+    fun startVoiceCapture(locked: Boolean) {
         if (isRecordingVoice) return
         val target = CaptureMediaStore.newVoiceTarget(context)
         runCatching {
             voiceRecorder.start(context, target.file)
             pendingVoiceTarget = target
+            voiceOrigin = state
+            recordingId++
             isRecordingVoice = true
+            // A tap or permission dialog has no pending hold-release gesture.
+            if (locked) voiceLocked = true
             recordingStartedAtMs = System.currentTimeMillis()
             recordingElapsedSec = 0
             captureHint = null
@@ -892,13 +913,16 @@ fun ChatScreen(
             pendingVoiceTarget = null
             isRecordingVoice = false
             recordingStartedAtMs = null
-            captureHint = it.message ?: "无法开始录音"
+            voiceLocked = false
+            captureHint = "无法开始录音"
         }
     }
 
     fun stopVoiceCapture(cancel: Boolean) {
         if (!isRecordingVoice && pendingVoiceTarget == null) return
         val target = pendingVoiceTarget
+        val origin = voiceOrigin
+        voiceOrigin = null
         pendingVoiceTarget = null
         isRecordingVoice = false
         voiceLocked = false
@@ -908,10 +932,11 @@ fun ChatScreen(
         lockProgress = 0f
         recordingStartedAtMs = null
         recordingElapsedSec = 0
-        if (cancel) {
+        val current = origin != null && vm.chatCurrent(origin)
+        if (cancel || !current) {
             voiceRecorder.cancel()
             target?.file?.delete()
-            captureHint = "已取消录音"
+            if (current) captureHint = "已取消录音"
             return
         }
         val file = voiceRecorder.stop()
@@ -951,20 +976,64 @@ fun ChatScreen(
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) launchCameraCapture() else captureHint = "需要相机权限才能拍照"
+        val origin = pickerRequests.cameraOrigin
+        if (granted && origin != null && vm.chatCurrent(origin)) {
+            launchCameraCapture()
+        } else {
+            pickerRequests.cameraOrigin = null
+            if (origin != null && vm.chatCurrent(origin)) captureHint = "需要相机权限才能拍照"
+        }
     }
     val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startVoiceCapture() else captureHint = "需要麦克风权限才能录音"
+        val origin = pickerRequests.microphoneOrigin
+        pickerRequests.microphoneOrigin = null
+        if (origin != null && vm.chatCurrent(origin)) {
+            if (granted) startVoiceCapture(locked = true) else {
+                voiceLocked = false
+                captureHint = "需要麦克风权限才能录音"
+            }
+        }
     }
 
     fun requestCameraCapture() {
+        if (pickerRequests.cameraOrigin != null || isRecordingVoice) return
+        pickerRequests.cameraOrigin = state
         if (hasPermission(Manifest.permission.CAMERA)) launchCameraCapture()
         else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    fun requestVoiceCapture() {
-        if (hasPermission(Manifest.permission.RECORD_AUDIO)) startVoiceCapture()
-        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    fun requestVoiceCapture(locked: Boolean = true) {
+        if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            startVoiceCapture(locked)
+        } else if (pickerRequests.microphoneOrigin == null) {
+            pickerRequests.microphoneOrigin = state
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun requestVisualPick() {
+        if (pickerRequests.visualOrigin != null) return
+        pickerRequests.visualOrigin = state
+        runCatching {
+            visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        }.onFailure {
+            pickerRequests.visualOrigin = null
+            captureHint = "无法打开相册"
+        }
+    }
+
+    fun requestFilePick() {
+        if (pickerRequests.fileOrigin != null) return
+        pickerRequests.fileOrigin = state
+        runCatching { filePicker.launch(arrayOf("*/*")) }.onFailure {
+            pickerRequests.fileOrigin = null
+            captureHint = "无法打开文件选择器"
+        }
+    }
+
+    LaunchedEffect(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
+        state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
+        if (voiceOrigin?.let { !vm.chatCurrent(it) } == true) stopVoiceCapture(cancel = true)
     }
 
     var sessionPaneExpanded by rememberSaveable { mutableStateOf(true) }
@@ -1060,6 +1129,23 @@ fun ChatScreen(
             val drawerOpen = usePermanentSessionPane && sessionPaneExpanded ||
                 !usePermanentSessionPane && compactPagerState.currentPage == sessionsPage
             SessionDrawer(
+                trial = trial,
+                isCurrent = { vm.chatCurrent(state) },
+                liveSessions = { vm.ui.value.sessions },
+                onEdit = { edit ->
+                    when (edit) {
+                        is DrawerEdit.Create -> {
+                            vm.createSession(edit.title, edit.project)
+                            if (!usePermanentSessionPane) {
+                                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                            }
+                        }
+                        is DrawerEdit.Rename -> vm.renameSession(edit.id, edit.title)
+                        is DrawerEdit.Project -> vm.setSessionProject(edit.id, edit.project)
+                        is DrawerEdit.Pin -> vm.setSessionPinned(edit.id, edit.pinned)
+                        is DrawerEdit.Delete -> vm.deleteSession(edit.id)
+                    }
+                },
                 state = state,
                 drawerOpen = drawerOpen,
                 listState = sessionListState,
@@ -1100,7 +1186,7 @@ fun ChatScreen(
                             .width(sessionPaneWidth)
                             .widthIn(max = sessionPaneWidth)
                             .fillMaxHeight()
-                            .background(CloverTheme.colors.surfaceMuted.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f))
+                            .background(CloverBgSide.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f))
                             .windowInsetsPadding(WindowInsets.safeDrawing),
                     ) {
                         sessionDrawer(true)
@@ -1109,6 +1195,8 @@ fun ChatScreen(
                 ChatConversation(
                     state = state,
                     vm = vm,
+                    trial = trial,
+                    visible = true,
                     showSessionMenu = !sessionPaneExpanded,
                     onOpenSessions = { sessionPaneExpanded = true },
                     onNewSession = { requestCreateSession() },
@@ -1125,11 +1213,11 @@ fun ChatScreen(
                     },
                     onVisualPick = {
                         showAttachmentOptions = false
-                        visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        requestVisualPick()
                     },
                     onFilePick = {
                         showAttachmentOptions = false
-                        filePicker.launch(arrayOf("*/*"))
+                        requestFilePick()
                     },
                     onExpandDraft = {
                         showAttachmentOptions = false
@@ -1141,6 +1229,7 @@ fun ChatScreen(
                     holdPhase = holdPhase,
                     lockProgress = lockProgress,
                     recordingElapsedSec = recordingElapsedSec,
+                    recordingId = recordingId,
                     captureHint = captureHint,
                     onHoldTalk = { phase, progress, pastSlop ->
                         holdPhase = phase
@@ -1149,7 +1238,7 @@ fun ChatScreen(
                             voiceLocked = true
                             noteLockHint()
                         }
-                        if (pastSlop && !isRecordingVoice) requestVoiceCapture()
+                        if (pastSlop && !isRecordingVoice) requestVoiceCapture(locked = false)
                     },
                     micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
                     onHoldRelease = { phase, pastSlop ->
@@ -1207,7 +1296,7 @@ fun ChatScreen(
                         Column(
                             Modifier
                                 .fillMaxSize()
-                                .background(CloverTheme.colors.surfaceMuted.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f))
+                                .background(CloverBgSide.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f))
                                 .windowInsetsPadding(WindowInsets.safeDrawing),
                         ) {
                             sessionDrawer(true)
@@ -1216,6 +1305,8 @@ fun ChatScreen(
                         ChatConversation(
                             state = state,
                             vm = vm,
+                            trial = trial,
+                            visible = compactPagerState.currentPage == CompactChatPage,
                             showSessionMenu = true,
                             onOpenSessions = {
                                 compactPagerScope.launch { compactPagerState.animateScrollToPage(sessionsPage) }
@@ -1234,11 +1325,11 @@ fun ChatScreen(
                             },
                             onVisualPick = {
                                 showAttachmentOptions = false
-                                visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                requestVisualPick()
                             },
                             onFilePick = {
                                 showAttachmentOptions = false
-                                filePicker.launch(arrayOf("*/*"))
+                                requestFilePick()
                             },
                             onExpandDraft = {
                                 showAttachmentOptions = false
@@ -1250,6 +1341,7 @@ fun ChatScreen(
                             holdPhase = holdPhase,
                             lockProgress = lockProgress,
                             recordingElapsedSec = recordingElapsedSec,
+                            recordingId = recordingId,
                             captureHint = captureHint,
                             onHoldTalk = { phase, progress, pastSlop ->
                                 holdPhase = phase
@@ -1258,7 +1350,7 @@ fun ChatScreen(
                                     voiceLocked = true
                                     noteLockHint()
                                 }
-                                if (pastSlop && !isRecordingVoice) requestVoiceCapture()
+                                if (pastSlop && !isRecordingVoice) requestVoiceCapture(locked = false)
                             },
                             micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
                             onHoldRelease = { phase, pastSlop ->
@@ -1317,7 +1409,7 @@ fun ChatScreen(
     renameTarget?.let { session ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("重命名会话") },
+            title = { Text("Rename session") },
             text = {
                 OutlinedTextField(
                     value = renameText,
@@ -1332,10 +1424,10 @@ fun ChatScreen(
                         vm.renameSession(session.id, renameText)
                         renameTarget = null
                     },
-                ) { Text("保存") }
+                ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
             },
         )
     }
@@ -1444,6 +1536,8 @@ fun ChatScreen(
 
 @Composable
 private fun ChatConversation(
+    trial: ChatTrial,
+    visible: Boolean,
     state: AppUiState,
     vm: AppViewModel,
     showSessionMenu: Boolean,
@@ -1463,6 +1557,7 @@ private fun ChatConversation(
     holdPhase: HoldTalkPhase,
     lockProgress: Float,
     recordingElapsedSec: Int,
+    recordingId: Int,
     captureHint: String?,
     onHoldTalk: (HoldTalkPhase, Float, Boolean) -> Unit,
     onHoldRelease: (HoldTalkPhase, Boolean) -> Unit,
@@ -1506,11 +1601,8 @@ private fun ChatConversation(
     var selectedThinkingSteps by remember(state.settings.sessionId) { mutableStateOf<List<ChatBubble>>(emptyList()) }
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
-        try {
-            snackbarHostState.showSnackbar(msg)
-        } finally {
-            vm.consumeSnackbar()
-        }
+        snackbarHostState.showSnackbar(msg)
+        vm.consumeSnackbar()
     }
     LaunchedEffect(state.attachmentNotice?.text, state.attachmentNotice?.openUri) {
         val notice = state.attachmentNotice ?: return@LaunchedEffect
@@ -1614,12 +1706,36 @@ private fun ChatConversation(
     val latestDisplayRows by key(listState) { rememberUpdatedState(displayRows) }
     UserChatScrollEffect(listState) { followLatest = it && !sessionSearchOpen }
     val scrollScope = rememberCoroutineScope()
+    val openSessionSearch: () -> Unit = {
+        if (!sessionSearchOpen) {
+            searchReturnIndex = listState.firstVisibleItemIndex
+            searchReturnOffset = listState.firstVisibleItemScrollOffset
+            searchReturnRowKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
+            searchReturnFollowLatest = followLatest
+            followLatest = false
+            sessionSearchOpen = true
+        }
+    }
     val closeSessionSearch: () -> Unit = {
         sessionSearchOpen = false
         followLatest = searchReturnFollowLatest
-        if (!followLatest) scrollScope.launch {
+        if (!trial.enabled && !followLatest) scrollScope.launch {
             val (index, offset) = searchReturnPosition(latestDisplayRows)
             listState.scrollToItem(index, offset)
+        }
+    }
+    val stepSessionSearch: (Int) -> Unit = { delta ->
+        if (searchHits.isNotEmpty()) {
+            val current = searchHits.indexOfFirst { it.rowKey == activeHitId }.coerceAtLeast(0)
+            selectedSearchRowKey = searchHits[Math.floorMod(current + delta, searchHits.size)].rowKey
+        }
+    }
+    val openNavigation = LocalOpenNavigationDrawer.current
+    var flutterHoldActive by remember(searchIdentity) { mutableStateOf(false) }
+    LaunchedEffect(visible, trial.enabled, voiceLocked) {
+        if (flutterHoldActive && (!visible || !trial.enabled || voiceLocked)) {
+            flutterHoldActive = false
+            if (!voiceLocked) onCancelVoice()
         }
     }
     // System back closes in-session search first instead of leaving the app.
@@ -1628,7 +1744,110 @@ private fun ChatConversation(
     Column(
         modifier.fillMaxSize(),
     ) {
+        if (trial.enabled) {
+            val search = if (sessionSearchOpen) buildMap<String, Any> {
+                put("query", sessionSearchQuery)
+                put("tab", sessionSearchTab.name)
+                put("label", activeSearchHit?.label.orEmpty())
+                activeHitId?.let { put("key", it) }
+                put("count", searchHits.size)
+                put("position", searchHits.indexOfFirst { it.rowKey == activeHitId } + 1)
+                put("retry", searchHistoryStatus == SearchHistoryStatus.Incomplete)
+                put("status", when {
+                    sessionSearchQuery.isBlank() -> "输入关键词"
+                    searchHistoryStatus == SearchHistoryStatus.Incomplete -> "${searchHits.size} 条，历史搜索未完成"
+                    searchMatches == null -> "搜索中…"
+                    searchHistoryStatus == SearchHistoryStatus.Loading -> "${searchHits.size} 条，继续搜索历史…"
+                    searchHits.isEmpty() -> "没有结果（已搜完）"
+                    else -> "${searchHits.size} 条（已搜完）"
+                })
+            } else emptyMap()
+            FlutterChat(
+                state, vm, trial, visible,
+                recording = if (isRecordingVoice) FlutterChatRecording(recordingId, recordingElapsedSec, voicePaused) else null,
+                captureHint = captureHint,
+                voiceLocked = voiceLocked,
+                voicePhase = holdPhase.name,
+                voiceLockProgress = lockProgress,
+                timeline = timeline,
+                chrome = FlutterChatChrome(showSessionMenu, openNavigation != null, search) { name, value ->
+                    when (name) {
+                        "topSessions" -> if (showSessionMenu) onOpenSessions()
+                        "topNavigation" -> openNavigation?.invoke()
+                        "topNew" -> onNewSession()
+                        "topSettings" -> onOpenSettings()
+                        "topCanvas" -> vm.navigate(AppDestination.Background)
+                        "topConnect" -> if (state.settings.apiBase.isBlank() && value != "force") onOpenSettings()
+                            else vm.connectSocket(force = true)
+                        "topBrowser" -> {
+                            val url = com.luckyagent.android.ui.components.typedBrowserUrl(value)
+                            if (url == null || !com.luckyagent.android.ui.components.openSystemBrowser(context, url)) {
+                                scrollScope.launch { snackbarHostState.showSnackbar(
+                                    if (url == null) "这不是一个网页地址" else "没有可以打开网页的浏览器",
+                                ) }
+                            }
+                        }
+                        "searchOpen" -> openSessionSearch()
+                        "searchClose" -> if (sessionSearchOpen) closeSessionSearch()
+                        "searchQuery" -> if (sessionSearchOpen) {
+                            sessionSearchQuery = value.take(1024)
+                            selectedSearchRowKey = null
+                        }
+                        "searchTab" -> if (sessionSearchOpen) {
+                            com.luckyagent.android.ui.util.SessionSearchTab.entries.firstOrNull { it.name == value }?.let {
+                                sessionSearchTab = it
+                                selectedSearchRowKey = null
+                            }
+                        }
+                        "searchStep" -> if (sessionSearchOpen) {
+                            value.toIntOrNull()?.takeIf { it == -1 || it == 1 }?.let(stepSessionSearch)
+                        }
+                        "searchRetry" -> if (sessionSearchOpen && searchHistoryStatus == SearchHistoryStatus.Incomplete) {
+                            searchHistoryRetry++
+                        }
+                    }
+                },
+                onCapture = { action ->
+                    when (action) {
+                        "camera" -> onCameraCapture()
+                        "photos" -> onVisualPick()
+                        "files" -> onFilePick()
+                        "voice" -> onVoiceCapture()
+                        "voicePause" -> onPauseVoice()
+                        "voiceSend" -> onStopVoice()
+                        "voiceCancel" -> onCancelVoice()
+                    }
+                },
+                onGesture = { action, value ->
+                    when (action) {
+                        "voiceHold" -> if (!voiceLocked) {
+                            FlutterVoiceGesture.from(value)?.let { gesture ->
+                                if (!micGranted) onVoiceCapture()
+                                else {
+                                    flutterHoldActive = true
+                                    onHoldTalk(gesture.phase, gesture.progress, true)
+                                }
+                            }
+                        }
+                        "voiceRelease" -> if (flutterHoldActive) {
+                            flutterHoldActive = false
+                            if (!voiceLocked) FlutterVoiceGesture.from(value)?.let { gesture ->
+                                onHoldRelease(gesture.phase, true)
+                            } ?: onCancelVoice()
+                        }
+                        "voiceHoldCancel" -> if (flutterHoldActive) {
+                            flutterHoldActive = false
+                            if (!voiceLocked) onCancelVoice()
+                        }
+                    }
+                },
+                onSpeak = { messageSpeaker.speak(it) },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
+            return@Column
+        }
         ChatTopBar(
+            trial = trial,
             state = state,
             onMenu = onOpenSessions,
             showMenu = showSessionMenu,
@@ -1644,28 +1863,14 @@ private fun ChatConversation(
                 sessionSearchQuery = it
                 selectedSearchRowKey = null
             },
-            onOpenSearch = {
-                if (!sessionSearchOpen) {
-                    searchReturnIndex = listState.firstVisibleItemIndex
-                    searchReturnOffset = listState.firstVisibleItemScrollOffset
-                    searchReturnRowKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
-                    searchReturnFollowLatest = followLatest
-                    followLatest = false
-                    sessionSearchOpen = true
-                }
-            },
+            onOpenSearch = openSessionSearch,
             onCloseSearch = closeSessionSearch,
             searchTab = sessionSearchTab,
             onSearchTab = {
                 sessionSearchTab = it
                 selectedSearchRowKey = null
             },
-            onSearchStep = { delta ->
-                if (searchHits.isNotEmpty()) {
-                    val current = searchHits.indexOfFirst { it.rowKey == activeHitId }.coerceAtLeast(0)
-                    selectedSearchRowKey = searchHits[Math.floorMod(current + delta, searchHits.size)].rowKey
-                }
-            },
+            onSearchStep = stepSessionSearch,
         )
         val proactiveBanner = state.proactiveBanners.firstOrNull()
         if (proactiveBanner != null) {
@@ -1723,9 +1928,11 @@ private fun ChatConversation(
                 sessionId = state.settings.sessionId,
                 tasks = state.tasks,
                 background = state.backgroundTasks,
+                hiddenCards = state.hiddenSessionCards,
                 tasksError = state.tasksError,
                 backgroundError = state.backgroundError,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                onHideCard = { kind, id -> vm.hideSessionCard(state.settings.sessionId, kind, id) },
                 onHidePanel = {
                     vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Panel, SESSION_PANEL_CARD_ID)
                 },
@@ -1870,43 +2077,16 @@ private fun ChatConversation(
         var jumpSawUnread by remember(state.settings.sessionId) { mutableStateOf(false) }
         if (sessionSearchOpen) {
             val hits = searchHits
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 listOf(
                     com.luckyagent.android.ui.util.SessionSearchTab.Messages to "消息",
                     com.luckyagent.android.ui.util.SessionSearchTab.Media to "图片和文件",
                     com.luckyagent.android.ui.util.SessionSearchTab.Links to "链接",
                 ).forEach { (tab, label) ->
-                    val tabSelected = sessionSearchTab == tab
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (tabSelected) CloverTheme.colors.accentSoft else Color.Transparent)
-                            .selectable(
-                                selected = tabSelected,
-                                role = Role.Tab,
-                                onClick = {
-                                    sessionSearchTab = tab
-                                    selectedSearchRowKey = null
-                                },
-                            )
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (tabSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (tabSelected) CloverTheme.colors.accent else CloverTheme.colors.textSecondary,
-                        )
-                    }
+                    TextButton(onClick = {
+                        sessionSearchTab = tab
+                        selectedSearchRowKey = null
+                    }) { Text(label) }
                 }
             }
             Row(
@@ -1921,7 +2101,7 @@ private fun ChatConversation(
                     hits.isEmpty() -> "没有结果（已搜完）"
                     else -> "${hits.size} 条（已搜完）"
                 }
-                Text(searchStatusLabel, color = CloverTheme.colors.textTertiary, style = MaterialTheme.typography.labelSmall,
+                Text(searchStatusLabel, color = CloverText3, style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.weight(1f))
                 if (searchHistoryStatus == SearchHistoryStatus.Incomplete) {
                     TextButton(onClick = { searchHistoryRetry += 1 }) { Text("重试") }
@@ -1930,7 +2110,7 @@ private fun ChatConversation(
             activeSearchHit?.let { hit ->
                 Text(
                     hit.label,
-                    color = CloverTheme.colors.textSecondary,
+                    color = CloverText2,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1991,7 +2171,7 @@ private fun ChatConversation(
                             Text(
                                 label,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                color = CloverTheme.colors.accent,
+                                color = CloverAccent,
                                 style = MaterialTheme.typography.labelMedium,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
@@ -2005,7 +2185,6 @@ private fun ChatConversation(
                                 bubble = item.bubble,
                                 avatarFile = state.settings.avatarFile,
                                 bubbleOpacity = state.settings.bubbleOpacity,
-                                hasWallpaper = state.settings.chatBackgroundFile.isNotBlank(),
                                 imageHeaders = imageHeaders,
                                 imageBaseUrl = state.settings.apiBase,
                                 surfaceActive = bubbleSurfaceActive(listState, item.key),
@@ -2083,7 +2262,7 @@ private fun ChatConversation(
                     }
                     approvalError?.let { error ->
                         item(key = "approvals-error") {
-                            Text(error, color = CloverTheme.colors.danger, style = MaterialTheme.typography.bodySmall)
+                            Text(error, color = CloverError, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     item(key = "chat-tail") { Spacer(Modifier.height(1.dp)) }
@@ -2096,13 +2275,13 @@ private fun ChatConversation(
             if ((state.showingOfflineCache || state.activityLine == SessionCachePolicy.REFRESH_FAILED_LABEL) && state.bubbles.isNotEmpty()) {
                 Text(
                     state.activityLine ?: SessionCachePolicy.OFFLINE_LABEL,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 36.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(CloverTheme.colors.surface.copy(alpha = .94f))
+                        .background(CloverSurface.copy(alpha = .94f))
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
@@ -2133,8 +2312,8 @@ private fun ChatConversation(
                         .align(Alignment.BottomEnd)
                         .padding(end = 12.dp, bottom = 12.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(CloverTheme.colors.surface.copy(alpha = .96f))
-                        .border(0.5.dp, CloverTheme.colors.border.copy(alpha = .45f), RoundedCornerShape(999.dp)),
+                        .background(CloverSurface.copy(alpha = .96f))
+                        .border(0.5.dp, CloverLine.copy(alpha = .45f), RoundedCornerShape(999.dp)),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
@@ -2161,14 +2340,14 @@ private fun ChatConversation(
                             Icons.Outlined.ExpandMore,
                             contentDescription = "回到底部",
                             modifier = Modifier.size(16.dp),
-                            tint = CloverTheme.colors.textTertiary,
+                            tint = CloverText3,
                         )
                         val unreadCount = displayRows.filterIsInstance<com.luckyagent.android.ui.util.UnreadSeparatorRow>().firstOrNull()?.count ?: 0
                         if (unreadCount > 0) {
                             Text(
                                 unreadCount.toString(),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CloverTheme.colors.accent,
+                                color = CloverAccent,
                                 modifier = Modifier.padding(start = 18.dp),
                             )
                         }
@@ -2181,8 +2360,8 @@ private fun ChatConversation(
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(8.dp),
-                color = CloverTheme.colors.surface.copy(alpha = state.settings.recapOpacity.coerceIn(0, 100) / 100f),
-                border = BorderStroke(1.dp, CloverTheme.colors.border),
+                color = CloverSurface.copy(alpha = state.settings.recapOpacity.coerceIn(0, 100) / 100f),
+                border = BorderStroke(1.dp, CloverLine),
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                     Row(
@@ -2191,12 +2370,12 @@ private fun ChatConversation(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("◇  ${recapLabel(recap)}", style = MaterialTheme.typography.labelMedium,
-                            color = CloverTheme.colors.textSecondary, modifier = Modifier.weight(1f))
+                            color = CloverText2, modifier = Modifier.weight(1f))
                         Icon(if (recapCollapsed) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
-                            contentDescription = recapLabel(recap), tint = CloverTheme.colors.textTertiary)
+                            contentDescription = recapLabel(recap), tint = CloverText3)
                     }
                     if (!recapCollapsed) {
-                        Text(recap, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary)
+                        Text(recap, style = MaterialTheme.typography.bodySmall, color = CloverText2)
                     }
                 }
             }
@@ -2340,17 +2519,17 @@ private fun WorkReturnCard(
                     Text(
                         "列表还没回来。可以打开详情，或先关掉这张卡。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CloverTheme.colors.textSecondary,
+                        color = CloverText2,
                     )
                 }
             }
             if (!card.loading) StatusChip(card.status, workCardStatusLabel(card.status))
             IconButton(onClick = onClose) {
-                Icon(Icons.Outlined.Close, contentDescription = "关闭卡片", tint = CloverTheme.colors.textTertiary)
+                Icon(Icons.Outlined.Close, contentDescription = "关闭卡片", tint = CloverText3)
             }
         }
         if (card.terminal && card.sessionId.isNullOrBlank()) {
-            Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+            Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = CloverText3)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!card.loading && workCardCanCancel(card)) {
@@ -2369,9 +2548,11 @@ private fun SessionNavigationCard(
     sessionId: String,
     tasks: List<TaskSummary>,
     background: List<AutonomyTaskSummary>,
+    hiddenCards: Set<String> = emptySet(),
     tasksError: String? = null,
     backgroundError: String? = null,
     modifier: Modifier = Modifier,
+    onHideCard: (SessionCardKind, String) -> Unit = { _, _ -> },
     onHidePanel: () -> Unit = {},
     onOpenTask: (String?) -> Unit,
     onOpenBackground: (String?) -> Unit,
@@ -2394,7 +2575,7 @@ private fun SessionNavigationCard(
     }
     var confirmHidePanel by remember { mutableStateOf(false) }
     if (confirmHidePanel) {
-        HideSessionCardDialog(
+        SessionCardHideDialog(
             name = "这张卡片",
             onDismiss = { confirmHidePanel = false },
             onConfirm = {
@@ -2407,16 +2588,16 @@ private fun SessionNavigationCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "当前会话",
-                style = MaterialTheme.typography.labelMedium,
-                color = CloverTheme.colors.textTertiary,
+style = MaterialTheme.typography.labelMedium,
+                color = CloverText3,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = { confirmHidePanel = true }) {
+            IconButton(onClick = { confirmHidePanel = true }, modifier = Modifier.size(28.dp)) {
                 Icon(
                     Icons.Outlined.DeleteOutline,
                     contentDescription = "删除当前会话卡片",
-                    modifier = Modifier.size(18.dp),
-                    tint = CloverTheme.colors.textTertiary,
+                    modifier = Modifier.size(16.dp),
+                    tint = CloverText3,
                 )
             }
         }
@@ -2435,15 +2616,15 @@ private fun SessionNavigationCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            else -> Text("这轮还没有单独的任务。轨迹和记忆从这里进入。", color = CloverTheme.colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+            else -> Text("这轮还没有单独的任务。轨迹和记忆从这里进入。", color = CloverText2, style = MaterialTheme.typography.bodySmall)
         }
         if (failure != null) {
-            Text(failure, color = CloverTheme.colors.warning, style = MaterialTheme.typography.labelMedium)
+            Text(failure, color = CloverWarning, style = MaterialTheme.typography.labelMedium)
         }
         if (!quiet) {
             val tone = when {
-                featured?.status?.taskNeedsAttention() == true || featuredBoard?.state?.taskNeedsAttention() == true -> CloverTheme.colors.warning
-                else -> CloverTheme.colors.success
+                featured?.status?.taskNeedsAttention() == true || featuredBoard?.state?.taskNeedsAttention() == true -> CloverWarning
+                else -> CloverLeaf
             }
             Text(
                 sessionProgressLabel(featured, featuredBoard),
@@ -2451,29 +2632,45 @@ private fun SessionNavigationCard(
                 style = MaterialTheme.typography.labelMedium,
             )
         }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        var pendingHide by remember { mutableStateOf<Pair<SessionCardKind, String>?>(null) }
+        pendingHide?.let { (kind, id) ->
+            SessionCardHideDialog(
+                kind = kind,
+                onDismiss = { pendingHide = null },
+                onConfirm = {
+                    pendingHide = null
+                    onHideCard(kind, id)
+                },
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SessionCardLink(
                 label = "任务",
                 icon = Icons.AutoMirrored.Outlined.Assignment,
+                hidden = featured?.id?.let { hiddenSessionCard(hiddenCards, sessionId, SessionCardKind.Task, it) } == true,
                 onOpen = { onOpenTask(featured?.id) },
+                onHide = featured?.id?.let { id -> { pendingHide = SessionCardKind.Task to id } },
             )
             SessionCardLink(
                 label = "后台",
                 icon = Icons.Outlined.Autorenew,
+                hidden = featuredBoard?.id?.let { hiddenSessionCard(hiddenCards, sessionId, SessionCardKind.Background, it) } == true,
                 onOpen = { onOpenBackground(featuredBoard?.id) },
+                onHide = featuredBoard?.id?.let { id -> { pendingHide = SessionCardKind.Background to id } },
             )
             SessionCardLink(
                 label = "轨迹",
                 icon = Icons.Outlined.Timeline,
+                hidden = hiddenSessionCard(hiddenCards, sessionId, SessionCardKind.Trace, "page"),
                 onOpen = onOpenTrace,
+                onHide = { pendingHide = SessionCardKind.Trace to "page" },
             )
             SessionCardLink(
                 label = "记忆",
                 icon = Icons.Outlined.AccountTree,
+                hidden = hiddenSessionCard(hiddenCards, sessionId, SessionCardKind.Memory, "page"),
                 onOpen = onOpenMemory,
+                onHide = { pendingHide = SessionCardKind.Memory to "page" },
             )
         }
     }
@@ -2483,17 +2680,65 @@ private fun SessionNavigationCard(
 private fun SessionCardLink(
     label: String,
     icon: ImageVector,
+    hidden: Boolean,
     onOpen: () -> Unit,
+    onHide: (() -> Unit)?,
 ) {
-    TextButton(
-        onClick = onOpen,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-        modifier = Modifier.heightIn(min = 44.dp),
-    ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(label)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(
+            onClick = onOpen,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(label)
+        }
+        if (!hidden && onHide != null) {
+            IconButton(onClick = onHide, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    Icons.Outlined.DeleteOutline,
+                    contentDescription = "删除$label",
+                    modifier = Modifier.size(15.dp),
+                    tint = CloverText3,
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun SessionCardHideDialog(
+    kind: SessionCardKind,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val name = when (kind) {
+        SessionCardKind.Task -> "任务"
+        SessionCardKind.Background -> "后台"
+        SessionCardKind.Trace -> "轨迹"
+        SessionCardKind.Memory -> "记忆"
+        SessionCardKind.Panel -> "这张卡片"
+    }
+    SessionCardHideDialog(name = name, onDismiss = onDismiss, onConfirm = onConfirm)
+}
+
+@Composable
+private fun SessionCardHideDialog(
+    name: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("从当前会话拿掉$name") },
+        text = { Text("只从这台手机的当前会话拿掉。电脑上的记录还在。") },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("删除") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 private fun sessionProgressLabel(task: TaskSummary?, background: AutonomyTaskSummary?): String {
@@ -2507,6 +2752,7 @@ private fun sessionProgressLabel(task: TaskSummary?, background: AutonomyTaskSum
 
 @Composable
 internal fun ChatTopBar(
+    trial: ChatTrial? = null,
     state: AppUiState,
     onMenu: () -> Unit,
     showMenu: Boolean,
@@ -2545,9 +2791,9 @@ internal fun ChatTopBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(CloverTheme.colors.bg.copy(alpha = state.settings.chromeOpacity.coerceIn(0, 100) / 100f)),
+            .background(CloverBg.copy(alpha = state.settings.chromeOpacity.coerceIn(0, 100) / 100f)),
     ) {
-        if (!hasWallpaper) HorizontalDivider(color = CloverTheme.colors.border.copy(alpha = .55f))
+        if (!hasWallpaper) HorizontalDivider(color = CloverLine.copy(alpha = .55f))
         Row(
             Modifier
                 .fillMaxWidth()
@@ -2557,7 +2803,7 @@ internal fun ChatTopBar(
         ) {
             if (showMenu) {
                 IconButton(onClick = onMenu) {
-                    Icon(Icons.Outlined.Menu, contentDescription = "打开会话", tint = CloverTheme.colors.textSecondary)
+                    Icon(Icons.Outlined.Menu, contentDescription = "打开会话", tint = CloverText2)
                 }
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -2566,10 +2812,10 @@ internal fun ChatTopBar(
                         value = searchQuery,
                         onValueChange = onSearchQuery,
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = CloverTheme.colors.text),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = CloverText),
                         modifier = Modifier.fillMaxWidth(),
                         decorationBox = { inner ->
-                            if (searchQuery.isEmpty()) Text("输入关键词搜索此会话", color = CloverTheme.colors.textTertiary)
+                            if (searchQuery.isEmpty()) Text("搜索此会话", color = CloverText3)
                             inner()
                         },
                     )
@@ -2589,22 +2835,28 @@ internal fun ChatTopBar(
                 TextButton(onClick = { onSearchStep(-1) }) { Text("上一条") }
                 TextButton(onClick = { onSearchStep(1) }) { Text("下一条") }
                 IconButton(onClick = onCloseSearch) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭搜索", tint = CloverTheme.colors.textSecondary)
+                    Icon(Icons.Outlined.Close, contentDescription = "关闭搜索", tint = CloverText2)
                 }
             }
             Box {
                 IconButton(onClick = { moreExpanded = true }) {
-                    Icon(Icons.Outlined.MoreVert, contentDescription = "更多", tint = CloverTheme.colors.textSecondary)
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "更多", tint = CloverText2)
                 }
                 DropdownMenu(
                     expanded = moreExpanded,
                     onDismissRequest = { moreExpanded = false },
                     shape = RoundedCornerShape(16.dp),
-                    containerColor = CloverTheme.colors.surface,
+                    containerColor = CloverSurface,
                     tonalElevation = 3.dp,
                     shadowElevation = 6.dp,
-                    border = BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .65f)),
+                    border = BorderStroke(1.dp, CloverLine.copy(alpha = .65f)),
                 ) {
+                    if (com.luckyagent.android.BuildConfig.FLUTTER_TASK_DETAIL && trial != null) {
+                        ChatMenuItem(if (trial.enabled) "切回原版聊天" else "试用 Flutter 聊天", Icons.Outlined.Apps) {
+                            moreExpanded = false
+                            trial.switch(!trial.enabled)
+                        }
+                    }
                     ChatMenuItem("搜索此会话", Icons.Outlined.Search) {
                         moreExpanded = false
                         onOpenSearch()
@@ -2634,14 +2886,14 @@ internal fun ChatTopBar(
                         moreExpanded = false
                         onReconnect()
                     }
-                    ChatMenuItem(appDestinationTitle(AppDestination.Background), Icons.Outlined.AccountTree) {
+                    ChatMenuItem("多 agent 画布", Icons.Outlined.AccountTree) {
                         moreExpanded = false
                         onOpenCanvas()
                     }
                 }
             }
         }
-        if (!hasWallpaper) HorizontalDivider(color = CloverTheme.colors.border.copy(alpha = .55f))
+        if (!hasWallpaper) HorizontalDivider(color = CloverLine.copy(alpha = .55f))
     }
     if (browserOpen) {
         AlertDialog(
@@ -2663,7 +2915,7 @@ internal fun ChatTopBar(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     browserError?.let {
-                        Text(it, color = CloverTheme.colors.danger, style = MaterialTheme.typography.labelSmall)
+                        Text(it, color = CloverError, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             },
@@ -2685,7 +2937,7 @@ private fun ChatMenuItem(
 ) {
     DropdownMenuItem(
         text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = CloverTheme.colors.textSecondary) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = CloverText2) },
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
     )
@@ -2695,19 +2947,35 @@ private fun ChatMenuItem(
 private fun MenuDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-        color = CloverTheme.colors.border.copy(alpha = .7f),
+        color = CloverLine.copy(alpha = .7f),
     )
 }
 
 @Composable
-private fun ProfileAvatar(
-    fileName: String,
-    avatarVersion: Long = 0L,
-    onClick: (() -> Unit)? = null,
-    size: androidx.compose.ui.unit.Dp = 32.dp,
-) {
+private fun ChatBackground(settings: com.luckyagent.android.data.settings.ClientSettings) {
     val context = LocalContext.current
-    val file = rememberAppearanceFile(fileName, avatarVersion, AppearanceStore::resolveAvatarFile)
+    val file = settings.chatBackgroundFile.takeIf { it.isNotBlank() }?.let {
+        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
+    }?.takeIf { it.exists() }
+    if (file == null) {
+        Box(Modifier.fillMaxSize().background(CloverBg))
+        return
+    }
+    AsyncImage(
+        model = ImageRequest.Builder(context).data(file).memoryCacheKey(file.absolutePath + file.lastModified()).diskCacheKey(file.absolutePath + file.lastModified()).crossfade(true).build(),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+    )
+    Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = settings.chatBackgroundDim.coerceIn(0, 70) / 100f)))
+}
+
+@Composable
+private fun ProfileAvatar(fileName: String, onClick: (() -> Unit)? = null, size: androidx.compose.ui.unit.Dp = 32.dp) {
+    val context = LocalContext.current
+    val file = fileName.takeIf { it.isNotBlank() }?.let {
+        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
+    }?.takeIf { it.exists() }
     val shape = Modifier
         .size(size)
         .clip(CircleShape)
@@ -2716,13 +2984,13 @@ private fun ProfileAvatar(
         Icon(
             Icons.Outlined.AccountCircle,
             contentDescription = null,
-            tint = CloverTheme.colors.textSecondary,
+            tint = CloverText2,
             modifier = shape,
         )
         return
     }
     AsyncImage(
-        model = AppearanceStore.imageRequest(context, file, avatarVersion),
+        model = ImageRequest.Builder(context).data(file).memoryCacheKey(file.absolutePath + file.lastModified()).diskCacheKey(file.absolutePath + file.lastModified()).crossfade(true).build(),
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = shape,
@@ -2742,7 +3010,7 @@ private fun FullTextButton(
     ) {
         Text(
             if (expanding) "加载中" else "查看全文",
-            color = CloverTheme.colors.textTertiary,
+            color = CloverText3,
             style = MaterialTheme.typography.labelSmall,
         )
     }
@@ -2753,7 +3021,6 @@ internal fun BubbleRow(
     bubble: ChatBubble,
     avatarFile: String,
     bubbleOpacity: Int,
-    hasWallpaper: Boolean = false,
     imageHeaders: Map<String, String>,
     imageBaseUrl: String,
     surfaceActive: Boolean = true,
@@ -2793,14 +3060,14 @@ internal fun BubbleRow(
     val isSystem = bubble.role.equals("system", ignoreCase = true)
     Row(
         Modifier.fillMaxWidth().semantics { selected = highlighted }
-            .then(if (highlighted) Modifier.background(CloverTheme.colors.accent.copy(alpha = .16f), RoundedCornerShape(12.dp)) else Modifier),
+            .then(if (highlighted) Modifier.background(CloverAccent.copy(alpha = .16f), RoundedCornerShape(12.dp)) else Modifier),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top,
     ) {
         when {
             bubble.role.equals("search", ignoreCase = true) -> {
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    Text("搜索结果", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                    Text("搜索结果", style = MaterialTheme.typography.labelSmall, color = CloverText3)
                     MarkdownText(
                         markdown = bubble.content,
                         imageHeaders = imageHeaders,
@@ -2812,7 +3079,7 @@ internal fun BubbleRow(
             isSystem -> {
                 Text(
                     bubble.content,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
@@ -2826,9 +3093,9 @@ internal fun BubbleRow(
                 ) {
                     if (showAvatar && !isUser && !bubble.role.equals("assistant", ignoreCase = true)) {
                         Text(
-                            if (bubble.role.isBlank()) "助手" else quoteRoleLabel(bubble.role),
+                            bubble.role.ifBlank { "assistant" },
                             style = MaterialTheme.typography.labelSmall,
-                            color = CloverTheme.colors.textTertiary,
+                            color = CloverText3,
                         )
                         Spacer(Modifier.height(4.dp))
                     }
@@ -2857,16 +3124,12 @@ internal fun BubbleRow(
                                         },
                                     )
                                     .then(
-                                        when {
-                                            isUser -> Modifier.background(
-                                                CloverTheme.colors.userBubble.copy(alpha = bubbleOpacity.coerceIn(0, 100) / 100f),
+                                        if (isUser) {
+                                            Modifier.background(
+                                                CloverUserBubble.copy(alpha = bubbleOpacity.coerceIn(0, 100) / 100f),
                                             )
-                                            hasWallpaper -> Modifier.background(
-                                                CloverTheme.colors.assistantBubble.copy(
-                                                    alpha = (bubbleOpacity.coerceIn(0, 100) / 100f).coerceAtLeast(0.78f),
-                                                ),
-                                            )
-                                            else -> Modifier
+                                        } else {
+                                            Modifier
                                         },
                                     )
                                     .pointerInput(bubble.id, selectingText) {
@@ -2878,7 +3141,7 @@ internal fun BubbleRow(
                                 Column(
                                     Modifier
                                         .then(
-                                            if (isUser || hasWallpaper) {
+                                            if (isUser) {
                                                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                             } else {
                                                 Modifier.padding(vertical = if (flatTop || flatBottom) 1.dp else 2.dp)
@@ -2890,7 +3153,6 @@ internal fun BubbleRow(
                                     val messageBody = @Composable {
                                         MarkdownText(
                                             markdown = bubble.content,
-                                            color = if (isUser) CloverTheme.colors.onUserBubble else CloverTheme.colors.text,
                                             imageHeaders = imageHeaders,
                                             imageBaseUrl = imageBaseUrl,
                                             streaming = bubble.streaming,
@@ -2961,7 +3223,7 @@ internal fun BubbleRow(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier.padding(top = 5.dp),
                             ) {
-                                Text("回复中断", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.danger)
+                                Text("回复中断", style = MaterialTheme.typography.labelSmall, color = CloverError)
                                 TextButton(onClick = { interruptedRetry = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
                                     Text("重试")
                                 }
@@ -2978,7 +3240,7 @@ internal fun BubbleRow(
                                 Text(
                                     bubble.outboundError?.let { "$label · $it" } ?: label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = CloverTheme.colors.danger,
+                                    color = CloverError,
                                 )
                                 if (status == OutboundQueueStatus.Failed && bubble.outboundId != null) {
                                     TextButton(
@@ -3020,40 +3282,9 @@ internal fun BubbleRow(
             }
         }
     }
-    if (infoExpanded) {
-        AlertDialog(
-            onDismissRequest = { infoExpanded = false },
-            title = { Text("消息信息") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("角色：${quoteRoleLabel(bubble.role)}", style = MaterialTheme.typography.bodyMedium)
-                    bubble.createdAt?.let { Text("时间：${formatMessageTime(it)}", style = MaterialTheme.typography.bodyMedium) }
-                    bubble.usage?.let { usage ->
-                        Text("输入：${formatTokenCount(usage.inputTokens)}", style = MaterialTheme.typography.bodyMedium)
-                        Text("输出：${formatTokenCount(usage.outputTokens)}", style = MaterialTheme.typography.bodyMedium)
-                        Text("总计：${formatTokenCount(usage.totalTokens)}", style = MaterialTheme.typography.bodyMedium)
-                        usage.model?.takeIf { it.isNotBlank() }?.let { Text("模型：$it", style = MaterialTheme.typography.bodyMedium) }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { infoExpanded = false }) { Text("关闭") } },
-        )
-    }
-    if (deleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { deleteConfirm = false },
-            title = { Text("删除消息？") },
-            text = { Text("这条消息会从这台手机的聊天里隐藏，刷新后也不会再出现。电脑上的记录还在。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteConfirm = false
-                        onDelete(bubble.id)
-                    },
-                ) { Text("删除", color = CloverTheme.colors.danger) }
-            },
-            dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } },
-        )
+    MessageDialogs(bubble, infoExpanded, deleteConfirm, onDelete) {
+        infoExpanded = false
+        deleteConfirm = false
     }
     if (interruptedRetry) {
         AlertDialog(
@@ -3083,30 +3314,29 @@ private fun MessageActionRow(
     onInfo: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    FlowRow(
+    Row(
         Modifier.padding(top = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        IconButton(onClick = onCopy, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-            Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(18.dp))
+        IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = CloverText2, modifier = Modifier.size(18.dp))
         }
-        IconButton(onClick = onSpeak, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-            Icon(Icons.Outlined.VolumeUp, contentDescription = "朗读", tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(19.dp))
+        IconButton(onClick = onSpeak, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Outlined.VolumeUp, contentDescription = "朗读", tint = CloverText2, modifier = Modifier.size(19.dp))
         }
         if (showRetry) {
-            IconButton(onClick = onRetry, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-                Icon(Icons.Outlined.Replay, contentDescription = "重试", tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(19.dp))
+            IconButton(onClick = onRetry, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Outlined.Replay, contentDescription = "重试", tint = CloverText2, modifier = Modifier.size(19.dp))
             }
         }
-        IconButton(onClick = onQuote, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-            Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = "引用", tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(19.dp))
+        IconButton(onClick = onQuote, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = "引用", tint = CloverText2, modifier = Modifier.size(19.dp))
         }
-        IconButton(onClick = onInfo, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-            Icon(Icons.Outlined.Info, contentDescription = "信息", tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(19.dp))
+        IconButton(onClick = onInfo, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Outlined.Info, contentDescription = "信息", tint = CloverText2, modifier = Modifier.size(19.dp))
         }
-        IconButton(onClick = onDelete, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除", tint = CloverTheme.colors.danger, modifier = Modifier.size(19.dp))
+        IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除", tint = CloverError, modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -3182,8 +3412,8 @@ private fun QuoteCard(quote: MessageQuote, compact: Boolean = false, onClear: ((
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(CloverTheme.colors.surfaceAlt)
-            .border(0.5.dp, CloverTheme.colors.border.copy(alpha = .28f), RoundedCornerShape(8.dp))
+            .background(CloverSurface2)
+            .border(0.5.dp, CloverLine.copy(alpha = .28f), RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = if (compact) 5.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -3192,31 +3422,31 @@ private fun QuoteCard(quote: MessageQuote, compact: Boolean = false, onClear: ((
                 .width(2.dp)
                 .height(if (compact) 22.dp else 26.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(CloverTheme.colors.accent.copy(alpha = .72f)),
+                .background(CloverAccent.copy(alpha = .72f)),
         )
         Spacer(Modifier.width(7.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 "回复 ${quoteRoleLabel(quote.role)}",
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.accent,
+                color = CloverAccent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 quotePreview(quote.content, max = if (compact) 90 else 120),
                 style = MaterialTheme.typography.bodySmall,
-                color = CloverTheme.colors.textSecondary,
+                color = CloverText2,
                 maxLines = if (compact) 2 else 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         if (onClear != null) {
-            IconButton(onClick = onClear, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
+            IconButton(onClick = onClear, modifier = Modifier.size(28.dp)) {
                 Icon(
                     Icons.Outlined.Close,
                     contentDescription = "取消引用",
-                    tint = CloverTheme.colors.textTertiary,
+                    tint = CloverText3,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -3260,10 +3490,7 @@ private fun ImageAttachmentGrid(
 private fun MessageMetadata(bubble: ChatBubble) {
     var expanded by remember(bubble.id) { mutableStateOf(false) }
     val usage = bubble.usage
-    val summary = listOfNotNull(
-        bubble.createdAt?.let(::formatMessageTime),
-        usage?.let(::formatUsageSummary),
-    ).joinToString(" · ")
+    val summary = messageRunSummary(bubble)
     if (summary.isBlank()) return
 
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -3276,7 +3503,7 @@ private fun MessageMetadata(bubble: ChatBubble) {
             Text(
                 "运行详情 · $summary",
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.textTertiary,
+                color = CloverText3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -3289,23 +3516,73 @@ private fun MessageMetadata(bubble: ChatBubble) {
                     .padding(top = 4.dp),
                 horizontalAlignment = Alignment.End,
             ) {
-                Text("输入 ${formatTokenCount(usage.inputTokens)}", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                Text("输入 ${formatTokenCount(usage.inputTokens)}", style = MaterialTheme.typography.labelSmall, color = CloverText3)
                 if (usage.cachedInputTokens > 0) {
                     Text(
                         "缓存 ${formatTokenCount(usage.cachedInputTokens)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CloverTheme.colors.textTertiary,
+                        color = CloverText3,
                     )
                 }
-                Text("输出 ${formatTokenCount(usage.outputTokens)}", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
-                Text("总计 ${formatTokenCount(usage.totalTokens)}", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                Text("输出 ${formatTokenCount(usage.outputTokens)}", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                Text("总计 ${formatTokenCount(usage.totalTokens)}", style = MaterialTheme.typography.labelSmall, color = CloverText3)
                 usage.model?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = CloverText3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
     }
 }
+
+@Composable
+internal fun MessageDialogs(
+    bubble: ChatBubble,
+    infoExpanded: Boolean,
+    deleteConfirm: Boolean,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (infoExpanded) {
+        AlertDialog(
+            onDismissRequest = { onDismiss() },
+            title = { Text("消息信息") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("角色：${bubble.role}", style = MaterialTheme.typography.bodyMedium)
+                    bubble.createdAt?.let { Text("时间：${formatMessageTime(it)}", style = MaterialTheme.typography.bodyMedium) }
+                    bubble.usage?.let { usage ->
+                        Text("输入：${formatTokenCount(usage.inputTokens)}", style = MaterialTheme.typography.bodyMedium)
+                        Text("输出：${formatTokenCount(usage.outputTokens)}", style = MaterialTheme.typography.bodyMedium)
+                        Text("总计：${formatTokenCount(usage.totalTokens)}", style = MaterialTheme.typography.bodyMedium)
+                        usage.model?.takeIf { it.isNotBlank() }?.let { Text("模型：$it", style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { onDismiss() }) { Text("关闭") } },
+        )
+    }
+    if (deleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { onDismiss() },
+            title = { Text("删除消息？") },
+            text = { Text("这条消息会从这台手机的聊天里隐藏，刷新后也不会再出现。电脑上的记录还在。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onDelete(bubble.id)
+                    },
+                ) { Text("删除", color = CloverError) }
+            },
+            dismissButton = { TextButton(onClick = { onDismiss() }) { Text("取消") } },
+        )
+    }
+}
+
+internal fun messageRunSummary(bubble: ChatBubble) = listOfNotNull(
+    bubble.createdAt?.let(::formatMessageTime),
+    bubble.usage?.let(::formatUsageSummary),
+).joinToString(" · ")
 
 private fun formatMessageTime(raw: String): String {
     return runCatching {
@@ -3377,7 +3654,7 @@ internal fun ApprovalCards(
         if (hidden > 0) {
             Text(
                 "共 ${approvals.size} 条待审批，还有 $hidden 条在下面",
-                color = CloverTheme.colors.accent,
+                color = CloverAccent,
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(bottom = 6.dp),
             )
@@ -3413,10 +3690,7 @@ private fun ApprovalCard(
     val headline = when {
         secure -> "填写凭据"
         needsInput -> "需要补充"
-        else -> when (approval.method?.trim()?.lowercase()) {
-            null, "", "permission", "confirm", "approval", "approve" -> "需要确认"
-            else -> approval.method.trim()
-        }
+        else -> approval.method?.takeIf { it.isNotBlank() } ?: "需要审批"
     }
     val summary = if (needsInput) {
         approval.inputPrompt()
@@ -3434,8 +3708,8 @@ private fun ApprovalCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = CloverTheme.colors.surface.copy(alpha = .9f),
-        border = BorderStroke(1.dp, CloverTheme.colors.accent.copy(alpha = .35f)),
+        color = CloverSurface.copy(alpha = .9f),
+        border = BorderStroke(1.dp, CloverAccent.copy(alpha = .35f)),
     ) {
         Column(
             Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3445,14 +3719,14 @@ private fun ApprovalCard(
                 Column(Modifier.weight(1f).clickable { expanded = !expanded }) {
                     Text(headline, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!needsInput || !expanded) {
-                        Text(summary, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(summary, style = MaterialTheme.typography.labelSmall, color = CloverText3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                IconButton(onClick = { expanded = !expanded }, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
+                IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(28.dp)) {
                     Icon(
                         if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                         contentDescription = if (expanded) "收起" else "展开",
-                        tint = CloverTheme.colors.textTertiary,
+                        tint = CloverText3,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -3466,18 +3740,18 @@ private fun ApprovalCard(
                     TextButton(
                         onClick = { onDecision(approval, deny.id, "") },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) { Text(deny.label, style = MaterialTheme.typography.labelMedium, color = CloverTheme.colors.textSecondary) }
+                    ) { Text(deny.label, style = MaterialTheme.typography.labelMedium, color = CloverText2) }
                 }
             }
             if (expanded && !needsInput) {
                 approval.reason?.takeIf { it.isNotBlank() && it != summary }?.let { reason ->
-                    Text(reason, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary)
+                    Text(reason, style = MaterialTheme.typography.bodySmall, color = CloverText2)
                 }
                 approval.params?.let { params ->
                     Text(
                         params.toString(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = CloverTheme.colors.textTertiary,
+                        color = CloverText3,
                         maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -3487,7 +3761,7 @@ private fun ApprovalCard(
                 Text(
                     text = summary,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = CloverTheme.colors.text,
+                    color = CloverText,
                 )
                 OutlinedTextField(
                     value = draft,
@@ -3507,7 +3781,7 @@ private fun ApprovalCard(
                     Text(
                         "明文不会发给模型，也不会出现在聊天记录里。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CloverTheme.colors.textSecondary,
+                        color = CloverText2,
                     )
                 }
             }
@@ -3559,7 +3833,7 @@ internal fun ProcessTimeline(
     highlighted: Boolean = false,
 ) {
     Column(Modifier.fillMaxWidth().semantics { selected = highlighted }
-        .then(if (highlighted) Modifier.background(CloverTheme.colors.accent.copy(alpha = .16f), RoundedCornerShape(12.dp)) else Modifier)
+        .then(if (highlighted) Modifier.background(CloverAccent.copy(alpha = .16f), RoundedCornerShape(12.dp)) else Modifier)
         .padding(start = 14.dp)) {
         Row(
             Modifier
@@ -3570,12 +3844,12 @@ internal fun ProcessTimeline(
         ) {
             CloverPulseIndicator(
                 modifier = Modifier.size(12.dp),
-                tint = if (isResponding) CloverTheme.colors.leaf else CloverTheme.colors.textTertiary,
+                tint = if (isResponding) CloverLeaf else CloverText3,
             )
             Spacer(Modifier.width(8.dp))
             Text(
                 when {
-                    liveSummary != null -> activityStatusLine(liveSummary) ?: liveSummary
+                    liveSummary != null -> liveSummary
                     collabLabel != null -> collabLabel
                     steps.all { it.role == "compact" } && steps.any { it.streaming } -> "压缩中"
                     steps.all { it.role == "compact" } -> "上下文压缩"
@@ -3586,13 +3860,13 @@ internal fun ProcessTimeline(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelMedium,
-                color = CloverTheme.colors.textTertiary,
+                color = CloverText3,
                 modifier = Modifier.weight(1f),
             )
             Icon(
                 Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                 contentDescription = "查看思考过程",
-                tint = CloverTheme.colors.textTertiary,
+                tint = CloverText3,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -3642,7 +3916,7 @@ private fun CurrentRoundPane(
         ) {
             MarkdownText(
                 markdown = bubble.content,
-                color = CloverTheme.colors.textSecondary,
+                color = CloverText2,
                 imageHeaders = imageHeaders,
                 imageBaseUrl = imageBaseUrl,
                 streaming = bubble.streaming,
@@ -3654,10 +3928,9 @@ private fun CurrentRoundPane(
                 .coerceIn(18f, travel.toFloat())
             val span = (travel - thumb).coerceAtLeast(1f)
             val top = scroll.value / scroll.maxValue.toFloat() * span
-            val scrollThumbColor = CloverTheme.colors.textTertiary.copy(alpha = 0.35f)
             Canvas(Modifier.align(Alignment.CenterEnd).padding(end = 5.dp).width(2.dp).fillMaxHeight()) {
                 drawLine(
-                    color = scrollThumbColor,
+                    color = CloverText3.copy(alpha = 0.35f),
                     start = Offset(size.width / 2f, top),
                     end = Offset(size.width / 2f, top + thumb),
                     strokeWidth = size.width,
@@ -3695,7 +3968,7 @@ private fun ThinkingSheet(
     onExpand: (ChatBubble) -> Unit = {},
     expandingHistoryIndex: Int = -1,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CloverTheme.colors.bg) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CloverBg) {
         LazyColumn(
             Modifier
                 .fillMaxWidth()
@@ -3736,16 +4009,16 @@ private fun ThinkingSheet(
             items(collabTasks.filter { it.childCount > 0 || it.mode.lowercase() in setOf("parallel", "pipeline", "debate", "auto", "autonomy_queue") }) { task ->
                 Surface(
                     onClick = { onOpenTask(task.id) },
-                    color = CloverTheme.colors.surfaceAlt,
+                    color = CloverSurface2,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(task.description.ifBlank { task.id }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "${localizedTaskMode(task.mode)} · ${task.completedChildren}/${task.childCount.coerceAtLeast(0)} · ${friendlyTaskStatus(task.status)}",
+                            "${task.mode} · ${task.completedChildren}/${task.childCount.coerceAtLeast(0)} · ${task.status}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = CloverTheme.colors.textTertiary,
+                            color = CloverText3,
                         )
                     }
                 }
@@ -3776,12 +4049,12 @@ private fun ThinkingSheet(
 @Composable
 private fun CompactProgressRow(label: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         LinearProgressIndicator(
             progress = { if (label.startsWith("正在压缩")) 0.45f else 1f },
             modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)),
-            color = CloverTheme.colors.accent,
-            trackColor = CloverTheme.colors.border,
+            color = CloverAccent,
+            trackColor = CloverLine,
         )
     }
 }
@@ -3793,26 +4066,11 @@ private fun ReasoningPart(
     imageBaseUrl: String,
 ) {
     if (bubble.content.isBlank()) return
-    val displayContent = remember(bubble.content, bubble.reasoningHasContent) {
-        if (!bubble.reasoningHasContent) {
-            activityStatusLine(bubble.content) ?: bubble.content
-        } else {
-            when (bubble.content.trim()) {
-                "Preparing response",
-                "Thinking through the request",
-                "Working on your request",
-                "Reviewing tool results",
-                "Analyzing the request",
-                -> activityStatusLine(bubble.content) ?: bubble.content
-                else -> bubble.content
-            }
-        }
-    }
     Column(Modifier.fillMaxWidth()) {
         bubble.reasoningRound?.takeIf { it > 1 }?.let { round ->
-            Text("第 $round 轮", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+            Text("第 $round 轮", style = MaterialTheme.typography.labelSmall, color = CloverText3)
         }
-        MarkdownText(markdown = displayContent, imageHeaders = imageHeaders, imageBaseUrl = imageBaseUrl)
+        MarkdownText(markdown = bubble.content, imageHeaders = imageHeaders, imageBaseUrl = imageBaseUrl)
     }
 }
 
@@ -3844,11 +4102,11 @@ private fun ToolPart(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!bubble.toolDone && bubble.toolSuccess != false) {
-                CloverPulseIndicator(Modifier.size(10.dp), CloverTheme.colors.accent)
+                CloverPulseIndicator(Modifier.size(10.dp), CloverAccent)
             } else {
                 Box(
                     Modifier.size(7.dp).clip(CircleShape).background(
-                        if (bubble.toolSuccess == false) CloverTheme.colors.danger else CloverTheme.colors.leaf,
+                        if (bubble.toolSuccess == false) CloverError else CloverLeaf,
                     ),
                 )
             }
@@ -3856,7 +4114,7 @@ private fun ToolPart(
             Text(
                 bubble.toolName ?: "工具调用",
                 style = MaterialTheme.typography.bodySmall,
-                color = CloverTheme.colors.textSecondary,
+                color = CloverText2,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -3868,12 +4126,12 @@ private fun ToolPart(
                     else -> "完成"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (bubble.toolSuccess == false) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
+                color = if (bubble.toolSuccess == false) CloverError else CloverText3,
             )
             Icon(
                 if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 contentDescription = if (expanded) "收起工具详情" else "展开工具详情",
-                tint = CloverTheme.colors.textTertiary,
+                tint = CloverText3,
                 modifier = Modifier.padding(start = 2.dp).size(18.dp),
             )
         }
@@ -3887,14 +4145,14 @@ private fun ToolPart(
     AnimatedVisibility(visible = expanded) {
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, bottom = 4.dp)) {
             bubble.toolArgs?.takeIf { it.isNotBlank() }?.let {
-                Text("输入", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                Text("输入", style = MaterialTheme.typography.labelSmall, color = CloverText3)
                 MonoBlock(it)
             }
             bubble.toolOutput?.takeIf { it.isNotBlank() }?.let {
-                Text(if (bubble.toolSuccess == false) "错误" else "结果", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                Text(if (bubble.toolSuccess == false) "错误" else "结果", style = MaterialTheme.typography.labelSmall, color = CloverText3)
                 MarkdownText(
                     markdown = it,
-                    color = CloverTheme.colors.textSecondary,
+                    color = CloverText2,
                     imageHeaders = imageHeaders,
                     imageBaseUrl = imageBaseUrl,
                 )
@@ -3996,7 +4254,7 @@ private fun ComposerBar(
         if (!isRecordingVoice && !activityWorking && !shownActivity.isNullOrBlank()) {
             Text(
                 shownActivity,
-                color = if (activityStatusFailed(state.activityLine, shownActivity)) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
+                color = if (activityStatusFailed(state.activityLine, shownActivity)) CloverError else CloverText3,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(start = 4.dp, bottom = 7.dp),
                 maxLines = 1,
@@ -4018,7 +4276,7 @@ private fun ComposerBar(
                 if (!caption.isNullOrBlank()) {
                     Text(
                         caption,
-                        color = CloverTheme.colors.textTertiary,
+                        color = CloverText3,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(top = 4.dp),
                         maxLines = 1,
@@ -4036,16 +4294,16 @@ private fun ComposerBar(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 when {
-                    notice.isError -> Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = CloverTheme.colors.danger, modifier = Modifier.size(15.dp))
-                    notice.isComplete -> Icon(Icons.Outlined.Check, contentDescription = null, tint = CloverTheme.colors.success, modifier = Modifier.size(15.dp))
-                    else -> CloverPulseIndicator(Modifier.size(14.dp), CloverTheme.colors.accent)
+                    notice.isError -> Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = CloverError, modifier = Modifier.size(15.dp))
+                    notice.isComplete -> Icon(Icons.Outlined.Check, contentDescription = null, tint = CloverLeaf, modifier = Modifier.size(15.dp))
+                    else -> CloverPulseIndicator(Modifier.size(14.dp), CloverAccent)
                 }
                 Text(
                     notice.text,
                     color = when {
-                        notice.isError -> CloverTheme.colors.danger
-                        notice.isComplete -> CloverTheme.colors.accent
-                        else -> CloverTheme.colors.textTertiary
+                        notice.isError -> CloverError
+                        notice.isComplete -> CloverAccent
+                        else -> CloverText3
                     },
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
@@ -4066,7 +4324,8 @@ private fun ComposerBar(
                     onFilePick = onFilePick,
                     onExpandDraft = onExpandDraft,
                     expandingDraft = expandingDraft,
-                    expandEnabled = state.composer.isNotBlank() && !expandingDraft,
+                    expandEnabled = state.settings.connectionMode != "standalone" &&
+                        state.composer.isNotBlank() && !expandingDraft,
                     showLuckyStart = showsLuckyComposer(state.settings.connectionMode, state.socketState) &&
                         !state.luckyActive,
                     onLuckyStart = {
@@ -4085,10 +4344,10 @@ private fun ComposerBar(
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp)) {
                 if (!voiceLocked && state.settings.voiceLockHintShown < 3) {
-                    Text("上滑可锁定", color = CloverTheme.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+                    Text("上滑可锁定", color = CloverText3, style = MaterialTheme.typography.labelSmall)
                 }
                 if (voiceLocked && voicePaused && !state.settings.voicePauseHintSeen) {
-                    Text("暂停后可继续", color = CloverTheme.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+                    Text("暂停后可继续", color = CloverText3, style = MaterialTheme.typography.labelSmall)
                 }
                 if (voiceLocked) {
                     Row(
@@ -4103,13 +4362,13 @@ private fun ComposerBar(
                             Icon(
                                 Icons.Outlined.Close,
                                 contentDescription = null,
-                                tint = CloverTheme.colors.danger,
+                                tint = CloverError,
                                 modifier = Modifier.size(15.dp),
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 "取消",
-                                color = CloverTheme.colors.danger,
+                                color = CloverError,
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 softWrap = false,
@@ -4122,11 +4381,11 @@ private fun ComposerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CloverPulseIndicator(tint = CloverTheme.colors.danger, animate = !voicePaused)
+                    CloverPulseIndicator(tint = CloverError, animate = !voicePaused)
                     Icon(
                         if (voiceLocked) Icons.Outlined.Lock else Icons.Outlined.Mic,
                         contentDescription = null,
-                        tint = CloverTheme.colors.danger,
+                        tint = CloverError,
                         modifier = Modifier
                             .size(18.dp)
                             .graphicsLayer {
@@ -4135,7 +4394,7 @@ private fun ComposerBar(
                     )
                     Text(
                         text = "$slideLabel ${formatElapsed(recordingElapsedSec)}",
-                        color = CloverTheme.colors.textSecondary,
+                        color = CloverText2,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         softWrap = false,
@@ -4152,8 +4411,8 @@ private fun ComposerBar(
                             onClick = onStopVoice,
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = CloverTheme.colors.danger,
-                                contentColor = CloverTheme.colors.onDanger,
+                                containerColor = CloverError,
+                                contentColor = Color.White,
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier.heightIn(min = 34.dp),
@@ -4173,14 +4432,14 @@ private fun ComposerBar(
         } else if (!expandError.isNullOrBlank()) {
             Text(
                 text = expandError,
-                color = CloverTheme.colors.danger,
+                color = CloverError,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
             )
         } else if (!captureHint.isNullOrBlank()) {
             Text(
                 text = captureHint,
-                color = CloverTheme.colors.danger,
+                color = CloverError,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
             )
@@ -4191,7 +4450,7 @@ private fun ComposerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("附件 ${state.pendingMedia.size}", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+                Text("附件 ${state.pendingMedia.size}", style = MaterialTheme.typography.labelSmall, color = CloverText3)
                 if (state.pendingMedia.any { com.luckyagent.android.data.media.ChatImageCompress.isCompressibleMime(it.mimeType, it.fileName) }) {
                     val sendOriginal = state.pendingMedia.any { it.sendOriginal }
                     FilterChip(
@@ -4209,7 +4468,7 @@ private fun ComposerBar(
                         else -> "已就绪"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (failed > 0) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
+                    color = if (failed > 0) CloverError else CloverText3,
                 )
             }
             Row(
@@ -4248,12 +4507,12 @@ private fun ComposerBar(
                 Text(
                     "独立聊天 · 约 ${state.standaloneTokens} token",
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                 )
                 TextButton(onClick = vm::compactStandalone) { Text("压缩") }
             }
             state.standaloneNotice?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textSecondary, modifier = Modifier.padding(bottom = 4.dp))
+                Text(it, style = MaterialTheme.typography.labelSmall, color = CloverText2, modifier = Modifier.padding(bottom = 4.dp))
             }
         }
         if (activityWorking) {
@@ -4267,7 +4526,7 @@ private fun ComposerBar(
                 Text(
                     if (activityLabel == ComposerActivityLabel.Executing) "执行中" else "生成中",
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                 )
             }
         }
@@ -4282,9 +4541,9 @@ private fun ComposerBar(
         }
         Surface(
             modifier = Modifier.fillMaxWidth().imePadding(),
-            color = CloverTheme.colors.surface.copy(alpha = state.settings.composerOpacity.coerceIn(0, 100) / 100f),
+            color = CloverSurface.copy(alpha = state.settings.composerOpacity.coerceIn(0, 100) / 100f),
             shape = RoundedCornerShape(28.dp),
-            border = BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .4f)),
+            border = BorderStroke(1.dp, CloverLine.copy(alpha = .4f)),
             shadowElevation = 0.dp,
         ) {
         Row(
@@ -4300,13 +4559,13 @@ private fun ComposerBar(
                 Icon(
                     if (showAttachmentOptions) Icons.Outlined.Close else Icons.Outlined.Add,
                     contentDescription = if (showAttachmentOptions) "关闭附件选项" else "添加附件",
-                    tint = CloverTheme.colors.textSecondary,
+                    tint = CloverText2,
                 )
             }
             BasicTextField(
                 value = state.composer,
                 onValueChange = onChange,
-                cursorBrush = SolidColor(CloverTheme.colors.accent),
+                cursorBrush = SolidColor(CloverAccent),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onSurface,
                 ),
@@ -4322,7 +4581,7 @@ private fun ComposerBar(
                                 state.settings.connectionMode == "standalone" -> "直接问模型，/search 搜索"
                                 else -> "问 LuckyAgent"
                             },
-                            color = CloverTheme.colors.textTertiary,
+                            color = CloverText3,
                             style = MaterialTheme.typography.bodyLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -4343,12 +4602,12 @@ private fun ComposerBar(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .background(CloverTheme.colors.danger.copy(alpha = 0.14f)),
+                        .background(CloverError.copy(alpha = 0.14f)),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Stop,
                         contentDescription = voiceCaptureButtonContentDescription(isRecordingVoice = true),
-                        tint = CloverTheme.colors.danger,
+                        tint = CloverError,
                     )
                 }
             } else {
@@ -4366,7 +4625,7 @@ private fun ComposerBar(
             // here is how the text and the spinner drift apart.
             if (activityLabel == ComposerActivityLabel.Executing) {
                 Box(
-                    Modifier.size(44.dp).clip(CircleShape).background(CloverTheme.colors.surfaceAlt),
+                    Modifier.size(44.dp).clip(CircleShape).background(CloverSurface2),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -4405,7 +4664,7 @@ private fun ComposerBar(
                     TextButton(onClick = {
                         outboundMenuItem = null
                         onRemoveOutbound(item.id)
-                    }) { Text("移除状态", color = CloverTheme.colors.danger) }
+                    }) { Text("移除状态", color = CloverError) }
                 }
             },
             dismissButton = {
@@ -4414,7 +4673,7 @@ private fun ComposerBar(
                         TextButton(onClick = {
                             outboundMenuItem = null
                             onRemoveOutbound(item.id)
-                        }) { Text("删除", color = CloverTheme.colors.danger) }
+                        }) { Text("删除", color = CloverError) }
                     }
                     TextButton(onClick = { outboundMenuItem = null }) { Text("取消") }
                 }
@@ -4436,7 +4695,7 @@ private fun LuckyComposerControl(
     val failed = state.luckyPending.filter { it.error != null }
     val waiting = state.luckyPending.count { it.error == null }
     val collecting = state.luckyActive
-    val tint = if (failed.isNotEmpty()) CloverTheme.colors.danger else CloverTheme.colors.accent
+    val tint = if (failed.isNotEmpty()) CloverError else CloverAccent
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) {
         if (collecting || failed.isNotEmpty() || waiting > 0) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -4548,9 +4807,9 @@ private fun HoldTalkButton(
             Icons.Outlined.Mic,
             contentDescription = "按住说话",
             tint = when {
-                cancelArmed -> CloverTheme.colors.danger
-                recording -> CloverTheme.colors.accent
-                else -> CloverTheme.colors.textSecondary
+                cancelArmed -> CloverError
+                recording -> CloverAccent
+                else -> CloverText2
             },
         )
     }
@@ -4567,7 +4826,7 @@ private fun SendButton(
         Modifier
                 .size(44.dp)
             .clip(CircleShape)
-            .background(if (enabled) CloverTheme.colors.accent else CloverTheme.colors.surfaceAlt)
+            .background(if (enabled) CloverAccent else CloverSurface2)
             .combinedClickable(
                 enabled = true,
                 onClick = { if (enabled) onClick() },
@@ -4578,7 +4837,7 @@ private fun SendButton(
         Icon(
             Icons.AutoMirrored.Outlined.Send,
             contentDescription = contentDescription,
-            tint = if (enabled) MaterialTheme.colorScheme.onPrimary else CloverTheme.colors.textTertiary,
+            tint = if (enabled) MaterialTheme.colorScheme.onPrimary else CloverText3,
         )
     }
 }
@@ -4601,8 +4860,8 @@ private fun OutboundQueueChip(
     }
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (item.status == OutboundQueueStatus.Failed) CloverTheme.colors.surfaceAlt else CloverTheme.colors.surface,
-        border = BorderStroke(1.dp, (if (item.status == OutboundQueueStatus.Failed) CloverTheme.colors.danger else CloverTheme.colors.border).copy(alpha = .4f)),
+        color = if (item.status == OutboundQueueStatus.Failed) CloverSurface2 else CloverSurface,
+        border = BorderStroke(1.dp, (if (item.status == OutboundQueueStatus.Failed) CloverError else CloverLine).copy(alpha = .4f)),
         modifier = if (onLongPress != null) Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress) else Modifier,
     ) {
         Row(
@@ -4610,11 +4869,11 @@ private fun OutboundQueueChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = if (item.status == OutboundQueueStatus.Failed) CloverTheme.colors.danger else CloverTheme.colors.textTertiary)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = if (item.status == OutboundQueueStatus.Failed) CloverError else CloverText3)
             Text(
                 item.preview,
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.textSecondary,
+                color = CloverText2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 160.dp),
@@ -4635,25 +4894,14 @@ private val ContextBucketOrder = listOf(
     "user" to "用户",
 )
 
-private fun contextBucketColors(isDark: Boolean): List<Color> = if (isDark) {
-    listOf(
-        Color(0xFF7DCA83),
-        Color(0xFF75B8E6),
-        Color(0xFFE8AE63),
-        Color(0xFFB39DDB),
-        Color(0xFFED7D7B),
-        Color(0xFF9FCE53),
-    )
-} else {
-    listOf(
-        Color(0xFF356F42),
-        Color(0xFF3D6B8C),
-        Color(0xFF8A6A2F),
-        Color(0xFF6E5A8A),
-        Color(0xFF8C4E3A),
-        Color(0xFF4E7A55),
-    )
-}
+private val ContextBucketColors = listOf(
+    Color(0xFF356F42),
+    Color(0xFF3D6B8C),
+    Color(0xFF8A6A2F),
+    Color(0xFF6E5A8A),
+    Color(0xFF8C4E3A),
+    Color(0xFF4E7A55),
+)
 
 @Composable
 private fun ContextUsageButton(
@@ -4663,10 +4911,10 @@ private fun ContextUsageButton(
     val usage = state.contextInspect?.usage
     val ratio = ((usage?.ratio ?: 0.0).toFloat()).coerceIn(0f, 1.5f)
     val tint = when {
-        state.contextInspectError != null -> CloverTheme.colors.danger
-        ratio >= 0.9f -> CloverTheme.colors.danger
-        ratio >= 0.75f -> CloverTheme.colors.warning
-        else -> CloverTheme.colors.accent
+        state.contextInspectError != null -> CloverError
+        ratio >= 0.9f -> CloverError
+        ratio >= 0.75f -> CloverWarning
+        else -> CloverAccent
     }
     val label = when {
         usage == null -> "—"
@@ -4685,7 +4933,7 @@ private fun ContextUsageButton(
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
-                    color = CloverTheme.colors.accent,
+                    color = CloverAccent,
                 )
             } else {
                 ContextUsageRing(ratio = ratio.coerceAtMost(1f), color = tint)
@@ -4735,7 +4983,7 @@ private fun ContextUsageRing(
 }
 
 @Composable
-private fun ContextInspectSheet(
+internal fun ContextInspectSheet(
     state: AppUiState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
@@ -4745,7 +4993,7 @@ private fun ContextInspectSheet(
     var expandedSectionIndex by remember(inspect?.sections) { mutableStateOf<Int?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = CloverTheme.colors.bg,
+        containerColor = CloverBg,
     ) {
         Column(
             Modifier
@@ -4757,23 +5005,23 @@ private fun ContextInspectSheet(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("当前上下文", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text("本地估算，不是供应商账单", style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textTertiary)
+                    Text("本地估算，不是供应商账单", style = MaterialTheme.typography.bodySmall, color = CloverText3)
                 }
                 IconButton(onClick = onRetry, enabled = !state.contextInspectLoading) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新上下文", tint = CloverTheme.colors.textSecondary)
+                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新上下文", tint = CloverText2)
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = CloverTheme.colors.textSecondary)
+                    Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = CloverText2)
                 }
             }
             if (state.contextInspectLoading) {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    color = CloverTheme.colors.accent,
+                    color = CloverAccent,
                 )
             }
             state.contextInspectError?.let { error ->
-                Text(error, color = CloverTheme.colors.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
+                Text(error, color = CloverError, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
             }
             inspect?.let { response ->
                 ContextWindowConfig(response)
@@ -4786,28 +5034,27 @@ private fun ContextInspectSheet(
                 Text(
                     "${TokenFormat.full(usage.totalTokens)} / ${TokenFormat.full(usage.availableTokens)} · $ratioPct%",
                     style = MaterialTheme.typography.titleMedium,
-                    color = CloverTheme.colors.text,
+                    color = CloverText,
                     modifier = Modifier.padding(top = 8.dp),
                 )
                 Text(
                     "剩余 ${TokenFormat.full(usage.headroomTokens)} · ${usage.messageCount} 条消息",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                 )
                 Spacer(Modifier.height(12.dp))
-                val bucketColors = contextBucketColors(CloverTheme.isDark)
                 ContextBucketOrder.forEachIndexed { index, (key, label) ->
                     ContextBucketRow(
                         label = label,
                         bucket = usage.buckets[key] ?: ContextBucketUsage(),
-                        color = bucketColors[index],
+                        color = ContextBucketColors[index],
                         total = usage.totalTokens.coerceAtLeast(1),
                     )
                 }
             }
             inspect?.sections?.takeIf { it.isNotEmpty() }?.let { sections ->
                 Spacer(Modifier.height(16.dp))
-                Text("组成", style = MaterialTheme.typography.titleSmall, color = CloverTheme.colors.text)
+                Text("组成", style = MaterialTheme.typography.titleSmall, color = CloverText)
                 Spacer(Modifier.height(8.dp))
                 sections.forEach { section ->
                     val expanded = expandedSectionIndex == section.index
@@ -4837,12 +5084,12 @@ private fun ContextWindowConfig(response: ContextInspectResponse) {
     }
     if (rows.isEmpty()) return
     Spacer(Modifier.height(12.dp))
-    Text("窗口配置", style = MaterialTheme.typography.titleSmall, color = CloverTheme.colors.text)
+    Text("窗口配置", style = MaterialTheme.typography.titleSmall, color = CloverText)
     Spacer(Modifier.height(4.dp))
     rows.forEach { (label, value) ->
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textTertiary)
-            Text(value, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.text)
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = CloverText3)
+            Text(value, style = MaterialTheme.typography.bodySmall, color = CloverText)
         }
     }
 }
@@ -4850,7 +5097,7 @@ private fun ContextWindowConfig(response: ContextInspectResponse) {
 @Composable
 private fun ContextCompactTrace(trace: CompactTraceRecord) {
     Spacer(Modifier.height(14.dp))
-    Text("上次压缩", style = MaterialTheme.typography.titleSmall, color = CloverTheme.colors.text)
+    Text("上次压缩", style = MaterialTheme.typography.titleSmall, color = CloverText)
     Spacer(Modifier.height(4.dp))
     val rows = buildList {
         trace.trigger?.takeIf { it.isNotBlank() }?.let { add("触发" to contextCompactTriggerLabel(it)) }
@@ -4866,8 +5113,8 @@ private fun ContextCompactTrace(trace: CompactTraceRecord) {
     }
     rows.forEach { (label, value) ->
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textTertiary)
-            Text(value, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.text)
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = CloverText3)
+            Text(value, style = MaterialTheme.typography.bodySmall, color = CloverText)
         }
     }
 }
@@ -4897,11 +5144,11 @@ private fun ContextBucketRow(
     val fraction = (bucket.tokens.toFloat() / total.toFloat()).coerceIn(0f, 1f)
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = CloverTheme.colors.text)
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = CloverText)
             Text(
                 "${TokenFormat.full(bucket.tokens)} · ${bucket.messages}",
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.textTertiary,
+                color = CloverText3,
             )
         }
         Spacer(Modifier.height(4.dp))
@@ -4910,7 +5157,7 @@ private fun ContextBucketRow(
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(CloverTheme.colors.border),
+                .background(CloverLine),
         ) {
             Box(
                 Modifier
@@ -4940,19 +5187,19 @@ private fun ContextSectionRow(
                 "${section.index + 1}. ${contextSectionLabel(section.label)}",
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
-                color = CloverTheme.colors.text,
+                color = CloverText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 TokenFormat.compact(section.tokens),
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.textTertiary,
+                color = CloverText3,
             )
             Icon(
                 imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 contentDescription = if (expanded) "收起段落" else "展开段落",
-                tint = CloverTheme.colors.textTertiary,
+                tint = CloverText3,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -4960,7 +5207,7 @@ private fun ContextSectionRow(
             Text(
                 "压缩后保留",
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.accent,
+                color = CloverAccent,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
@@ -4969,7 +5216,7 @@ private fun ContextSectionRow(
             Text(
                 body,
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.textTertiary,
+                color = CloverText3,
                 maxLines = if (expanded) Int.MAX_VALUE else 2,
                 overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
@@ -5025,18 +5272,18 @@ private fun ConnectLead(
             connecting -> CircularProgressIndicator(
                 modifier = Modifier.size(15.dp),
                 strokeWidth = 1.6.dp,
-                color = CloverTheme.colors.warning,
+                color = CloverWarning,
             )
             failed -> Icon(
                 Icons.Outlined.ErrorOutline,
                 contentDescription = null,
-                tint = CloverTheme.colors.danger,
+                tint = CloverError,
                 modifier = Modifier.size(17.dp),
             )
             else -> Icon(
                 Icons.Outlined.Refresh,
                 contentDescription = null,
-                tint = CloverTheme.colors.accent,
+                tint = CloverAccent,
                 modifier = Modifier.size(17.dp),
             )
         }
@@ -5045,14 +5292,14 @@ private fun ConnectLead(
                 if (needsSetup) "设置电脑" else "连接电脑",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = CloverTheme.colors.text,
+                color = CloverText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 socketStateLabel(state.socketState),
                 style = MaterialTheme.typography.labelSmall,
-                color = if (failed) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
+                color = if (failed) CloverError else CloverText3,
                 maxLines = 1,
             )
         }
@@ -5083,7 +5330,7 @@ private fun ModelSwitchButton(
             CircularProgressIndicator(
                 modifier = Modifier.size(14.dp),
                 strokeWidth = 1.5.dp,
-                color = CloverTheme.colors.accent,
+                color = CloverAccent,
             )
         }
         Text(
@@ -5091,14 +5338,14 @@ private fun ModelSwitchButton(
             modifier = Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = CloverTheme.colors.text,
+            color = CloverText,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Icon(
             Icons.Outlined.ExpandMore,
             contentDescription = null,
-            tint = CloverTheme.colors.textTertiary,
+            tint = CloverText3,
             modifier = Modifier.size(18.dp),
         )
     }
@@ -5122,15 +5369,15 @@ private fun ModelSwitchSheet(
     val effortSupported = effort?.supported == true
     val effortOptions = effort?.options.orEmpty().filter { it.isNotBlank() }
     val effortLabel = when {
-        state.modelEffortLoading && effort == null -> "加载中…"
-        effort == null -> "不可用"
-        effort != null && !effortSupported -> "不支持"
-        effort?.effort.isNullOrBlank() || effort?.effort.equals("auto", ignoreCase = true) -> "自动"
-        else -> localizedEffortLabel(effort?.effort.orEmpty())
+        state.modelEffortLoading && effort == null -> "Loading…"
+        effort == null -> "Unavailable"
+        effort != null && !effortSupported -> "Not supported"
+        effort?.effort.isNullOrBlank() || effort?.effort.equals("auto", ignoreCase = true) -> "Automatic"
+        else -> effort?.effort.orEmpty()
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = CloverTheme.colors.bg,
+        containerColor = CloverBg,
     ) {
         Column(
             Modifier
@@ -5152,7 +5399,7 @@ private fun ModelSwitchSheet(
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = CloverTheme.colors.textSecondary)
+                    Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = CloverText2)
                 }
             }
             if (state.modelsLoading) {
@@ -5160,7 +5407,7 @@ private fun ModelSwitchSheet(
                     Modifier
                         .fillMaxWidth()
                         .padding(vertical = 8.dp),
-                    color = CloverTheme.colors.accent,
+                    color = CloverAccent,
                 )
             }
             state.modelsError?.let { error ->
@@ -5171,12 +5418,12 @@ private fun ModelSwitchSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = CloverTheme.colors.danger, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = CloverError, modifier = Modifier.size(18.dp))
                     Text(
                         error,
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
-                        color = CloverTheme.colors.danger,
+                        color = CloverError,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -5187,7 +5434,7 @@ private fun ModelSwitchSheet(
                 Text(
                     "服务器未返回可用模型",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
             }
@@ -5196,14 +5443,14 @@ private fun ModelSwitchSheet(
                 Text(
                     modelKindLabel(kind),
                     style = MaterialTheme.typography.labelLarge,
-                    color = CloverTheme.colors.textSecondary,
+                    color = CloverText2,
                     modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
                 )
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
-                    color = CloverTheme.colors.surface.copy(alpha = .72f),
-                    border = BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .7f)),
+                    color = CloverSurface.copy(alpha = .72f),
+                    border = BorderStroke(1.dp, CloverLine.copy(alpha = .7f)),
                 ) {
                     Column(Modifier.padding(vertical = 6.dp)) {
                         models.forEach { model ->
@@ -5233,14 +5480,14 @@ private fun ModelSwitchSheet(
                     Text(
                         modelKindLabel(kind),
                         style = MaterialTheme.typography.labelLarge,
-                        color = CloverTheme.colors.textSecondary,
+                        color = CloverText2,
                         modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
                     )
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),
-                        color = CloverTheme.colors.surface.copy(alpha = .72f),
-                        border = BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .7f)),
+                        color = CloverSurface.copy(alpha = .72f),
+                        border = BorderStroke(1.dp, CloverLine.copy(alpha = .7f)),
                     ) {
                         Column(Modifier.padding(vertical = 6.dp)) {
                             models.forEach { model ->
@@ -5256,18 +5503,18 @@ private fun ModelSwitchSheet(
                     }
                 }
             }
-            if (state.modelsLoaded && !state.modelsLoading && state.models.isNotEmpty() && chatSections.isEmpty() && functionSections.isEmpty() && state.modelsError == null) {
+            if (state.modelsLoaded && !state.modelsLoading && functionSections.isEmpty() && state.modelsError == null) {
                 Text(
                     "暂无可用模型",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                     modifier = Modifier.padding(top = 10.dp),
                 )
             }
             Spacer(Modifier.height(12.dp))
             ModelPickerLink(
                 icon = Icons.Outlined.Schedule,
-                title = "推理强度",
+                title = "Effort",
                 subtitle = effortLabel,
                 enabled = effortSupported && effortOptions.isNotEmpty() && !state.modelEffortSaving,
                 onClick = {
@@ -5279,7 +5526,7 @@ private fun ModelSwitchSheet(
             if (state.modelEffortLoading && effort != null) {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth().padding(top = 6.dp),
-                    color = CloverTheme.colors.accent,
+                    color = CloverAccent,
                 )
             }
             state.modelEffortError?.let { error ->
@@ -5288,17 +5535,17 @@ private fun ModelSwitchSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = CloverTheme.colors.danger, modifier = Modifier.size(16.dp))
-                    Text(error, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = onRetryEffort) { Text("重试") }
+                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = CloverError, modifier = Modifier.size(16.dp))
+                    Text(error, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = CloverError, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = onRetryEffort) { Text("Retry") }
                 }
             }
             if (showEffortOptions && effortSupported && effortOptions.isNotEmpty()) {
                 Surface(
                     Modifier.fillMaxWidth().padding(top = 8.dp),
                     shape = RoundedCornerShape(16.dp),
-                    color = CloverTheme.colors.surface.copy(alpha = .72f),
-                    border = BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .7f)),
+                    color = CloverSurface.copy(alpha = .72f),
+                    border = BorderStroke(1.dp, CloverLine.copy(alpha = .7f)),
                 ) {
                     Column(Modifier.padding(vertical = 4.dp)) {
                         effortOptions.forEach { option ->
@@ -5314,11 +5561,11 @@ private fun ModelSwitchSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(localizedEffortLabel(option), style = MaterialTheme.typography.bodyMedium, color = CloverTheme.colors.text)
-                                    if (selected) Text("当前选择", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.accent)
+                                    Text(option, style = MaterialTheme.typography.bodyMedium, color = CloverText)
+                                    if (selected) Text("当前选择", style = MaterialTheme.typography.labelSmall, color = CloverAccent)
                                 }
-                                if (selected) Icon(Icons.Outlined.Check, contentDescription = null, tint = CloverTheme.colors.accent, modifier = Modifier.size(18.dp))
-                                if (state.modelEffortSaving && selected) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = CloverTheme.colors.accent)
+                                if (selected) Icon(Icons.Outlined.Check, contentDescription = null, tint = CloverAccent, modifier = Modifier.size(18.dp))
+                                if (state.modelEffortSaving && selected) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = CloverAccent)
                             }
                         }
                     }
@@ -5350,26 +5597,26 @@ private fun ModelPickerCardRow(
             Modifier
                 .size(42.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(CloverTheme.colors.surfaceAlt),
+                .background(CloverSurface2),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 (model.provider ?: model.id).trim().firstOrNull()?.uppercase() ?: "M",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = CloverTheme.colors.textSecondary,
+                color = CloverText2,
             )
         }
         Column(Modifier.weight(1f)) {
             Text(
                 model.displayName?.takeIf { it.isNotBlank() } ?: model.id,
                 style = MaterialTheme.typography.bodyLarge,
-                color = CloverTheme.colors.text,
+                color = CloverText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                ModelCapabilityChip("通用")
+                ModelCapabilityChip("GF")
                 if (model.capabilities?.toString()?.contains("vision", ignoreCase = true) == true ||
                     model.capabilities?.toString()?.contains("image", ignoreCase = true) == true ||
                     model.capabilities?.toString()?.contains("multimodal", ignoreCase = true) == true
@@ -5379,8 +5626,8 @@ private fun ModelPickerCardRow(
             }
         }
         when {
-            switching -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = CloverTheme.colors.accent)
-            selected -> Icon(Icons.Outlined.Check, contentDescription = "当前模型", tint = CloverTheme.colors.text, modifier = Modifier.size(22.dp))
+            switching -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = CloverAccent)
+            selected -> Icon(Icons.Outlined.Check, contentDescription = "当前模型", tint = CloverText, modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -5389,22 +5636,11 @@ private fun ModelPickerCardRow(
 private fun ModelCapabilityChip(label: String) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = CloverTheme.colors.surfaceAlt,
-        border = BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .7f)),
+        color = CloverSurface2,
+        border = BorderStroke(1.dp, CloverLine.copy(alpha = .7f)),
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textSecondary, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverText2, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
     }
-}
-
-private fun localizedEffortLabel(raw: String): String = when (raw.trim().lowercase()) {
-    "auto" -> "自动"
-    "none", "off" -> "关闭"
-    "minimal" -> "极简"
-    "low" -> "低"
-    "medium" -> "中"
-    "high" -> "高"
-    "xhigh", "max" -> "极高"
-    else -> raw.trim().ifBlank { "自动" }
 }
 
 @Composable
@@ -5420,20 +5656,20 @@ private fun ModelPickerLink(
         enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = CloverTheme.colors.surface.copy(alpha = .72f),
-        border = BorderStroke(1.dp, CloverTheme.colors.border.copy(alpha = .7f)),
+        color = CloverSurface.copy(alpha = .72f),
+        border = BorderStroke(1.dp, CloverLine.copy(alpha = .7f)),
     ) {
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(icon, contentDescription = null, tint = CloverTheme.colors.text, modifier = Modifier.size(25.dp))
+            Icon(icon, contentDescription = null, tint = CloverText, modifier = Modifier.size(25.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary) }
+                subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = CloverText2) }
             }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = CloverTheme.colors.textSecondary)
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = CloverText2)
         }
     }
 }
@@ -5460,7 +5696,7 @@ private fun ModelKindSection(
             Text(
                 active?.id ?: "未配置",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (active == null) CloverTheme.colors.textTertiary else CloverTheme.colors.accent,
+                color = if (active == null) CloverText3 else CloverAccent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -5470,7 +5706,7 @@ private fun ModelKindSection(
             Text(
                 "暂无可用模型",
                 style = MaterialTheme.typography.bodySmall,
-                color = CloverTheme.colors.textTertiary,
+                color = CloverText3,
                 modifier = Modifier.padding(top = 5.dp, bottom = 2.dp),
             )
         } else {
@@ -5506,24 +5742,24 @@ private fun ModelOptionRow(
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         when {
-            switching -> CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = CloverTheme.colors.accent)
-            isCurrent -> Icon(Icons.Outlined.Check, contentDescription = "当前", tint = CloverTheme.colors.accent, modifier = Modifier.size(17.dp))
+            switching -> CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = CloverAccent)
+            isCurrent -> Icon(Icons.Outlined.Check, contentDescription = "当前", tint = CloverAccent, modifier = Modifier.size(17.dp))
             else -> Spacer(Modifier.size(17.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(
                 model.displayName?.takeIf { it.isNotBlank() } ?: model.id,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled || isCurrent) CloverTheme.colors.text else CloverTheme.colors.textTertiary,
+                color = if (enabled || isCurrent) CloverText else CloverText3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             val provider = model.provider?.takeIf { it.isNotBlank() }
             if (provider != null && provider != model.id) {
-                Text(provider, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary, maxLines = 1)
+                Text(provider, style = MaterialTheme.typography.labelSmall, color = CloverText3, maxLines = 1)
             }
         }
-        if (isCurrent) Text("当前", style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.accent)
+        if (isCurrent) Text("当前", style = MaterialTheme.typography.labelSmall, color = CloverAccent)
     }
 }
 
@@ -5587,7 +5823,7 @@ private fun SessionCardToggle(
             Text(
                 if (shown) "显示在聊天顶部" else "已隐藏",
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.textTertiary,
+                color = CloverText3,
             )
         }
         Switch(
@@ -5615,18 +5851,18 @@ private fun AttachmentAction(
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         if (busy) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = CloverTheme.colors.accent)
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = CloverAccent)
         } else {
-            Icon(icon, contentDescription = label, tint = if (enabled) CloverTheme.colors.textSecondary else CloverTheme.colors.textTertiary, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = label, tint = if (enabled) CloverText2 else CloverText3, modifier = Modifier.size(20.dp))
         }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) CloverTheme.colors.textTertiary else CloverTheme.colors.textTertiary.copy(alpha = .45f))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) CloverText3 else CloverText3.copy(alpha = .45f))
     }
 }
 
 @Composable
 private fun CloverPulseIndicator(
     modifier: Modifier = Modifier,
-    tint: Color = CloverTheme.colors.leaf,
+    tint: Color = CloverLeaf,
     animate: Boolean = true,
 ) {
     // A paused recording holds a dim, still mark instead of pulsing.
@@ -5670,7 +5906,7 @@ private fun StreamingDots() {
                 ),
                 label = "dot-$index",
             ).value
-            Box(Modifier.size(4.dp).clip(CircleShape).background(CloverTheme.colors.leaf.copy(alpha = alpha)))
+            Box(Modifier.size(4.dp).clip(CircleShape).background(CloverLeaf.copy(alpha = alpha)))
         }
     }
 }
@@ -5705,7 +5941,7 @@ private fun VoiceWaveform(paused: Boolean, level: () -> Float, modifier: Modifie
                     .width(2.dp)
                     .height((5f + shown * 13f).dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(CloverTheme.colors.leaf),
+                    .background(CloverLeaf),
             )
         }
     }
@@ -5873,7 +6109,7 @@ private fun ImageAttachmentCard(
                 .fillMaxWidth()
                 .then(if (compact) Modifier.aspectRatio(1f) else Modifier.heightIn(min = 180.dp, max = 300.dp))
                 .clip(RoundedCornerShape(16.dp))
-                .background(CloverTheme.colors.surfaceAlt)
+                .background(CloverSurface2)
                 .clickable(onClick = onOpen),
             contentAlignment = Alignment.Center,
         ) {
@@ -5892,10 +6128,10 @@ private fun ImageAttachmentCard(
                     Icon(
                         Icons.Outlined.BrokenImage,
                         contentDescription = null,
-                        tint = CloverTheme.colors.textTertiary,
+                        tint = CloverText3,
                         modifier = Modifier.size(28.dp),
                     )
-                    Text("图片加载失败", color = CloverTheme.colors.textSecondary, style = MaterialTheme.typography.labelMedium)
+                    Text("图片加载失败", color = CloverText2, style = MaterialTheme.typography.labelMedium)
                     TextButton(onClick = { retryCount++ }) { Text("重试") }
                 }
                 else -> CircularProgressIndicator(
@@ -5911,16 +6147,16 @@ private fun ImageAttachmentCard(
             Column(Modifier.weight(1f)) {
                 Text(
                     descriptor.fileName ?: "图片附件",
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 descriptor.fileSize?.takeIf { it > 0 }?.let {
-                    Text(formatMediaSize(it), color = CloverTheme.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+                    Text(formatMediaSize(it), color = CloverText3, style = MaterialTheme.typography.labelSmall)
                 }
             }
-            AttachmentDownloadButton(media, imageBaseUrl, onDownload, download, tint = CloverTheme.colors.textSecondary)
+            AttachmentDownloadButton(media, imageBaseUrl, onDownload, download, tint = CloverText2)
         }
         AttachmentDownloadStatus(download)
     }
@@ -5944,7 +6180,7 @@ private fun AudioAttachmentCard(
             .fillMaxWidth()
             .widthIn(max = 440.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(CloverTheme.colors.surfaceAlt)
+            .background(CloverSurface2)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5952,14 +6188,14 @@ private fun AudioAttachmentCard(
                 Modifier
                     .size(46.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(CloverTheme.colors.accent),
+                    .background(CloverAccent),
                 contentAlignment = Alignment.Center,
             ) {
                 IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
                     Icon(
                         if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                         contentDescription = if (isPlaying) "暂停音频" else "播放音频",
-                        tint = CloverTheme.colors.onAccent,
+                        tint = Color.White,
                     )
                 }
             }
@@ -5967,14 +6203,14 @@ private fun AudioAttachmentCard(
                 Text(
                     descriptor.fileName ?: "音频附件",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = CloverTheme.colors.text,
+                    color = CloverText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     "${formatDuration(positionMs)} / ${formatDuration(durationMs)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                 )
             }
             AttachmentDownloadButton(media, imageBaseUrl, onDownload, download)
@@ -5984,8 +6220,8 @@ private fun AudioAttachmentCard(
         LinearProgressIndicator(
             progress = { progress },
             modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(3.dp)),
-            color = CloverTheme.colors.accent,
-            trackColor = CloverTheme.colors.border,
+            color = CloverAccent,
+            trackColor = CloverLine,
         )
     }
 }
@@ -6004,7 +6240,7 @@ private fun VideoAttachmentCard(
             .fillMaxWidth()
             .widthIn(max = 440.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(CloverTheme.colors.surfaceAlt),
+            .background(CloverSurface2),
     ) {
         Box(
             Modifier
@@ -6044,7 +6280,7 @@ private fun VideoAttachmentCard(
         Text(
             text = "视频 · ${descriptor.fileName ?: "附件"}",
             style = MaterialTheme.typography.labelMedium,
-            color = CloverTheme.colors.textSecondary,
+            color = CloverText2,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -6080,7 +6316,7 @@ private fun rememberAttachmentPlayer(
 }
 
 @Composable
-private fun FullscreenImagePreview(
+internal fun FullscreenImagePreview(
     model: Any,
     name: String,
     onDismiss: () -> Unit,
@@ -6088,7 +6324,7 @@ private fun FullscreenImagePreview(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(
             Modifier
@@ -6107,7 +6343,6 @@ private fun FullscreenImagePreview(
                 onClick = onDismiss,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .safeDrawingPadding()
                     .padding(12.dp),
             ) {
                 Icon(Icons.Outlined.Close, contentDescription = "关闭预览", tint = Color.White)
@@ -6117,7 +6352,6 @@ private fun FullscreenImagePreview(
                     onClick = onDownload,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .safeDrawingPadding()
                         .padding(12.dp),
                 ) {
                     Icon(Icons.Outlined.Download, contentDescription = "下载附件", tint = Color.White)
@@ -6131,7 +6365,7 @@ private fun FullscreenImagePreview(
 internal fun canDownload(media: ChatMedia, apiBase: String): Boolean =
     canDownloadAttachment(media.descriptor.fileUrl, media.descriptor.filePath, apiBase)
 
-private fun openSavedFile(context: Context, vm: AppViewModel, media: ChatMedia) {
+internal fun openSavedFile(context: Context, vm: AppViewModel, media: ChatMedia) {
     val saved = vm.downloadUiFor(media)?.savedUri ?: return
     vm.openDownloadedAttachment(context, saved, media.descriptor.mimeType)
 }
@@ -6142,14 +6376,14 @@ private fun AttachmentDownloadButton(
     apiBase: String,
     onDownload: (ChatMedia) -> Unit,
     download: AttachmentDownloadUi? = null,
-    tint: Color = CloverTheme.colors.textSecondary,
+    tint: Color = CloverText2,
 ) {
     if (!canDownload(media, apiBase)) return
     val running = download?.phase == AttachmentDownloadPhase.Running
     IconButton(
         onClick = { if (!running) onDownload(media) },
         enabled = !running,
-        modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp),
+        modifier = Modifier.size(36.dp),
     ) {
         if (running) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = tint)
@@ -6166,7 +6400,7 @@ private fun AttachmentDownloadStatus(
 ) {
     if (download == null || download.phase == AttachmentDownloadPhase.Idle) return
     val fraction = download.percent?.let { it / 100f }
-    val tint = if (download.phase == AttachmentDownloadPhase.Failed) CloverTheme.colors.danger else CloverTheme.colors.textTertiary
+    val tint = if (download.phase == AttachmentDownloadPhase.Failed) CloverError else CloverText3
     val caption = when (download.phase) {
         AttachmentDownloadPhase.Failed -> download.error ?: "下载失败"
         AttachmentDownloadPhase.Done -> "已下载 · ${download.label}"
@@ -6176,15 +6410,15 @@ private fun AttachmentDownloadStatus(
         if (fraction == null) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(3.dp)),
-                color = CloverTheme.colors.accent,
-                trackColor = CloverTheme.colors.border,
+                color = CloverAccent,
+                trackColor = CloverLine,
             )
         } else {
             LinearProgressIndicator(
                 progress = { fraction },
                 modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(3.dp)),
-                color = CloverTheme.colors.accent,
-                trackColor = CloverTheme.colors.border,
+                color = CloverAccent,
+                trackColor = CloverLine,
             )
         }
         Text(caption, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -6217,7 +6451,7 @@ private fun AttachmentFileCard(
         modifier = Modifier
             .widthIn(max = 320.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(CloverTheme.colors.surfaceAlt)
+            .background(CloverSurface2)
             .clickable(enabled = openReady) { onOpen(media) }
             .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
     ) {
@@ -6239,14 +6473,14 @@ private fun AttachmentFileCard(
                 Text(
                     text = shownName,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = CloverTheme.colors.textSecondary,
+                    color = CloverText2,
                     maxLines = 2,
                     overflow = TextOverflow.Clip,
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (action == FileBubbleAction.Retry) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
+                    color = if (action == FileBubbleAction.Retry) CloverError else CloverText3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -6272,18 +6506,16 @@ private fun FileBubbleButton(
         Modifier
             .size(48.dp)
             .clip(CircleShape)
-            .background(CloverTheme.colors.surface)
+            .background(CloverSurface)
             .clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         if (action == FileBubbleAction.Cancel) {
-            val trackColor = CloverTheme.colors.border
-            val accentColor = CloverTheme.colors.accent
             Canvas(Modifier.size(28.dp)) {
                 val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                 drawArc(
-                    color = trackColor,
+                    color = CloverLine,
                     startAngle = 0f,
                     sweepAngle = 360f,
                     useCenter = false,
@@ -6292,7 +6524,7 @@ private fun FileBubbleButton(
                 val sweep = ((progress ?: 0f).coerceIn(0f, 1f)) * 360f
                 if (sweep > 0f) {
                     drawArc(
-                        color = accentColor,
+                        color = CloverAccent,
                         startAngle = -90f,
                         sweepAngle = sweep,
                         useCenter = false,
@@ -6300,14 +6532,14 @@ private fun FileBubbleButton(
                     )
                 }
             }
-            Icon(Icons.Outlined.Close, contentDescription = null, tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
+            Icon(Icons.Outlined.Close, contentDescription = null, tint = CloverText2, modifier = Modifier.size(16.dp))
         } else {
             val icon = if (action == FileBubbleAction.Open) {
                 Icons.Outlined.InsertDriveFile
             } else {
                 Icons.Outlined.Download
             }
-            Icon(icon, contentDescription = null, tint = CloverTheme.colors.textSecondary, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = CloverText2, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -6330,7 +6562,7 @@ private fun formatDuration(milliseconds: Long): String {
     return "%d:%02d".format(seconds / 60L, seconds % 60L)
 }
 
-private fun attachmentKind(descriptor: com.luckyagent.android.data.api.MediaAttachment): String {
+internal fun attachmentKind(descriptor: com.luckyagent.android.data.api.MediaAttachment): String {
     val type = descriptor.type.lowercase()
     val mimeType = descriptor.mimeType.orEmpty().lowercase()
     return when {
@@ -6376,7 +6608,7 @@ private fun PendingMediaChip(media: PendingMedia, onRemove: () -> Unit, onRetry:
             Icon(
                 pendingFileIcon(media.mimeType, media.fileName),
                 contentDescription = null,
-                tint = CloverTheme.colors.textSecondary,
+                tint = CloverText2,
                 modifier = Modifier.size(22.dp),
             )
             Spacer(Modifier.width(7.dp))
@@ -6386,19 +6618,19 @@ private fun PendingMediaChip(media: PendingMedia, onRemove: () -> Unit, onRetry:
             Text(
                 media.error ?: if (media.descriptor == null) "上传中…" else "已就绪",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (media.error != null) CloverTheme.colors.danger else CloverTheme.colors.textTertiary,
+                color = if (media.error != null) CloverError else CloverText3,
                 maxLines = 1,
             )
         }
         when {
-            media.error != null -> IconButton(onClick = onRetry, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "重试上传", tint = CloverTheme.colors.danger, modifier = Modifier.size(17.dp))
+            media.error != null -> IconButton(onClick = onRetry, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "重试上传", tint = CloverError, modifier = Modifier.size(17.dp))
             }
-            media.descriptor == null -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = CloverTheme.colors.accent)
-            else -> Icon(Icons.Outlined.Check, contentDescription = "上传完成", tint = CloverTheme.colors.success, modifier = Modifier.size(17.dp))
+            media.descriptor == null -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = CloverAccent)
+            else -> Icon(Icons.Outlined.Check, contentDescription = "上传完成", tint = CloverLeaf, modifier = Modifier.size(17.dp))
         }
-        IconButton(onClick = onRemove, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-            Icon(Icons.Outlined.Close, contentDescription = "移除附件", modifier = Modifier.size(16.dp), tint = CloverTheme.colors.textTertiary)
+        IconButton(onClick = onRemove, modifier = Modifier.size(30.dp)) {
+            Icon(Icons.Outlined.Close, contentDescription = "移除附件", modifier = Modifier.size(16.dp), tint = CloverText3)
         }
     }
 }
@@ -6436,19 +6668,19 @@ private fun SessionWorkingBadge() {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(CloverTheme.colors.accent.copy(alpha = 0.14f))
+            .background(CloverAccent.copy(alpha = 0.14f))
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
         Box(
             Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(CloverTheme.colors.accent),
+                .background(CloverAccent),
         )
         Text(
-            "运行中",
+            "Working",
             style = MaterialTheme.typography.labelSmall,
-            color = CloverTheme.colors.accent,
+            color = CloverAccent,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -6457,6 +6689,10 @@ private fun SessionWorkingBadge() {
 
 @Composable
 private fun SessionDrawer(
+    liveSessions: () -> List<RuntimeSession>,
+    onEdit: (DrawerEdit) -> Unit,
+    trial: ChatTrial,
+    isCurrent: () -> Boolean,
     state: AppUiState,
     drawerOpen: Boolean = true,
     listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
@@ -6496,38 +6732,70 @@ private fun SessionDrawer(
             )
             openNavigation?.let { onOpen ->
                 IconButton(onClick = onOpen) {
-                    Icon(Icons.Outlined.Apps, contentDescription = "这台电脑", tint = CloverTheme.colors.textSecondary)
+                    Icon(Icons.Outlined.Apps, contentDescription = "这台电脑", tint = CloverText2)
                 }
             }
-            IconButton(onClick = onCreate) {
+            if (!trial.enabled || !drawerOpen) IconButton(onClick = onCreate) {
                 Icon(Icons.Outlined.Add, contentDescription = "新建会话")
             }
             if (showClose) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭")
+                    Icon(Icons.Outlined.Close, contentDescription = "Close")
                 }
             }
         }
-        HorizontalDivider(color = CloverTheme.colors.border)
-        CloverSearchField(
-            query = state.sessionQuery,
-            onQueryChange = onQueryChange,
-            placeholder = "搜索会话",
-            imeAction = ImeAction.Search,
-            onSearch = onRefresh,
-            inputDescription = "搜索会话",
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            trailingContent = {
-                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                    if (state.sessionsLoading && sessions.isNotEmpty()) {
-                        CloverMark(size = 18.dp, contentDescription = StartupPhase.Sessions)
-                    } else {
-                        IconButton(onClick = onRefresh) {
-                            Icon(
-                                Icons.Outlined.Refresh,
-                                contentDescription = "刷新会话",
-                                tint = CloverTheme.colors.textSecondary,
-                            )
+        HorizontalDivider(color = CloverLine)
+        if (trial.enabled && drawerOpen) {
+            key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
+                state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
+                FlutterSessions(
+                    state, onSelect, liveSessions, onEdit, onQueryChange, onRefresh,
+                    trial::fallback, Modifier.weight(1f).fillMaxWidth(), isCurrent,
+                )
+            }
+            return@Column
+        }
+        BasicTextField(
+            value = state.sessionQuery,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(CloverSurface)
+                .border(1.dp, CloverLine, RoundedCornerShape(10.dp))
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = "搜索会话" },
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = CloverText),
+            cursorBrush = SolidColor(CloverAccent),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onRefresh() }),
+            decorationBox = { innerTextField ->
+                Row(
+                    Modifier.padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = CloverText2,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f)) {
+                        if (state.sessionQuery.isEmpty()) {
+                            Text("搜索会话", style = MaterialTheme.typography.bodyMedium, color = CloverText3)
+                        }
+                        innerTextField()
+                    }
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        if (state.sessionsLoading && sessions.isNotEmpty()) {
+                            CloverMark(size = 18.dp, contentDescription = StartupPhase.Sessions)
+                        } else {
+                            IconButton(onClick = onRefresh) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh sessions")
+                            }
                         }
                     }
                 }
@@ -6538,7 +6806,7 @@ private fun SessionDrawer(
             Text(
                 "离线，显示上次内容",
                 style = MaterialTheme.typography.bodySmall,
-                color = CloverTheme.colors.textTertiary,
+                color = CloverText3,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
@@ -6557,7 +6825,7 @@ private fun SessionDrawer(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    state.sessionsError ?: "没能读取会话列表",
+                    state.sessionsError ?: "Failed to load sessions",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier
@@ -6567,7 +6835,7 @@ private fun SessionDrawer(
                     overflow = TextOverflow.Ellipsis,
                 )
                 TextButton(onClick = onRefresh) {
-                    Text("重试")
+                    Text("Retry")
                 }
             }
         }
@@ -6592,7 +6860,7 @@ private fun SessionDrawer(
                                 "还没有会话"
                             },
                             style = MaterialTheme.typography.bodyLarge,
-                            color = CloverTheme.colors.textSecondary,
+                            color = CloverText2,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -6602,7 +6870,7 @@ private fun SessionDrawer(
                                 "新建一个会话后再开始聊天。"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = CloverTheme.colors.textTertiary,
+                            color = CloverText3,
                         )
                         Spacer(Modifier.height(16.dp))
                         if (query.isNotEmpty()) {
@@ -6634,7 +6902,7 @@ private fun SessionDrawer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 4.dp, vertical = 4.dp),
-                                color = CloverTheme.colors.accent,
+                                color = CloverAccent,
                             )
                         }
                     }
@@ -6721,21 +6989,21 @@ private fun SessionGroupHeader(
         Icon(
             if (expanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
             contentDescription = if (expanded) "收起分组" else "展开分组",
-            tint = CloverTheme.colors.textSecondary,
+            tint = CloverText2,
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(4.dp))
         Icon(
             Icons.Outlined.Folder,
             contentDescription = null,
-            tint = CloverTheme.colors.accent,
+            tint = CloverAccent,
             modifier = Modifier.size(16.dp),
         )
         Spacer(Modifier.width(6.dp))
         Text(
             name,
             style = MaterialTheme.typography.labelLarge,
-            color = CloverTheme.colors.text,
+            color = CloverText,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -6744,18 +7012,18 @@ private fun SessionGroupHeader(
         Text(
             count.toString(),
             style = MaterialTheme.typography.labelSmall,
-            color = CloverTheme.colors.textTertiary,
+            color = CloverText3,
         )
         }
         if (onCreate != null) {
             IconButton(
                 onClick = onCreate,
-                modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp),
+                modifier = Modifier.size(32.dp),
             ) {
                 Icon(
                     Icons.Outlined.Add,
                     contentDescription = "在「$name」新建会话",
-                    tint = CloverTheme.colors.textSecondary,
+                    tint = CloverText2,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -6787,7 +7055,7 @@ private fun SessionDrawerSkeleton() {
                         Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(CloverTheme.colors.border),
+                            .background(CloverLine),
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -6796,20 +7064,19 @@ private fun SessionDrawerSkeleton() {
                                 .fillMaxWidth(0.62f)
                                 .height(12.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(CloverTheme.colors.border),
+                                .background(CloverLine),
                         )
                         Box(
                             Modifier
                                 .fillMaxWidth(0.38f)
                                 .height(8.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(CloverTheme.colors.border),
+                                .background(CloverLine),
                         )
                     }
                 }
             }
         }
-        val shimmer = CloverTheme.colors.surfaceElevated
         Box(
             Modifier
                 .fillMaxHeight()
@@ -6818,8 +7085,8 @@ private fun SessionDrawerSkeleton() {
                 .background(
                     Brush.horizontalGradient(
                         0f to Color.Transparent,
-                        0.4f to shimmer.copy(alpha = 0.0f),
-                        0.6f to shimmer.copy(alpha = 0.45f),
+                        0.4f to Color.White.copy(alpha = 0.0f),
+                        0.6f to Color.White.copy(alpha = 0.45f),
                         1f to Color.Transparent,
                     ),
                 ),
@@ -6847,10 +7114,10 @@ private fun SessionDrawerRow(
             .fillMaxWidth()
             .padding(start = if (nested) 10.dp else 0.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) CloverTheme.colors.userBubble else CloverTheme.colors.surface)
+            .background(if (selected) CloverUserBubble else CloverSurface)
             .border(
                 1.dp,
-                if (selected) CloverTheme.colors.accent else if (working) CloverTheme.colors.accent.copy(alpha = 0.45f) else CloverTheme.colors.border,
+                if (selected) CloverAccent else if (working) CloverAccent.copy(alpha = 0.45f) else CloverLine,
                 RoundedCornerShape(8.dp),
             )
             .combinedClickable(onClick = onSelect, onLongClick = onLongPress)
@@ -6864,7 +7131,7 @@ private fun SessionDrawerRow(
                     Icon(
                         Icons.Outlined.PushPin,
                         contentDescription = "已置顶",
-                        tint = CloverTheme.colors.accent,
+                        tint = CloverAccent,
                         modifier = Modifier
                             .padding(end = 4.dp)
                             .size(14.dp),
@@ -6879,7 +7146,7 @@ private fun SessionDrawerRow(
                     modifier = Modifier.weight(1f),
                 )
                 if (content.unread) {
-                    Text("未读", color = CloverTheme.colors.accent, style = MaterialTheme.typography.labelSmall)
+                    Text("未读", color = CloverAccent, style = MaterialTheme.typography.labelSmall)
                 }
                 if (working) {
                     Spacer(Modifier.width(6.dp))
@@ -6887,14 +7154,14 @@ private fun SessionDrawerRow(
                 }
             }
             if (content.summary.isNotEmpty()) {
-                Text(content.summary, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary,
+                Text(content.summary, style = MaterialTheme.typography.bodySmall, color = CloverText2,
                     maxLines = 1, overflow = TextOverflow.Clip)
             }
             if (content.meta.isNotEmpty()) {
                 Text(
                     content.meta,
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverTheme.colors.textTertiary,
+                    color = CloverText3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -6910,7 +7177,7 @@ private fun ProactiveBannerCard(
     onDismiss: () -> Unit,
 ) {
     Surface(
-        color = CloverTheme.colors.surfaceAlt,
+        color = CloverSurface2,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -6922,7 +7189,7 @@ private fun ProactiveBannerCard(
             Text(
                 text = banner.safeTitle.ifBlank { "主动研究推荐" },
                 style = MaterialTheme.typography.titleSmall,
-                color = CloverTheme.colors.text,
+                color = CloverText,
                 fontWeight = FontWeight.SemiBold,
             )
             if (banner.safeSummary.isNotBlank()) {
@@ -6930,7 +7197,7 @@ private fun ProactiveBannerCard(
                 Text(
                     text = banner.safeSummary,
                     style = MaterialTheme.typography.bodySmall,
-                    color = CloverTheme.colors.textSecondary,
+                    color = CloverText2,
                 )
             }
             Spacer(Modifier.height(8.dp))

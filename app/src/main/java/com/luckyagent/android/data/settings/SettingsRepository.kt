@@ -17,6 +17,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.security.MessageDigest
+import java.util.Base64
 
 @Serializable
 data class RuntimeEndpoint(
@@ -79,6 +81,23 @@ data class ClientSettings(
     /** Pause hint is shown once, then stored. */
     val voicePauseHintSeen: Boolean = false,
 )
+
+/** Session IDs only identify a draft within one connection. Never adopt unowned legacy drafts. */
+internal fun sessionDraftStorageKey(settings: ClientSettings, trial: Boolean): String {
+    val legacy = "session_drafts"
+    if (!trial) return legacy
+    val fields = if (settings.connectionMode == "standalone") {
+        listOf(settings.connectionMode, settings.standaloneApiBase, settings.standaloneApiKey)
+    } else {
+        listOf(
+            settings.connectionMode, settings.activeRuntimeEndpointId, settings.apiBase,
+            settings.wsUrl, settings.useBearer.toString(), settings.apiKey,
+        )
+    }
+    val encoded = Json.encodeToString(fields).toByteArray(Charsets.UTF_8)
+    val digest = MessageDigest.getInstance("SHA-256").digest(encoded)
+    return "${legacy}_v2_" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+}
 
 /**
  * Persists connection settings. API key goes through EncryptedSharedPreferences.
@@ -337,18 +356,20 @@ class SettingsRepository internal constructor(
 
     fun sessionDraft(sessionId: String): SessionDraft? = synchronized(prefs) {
         if (sessionId.isBlank()) return@synchronized null
-        val raw = prefs.getString(KEY_SESSION_DRAFTS, null) ?: return@synchronized null
+        val storageKey = sessionDraftStorageKey(snapshot(), BuildConfig.FLUTTER_TASK_DETAIL)
+        val raw = prefs.getString(storageKey, null) ?: return@synchronized null
         runCatching { json.decodeFromString<Map<String, SessionDraft>>(raw)[sessionId] }.getOrNull()
     }
 
-    fun saveSessionDraft(draft: SessionDraft) {
+    fun saveSessionDraft(draft: SessionDraft, settings: ClientSettings = snapshot()) {
         if (draft.sessionId.isBlank()) return
         synchronized(prefs) {
-            val current = prefs.getString(KEY_SESSION_DRAFTS, null)
+            val storageKey = sessionDraftStorageKey(settings, BuildConfig.FLUTTER_TASK_DETAIL)
+            val current = prefs.getString(storageKey, null)
                 ?.let { runCatching { json.decodeFromString<Map<String, SessionDraft>>(it) }.getOrDefault(emptyMap()) }
                 .orEmpty().toMutableMap()
             if (draft.isEmpty()) current.remove(draft.sessionId) else current[draft.sessionId] = draft
-            prefs.edit().putString(KEY_SESSION_DRAFTS, json.encodeToString(current)).apply()
+            prefs.edit().putString(storageKey, json.encodeToString(current)).apply()
         }
     }
 
@@ -398,7 +419,6 @@ class SettingsRepository internal constructor(
         private const val KEY_ACTIVE_ENDPOINT = "active_runtime_endpoint"
         private const val KEY_EVENT_CURSOR_PREFIX = "event_cursor_v2_"
         private const val KEY_SCROLL_ANCHORS = "scroll_anchors"
-        private const val KEY_SESSION_DRAFTS = "session_drafts"
         private const val KEY_READ_CURSORS = "read_cursors"
         private const val KEY_NOTIFY_ON_CHAT_COMPLETED = "notify_on_chat_completed"
         private const val KEY_NOTIFY_ON_CRON = "notify_on_cron"
