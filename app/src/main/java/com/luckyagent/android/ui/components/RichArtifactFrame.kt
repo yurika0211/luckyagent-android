@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,7 +27,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import com.luckyagent.android.ui.theme.CloverDarkColors
+import com.luckyagent.android.ui.theme.CloverLightColors
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlin.math.roundToInt
@@ -85,7 +90,6 @@ internal fun RichArtifactFrame(
     measuredHeightDpForWidth: (widthDp: Float) -> Float?,
     fallbackHeightDpForWidth: (widthDp: Float) -> Float,
     backgroundColor: Color,
-    expandButtonTint: Color,
     expandButtonBackground: Color,
     expandContentDescription: String,
     onExpand: () -> Unit,
@@ -126,14 +130,26 @@ internal fun RichArtifactFrame(
         val fallbackHeightDp = fallbackHeightDpForWidth(frameWidthDp)
         val resolvedHeightDp = (measuredHeightDp ?: cachedHeight ?: fallbackHeightDp)
             .coerceIn(minHeightDp, maxHeightDp)
+        val effectiveBackground = if (active) backgroundColor else colors.surfaceAlt
+        val lightBg = effectiveBackground.luminance() > 0.5f
+        val borderStroke = BorderStroke(
+            0.5.dp,
+            if (lightBg) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f),
+        )
+        val expandChipBg = expandButtonBackground.compositeOver(effectiveBackground)
+        val resolvedExpandTint = if (expandChipBg.luminance() > 0.5f) {
+            CloverLightColors.textSecondary
+        } else {
+            CloverDarkColors.textSecondary
+        }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(resolvedHeightDp.dp)
                 .clip(shape)
-                .background(if (active) backgroundColor else colors.surfaceAlt)
-                .cloverImageOutline(shape),
+                .background(effectiveBackground)
+                .border(borderStroke, shape),
         ) {
             if (active) {
                 content(frameWidthDp)
@@ -175,7 +191,7 @@ internal fun RichArtifactFrame(
                         Icon(
                             imageVector = Icons.Outlined.OpenInFull,
                             contentDescription = expandContentDescription,
-                            tint = expandButtonTint,
+                            tint = resolvedExpandTint,
                             modifier = Modifier.size(16.dp),
                         )
                     }

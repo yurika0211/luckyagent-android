@@ -7,6 +7,8 @@ import android.net.Uri
 import android.Manifest
 import android.content.pm.PackageManager
 import android.speech.tts.TextToSpeech
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +30,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
@@ -55,6 +59,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,7 +68,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -87,6 +92,8 @@ import com.luckyagent.android.ui.util.middleEllipsisFileName
 import com.luckyagent.android.ui.util.sanitizeFileName
 import com.luckyagent.android.ui.MinMainContentWidth
 import com.luckyagent.android.ui.AppNavRailWidth
+import com.luckyagent.android.ui.SessionPaneMode
+import com.luckyagent.android.ui.resolveLayoutBreakpoints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -195,6 +202,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.saveable.listSaver
 import com.luckyagent.android.ui.components.CloverBreathingMark
 import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.CloverMark
@@ -205,6 +214,8 @@ import com.luckyagent.android.ui.components.StartupPhase
 import com.luckyagent.android.ui.components.StartupReconcileBar
 import com.luckyagent.android.ui.components.StartupWait
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.WorkspaceSkeletonList
+import com.luckyagent.android.ui.components.WorkspaceSkeletonStyle
 import com.luckyagent.android.ui.components.cloverImageOutline
 import com.luckyagent.android.ui.components.effectiveChromeAlpha
 import com.luckyagent.android.ui.components.rememberBottomBarContentPadding
@@ -247,9 +258,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.SolidColor
@@ -316,6 +330,7 @@ import com.luckyagent.android.ui.OutboundQueueStatus
 import com.luckyagent.android.ui.outboundStatusLabel
 import com.luckyagent.android.ui.isInFlight
 import com.luckyagent.android.ui.util.TokenFormat
+import com.luckyagent.android.ui.util.nextSlashSelectionIndex
 import com.luckyagent.android.ui.ChatMedia
 import com.luckyagent.android.ui.AttachmentDownloadPhase
 import com.luckyagent.android.ui.AttachmentDownloadUi
@@ -864,6 +879,7 @@ fun ChatScreen(
     state: AppUiState,
     vm: AppViewModel,
     railOccupied: Boolean = false,
+    sessionPaneMode: SessionPaneMode? = null,
     onOpenSettings: () -> Unit = {},
     navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
 ) {
@@ -1060,6 +1076,14 @@ fun ChatScreen(
     }
 
     var sessionPaneExpanded by rememberSaveable { mutableStateOf(true) }
+    var overlayDrawerOpen by rememberSaveable { mutableStateOf(false) }
+    var expandedGroups by rememberSaveable(
+        state.settings.apiBase,
+        stateSaver = listSaver<Set<String>, String>(
+            save = { it.toList() },
+            restore = { it.toSet() },
+        ),
+    ) { mutableStateOf(emptySet()) }
     // Phones have navigation on the left, chat in the center, and sessions on
     // the right. Layouts with a navigation rail retain the two-page session/chat surface.
     val hasNavigation = navigationContent != null
@@ -1143,27 +1167,49 @@ fun ChatScreen(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // Fixed session pane only when the remaining chat area stays usable.
-        val usePermanentSessionPane =
-            maxWidth >= 900.dp &&
-                (maxWidth - sessionPaneWidth - (if (railOccupied) AppNavRailWidth else 0.dp)) >= MinMainContentWidth
+        val resolvedMode = sessionPaneMode ?: resolveLayoutBreakpoints(
+            windowWidthDp = maxWidth.value + (if (railOccupied) AppNavRailWidth.value else 0f),
+            sessionPaneWidthDp = sessionPaneWidth.value,
+            railWidthDp = AppNavRailWidth.value,
+            minMainWidthDp = MinMainContentWidth.value,
+        ).sessionPaneMode
+        val usePermanentSessionPane = resolvedMode == SessionPaneMode.Permanent
+        LaunchedEffect(resolvedMode) {
+            if (resolvedMode != SessionPaneMode.OverlayDrawer) overlayDrawerOpen = false
+        }
 
         val sessionDrawer: @Composable (Boolean) -> Unit = { showClose ->
-            val drawerOpen = usePermanentSessionPane && sessionPaneExpanded ||
-                !usePermanentSessionPane && compactPagerState.currentPage == sessionsPage
+            val drawerOpen = when (resolvedMode) {
+                SessionPaneMode.Permanent -> sessionPaneExpanded
+                SessionPaneMode.OverlayDrawer -> overlayDrawerOpen
+                SessionPaneMode.CompactPager -> compactPagerState.currentPage == sessionsPage
+            }
             SessionDrawer(
                 state = state,
                 drawerOpen = drawerOpen,
+                expandedGroups = expandedGroups,
+                onToggleGroup = { key ->
+                    expandedGroups = if (key in expandedGroups) expandedGroups - key else expandedGroups + key
+                },
                 listState = sessionListState,
-                applyHorizontalInsets = !usePermanentSessionPane,
+                applyHorizontalInsets = resolvedMode == SessionPaneMode.CompactPager,
                 onClose = {
-                    if (usePermanentSessionPane) sessionPaneExpanded = false
-                    else compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                    when (resolvedMode) {
+                        SessionPaneMode.Permanent -> sessionPaneExpanded = false
+                        SessionPaneMode.OverlayDrawer -> overlayDrawerOpen = false
+                        SessionPaneMode.CompactPager -> compactPagerScope.launch {
+                            compactPagerState.animateScrollToPage(CompactChatPage)
+                        }
+                    }
                 },
                 onSelect = { id ->
                     vm.selectSession(id)
-                    if (!usePermanentSessionPane) {
-                        compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                    when (resolvedMode) {
+                        SessionPaneMode.Permanent -> Unit
+                        SessionPaneMode.OverlayDrawer -> overlayDrawerOpen = false
+                        SessionPaneMode.CompactPager -> compactPagerScope.launch {
+                            compactPagerState.animateScrollToPage(CompactChatPage)
+                        }
                     }
                 },
                 onCreate = { requestCreateSession() },
@@ -1201,175 +1247,211 @@ fun ChatScreen(
             }
         }
 
-        if (usePermanentSessionPane) {
-            Row(Modifier.fillMaxSize()) {
-                if (sessionPaneExpanded) {
-                    Column(
-                        Modifier
-                            .width(sessionPaneWidth)
-                            .widthIn(max = sessionPaneWidth)
-                            .fillMaxHeight()
-                            .background(CloverTheme.colors.surfaceMuted.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f)),
-                    ) {
-                        sessionDrawer(true)
+        @Composable
+        fun ChatMainPane(
+            showSessionMenu: Boolean,
+            onOpenSessions: () -> Unit,
+            allowSearchBackHandler: Boolean = true,
+            paneModifier: Modifier = Modifier,
+        ) {
+            ChatConversation(
+                state = state,
+                vm = vm,
+                showSessionMenu = showSessionMenu,
+                onOpenSessions = onOpenSessions,
+                onNewSession = { requestCreateSession() },
+                onOpenSettings = onOpenSettings,
+                showAttachmentOptions = showAttachmentOptions,
+                onToggleAttachment = { showAttachmentOptions = !showAttachmentOptions },
+                onCameraCapture = {
+                    showAttachmentOptions = false
+                    requestCameraCapture()
+                },
+                onVoiceCapture = {
+                    showAttachmentOptions = false
+                    requestVoiceCapture(autoLock = true, startOnPermissionGrant = true)
+                },
+                onHoldVoicePermission = { requestVoiceCapture(autoLock = false, startOnPermissionGrant = false) },
+                onVisualPick = {
+                    showAttachmentOptions = false
+                    visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                },
+                onFilePick = {
+                    showAttachmentOptions = false
+                    filePicker.launch(arrayOf("*/*"))
+                },
+                onExpandDraft = {
+                    showAttachmentOptions = false
+                    vm.expandComposer()
+                },
+                isRecordingVoice = isRecordingVoice,
+                voiceLocked = voiceLocked,
+                voicePaused = voicePaused,
+                holdPhase = holdPhase,
+                lockProgress = lockProgress,
+                recordingElapsedSec = recordingElapsedSec,
+                captureHint = captureHint,
+                onHoldTalk = handleHoldTalk,
+                micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
+                onHoldRelease = { phase, pastSlop ->
+                    if (voiceLocked) return@ChatConversation
+                    if (!isRecordingVoice || holdTalkTapWasAccidental(phase, pastSlop)) {
+                        holdPhase = HoldTalkPhase.Idle
+                        lockProgress = 0f
+                        return@ChatConversation
                     }
-                }
-                ChatConversation(
-                    state = state,
-                    vm = vm,
-                    showSessionMenu = !sessionPaneExpanded,
-                    onOpenSessions = { sessionPaneExpanded = true },
-                    onNewSession = { requestCreateSession() },
-                    onOpenSettings = onOpenSettings,
-                    showAttachmentOptions = showAttachmentOptions,
-                    onToggleAttachment = { showAttachmentOptions = !showAttachmentOptions },
-                    onCameraCapture = {
-                        showAttachmentOptions = false
-                        requestCameraCapture()
-                    },
-                    onVoiceCapture = {
-                        showAttachmentOptions = false
-                        requestVoiceCapture(autoLock = true, startOnPermissionGrant = true)
-                    },
-                    onHoldVoicePermission = { requestVoiceCapture(autoLock = false, startOnPermissionGrant = false) },
-                    onVisualPick = {
-                        showAttachmentOptions = false
-                        visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                    },
-                    onFilePick = {
-                        showAttachmentOptions = false
-                        filePicker.launch(arrayOf("*/*"))
-                    },
-                    onExpandDraft = {
-                        showAttachmentOptions = false
-                        vm.expandComposer()
-                    },
-                    isRecordingVoice = isRecordingVoice,
-                    voiceLocked = voiceLocked,
-                    voicePaused = voicePaused,
-                    holdPhase = holdPhase,
-                    lockProgress = lockProgress,
-                    recordingElapsedSec = recordingElapsedSec,
-                    captureHint = captureHint,
-                    onHoldTalk = handleHoldTalk,
-                    micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
-                    onHoldRelease = { phase, pastSlop ->
-                        if (voiceLocked) return@ChatConversation
-                        if (!isRecordingVoice || holdTalkTapWasAccidental(phase, pastSlop)) {
-                            holdPhase = HoldTalkPhase.Idle
-                            lockProgress = 0f
-                            return@ChatConversation
-                        }
-                        stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
-                    },
-                    onPauseVoice = ::toggleVoicePause,
-                    voiceLevel = voiceRecorder::level,
-                    onStopVoice = { stopVoiceCapture(cancel = false) },
-                    onCancelVoice = { stopVoiceCapture(cancel = true) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        } else {
-            val focusManager = LocalFocusManager.current
-            val keyboard = LocalSoftwareKeyboardController.current
-            LaunchedEffect(compactPagerState.settledPage) {
-                focusManager.clearFocus()
-                keyboard?.hide()
-            }
-            BackHandler(enabled = compactPagerState.currentPage != CompactChatPage) {
-                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
-            }
-            val inheritedOpenNavigation = LocalOpenNavigationDrawer.current
-            val openNavigation: (() -> Unit)? = if (navigationContent != null) {
-                { compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactNavPage) }; Unit }
-            } else inheritedOpenNavigation
-            CompositionLocalProvider(LocalOpenNavigationDrawer provides openNavigation) {
-                HorizontalPager(
-                    state = compactPagerState,
-                    modifier = Modifier.fillMaxSize(),
-                    // Chat sits between navigation and the session list, so a
-                    // prefetch of 1 keeps all three pages composed. The chat page
-                    // owns the timeline and the streaming bubble, and both kept
-                    // running while the reader was on another page.
-                    beyondViewportPageCount = 0,
-                    pageSpacing = 0.dp,
-                ) { page ->
-                    if (page == CompactNavPage && navigationContent != null) {
-                        navigationContent(
-                            { destination ->
-                                compactPagerScope.launch {
-                                    // Reset before leaving chat so returning never reopens navigation.
-                                    compactPagerState.scrollToPage(CompactChatPage)
-                                    vm.navigate(destination)
-                                }
-                            },
-                            { compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) } },
-                        )
-                    } else if (page == sessionsPage) {
+                    stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
+                },
+                onPauseVoice = ::toggleVoicePause,
+                voiceLevel = voiceRecorder::level,
+                onStopVoice = { stopVoiceCapture(cancel = false) },
+                onCancelVoice = { stopVoiceCapture(cancel = true) },
+                allowSearchBackHandler = allowSearchBackHandler,
+                modifier = paneModifier,
+            )
+        }
+
+        when (resolvedMode) {
+            SessionPaneMode.Permanent -> {
+                Row(Modifier.fillMaxSize()) {
+                    if (sessionPaneExpanded) {
                         Column(
                             Modifier
-                                .fillMaxSize()
+                                .width(sessionPaneWidth)
+                                .widthIn(max = sessionPaneWidth)
+                                .fillMaxHeight()
                                 .background(CloverTheme.colors.surfaceMuted.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f)),
                         ) {
                             sessionDrawer(true)
                         }
-                    } else {
-                        ChatConversation(
-                            state = state,
-                            vm = vm,
-                            showSessionMenu = true,
-                            onOpenSessions = {
-                                compactPagerScope.launch { compactPagerState.animateScrollToPage(sessionsPage) }
-                            },
-                            onNewSession = { requestCreateSession() },
-                            onOpenSettings = onOpenSettings,
-                            showAttachmentOptions = showAttachmentOptions,
-                            onToggleAttachment = { showAttachmentOptions = !showAttachmentOptions },
-                            onCameraCapture = {
-                                showAttachmentOptions = false
-                                requestCameraCapture()
-                            },
-                            onVoiceCapture = {
-                                showAttachmentOptions = false
-                                requestVoiceCapture(autoLock = true, startOnPermissionGrant = true)
-                            },
-                            onHoldVoicePermission = { requestVoiceCapture(autoLock = false, startOnPermissionGrant = false) },
-                            onVisualPick = {
-                                showAttachmentOptions = false
-                                visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                            },
-                            onFilePick = {
-                                showAttachmentOptions = false
-                                filePicker.launch(arrayOf("*/*"))
-                            },
-                            onExpandDraft = {
-                                showAttachmentOptions = false
-                                vm.expandComposer()
-                            },
-                            isRecordingVoice = isRecordingVoice,
-                            voiceLocked = voiceLocked,
-                            voicePaused = voicePaused,
-                            holdPhase = holdPhase,
-                            lockProgress = lockProgress,
-                            recordingElapsedSec = recordingElapsedSec,
-                            captureHint = captureHint,
-                            onHoldTalk = handleHoldTalk,
-                            micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
-                            onHoldRelease = { phase, pastSlop ->
-                                if (voiceLocked) return@ChatConversation
-                                if (!isRecordingVoice || holdTalkTapWasAccidental(phase, pastSlop)) {
-                                    holdPhase = HoldTalkPhase.Idle
-                                    lockProgress = 0f
-                                    return@ChatConversation
-                                }
-                                stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
-                            },
-                            onPauseVoice = ::toggleVoicePause,
-                            voiceLevel = voiceRecorder::level,
-                            onStopVoice = { stopVoiceCapture(cancel = false) },
-                            onCancelVoice = { stopVoiceCapture(cancel = true) },
+                    }
+                    ChatMainPane(
+                        showSessionMenu = !sessionPaneExpanded,
+                        onOpenSessions = { sessionPaneExpanded = true },
+                        paneModifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            SessionPaneMode.OverlayDrawer -> {
+                var overlayBackProgress by remember { mutableFloatStateOf(0f) }
+                LaunchedEffect(overlayDrawerOpen) {
+                    if (!overlayDrawerOpen) overlayBackProgress = 0f
+                }
+                Box(Modifier.fillMaxSize()) {
+                    ChatMainPane(
+                        showSessionMenu = true,
+                        onOpenSessions = { overlayDrawerOpen = true },
+                        allowSearchBackHandler = !overlayDrawerOpen,
+                        paneModifier = Modifier.fillMaxSize(),
+                    )
+                    AnimatedVisibility(
+                        visible = overlayDrawerOpen,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(150)),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.36f * (1f - overlayBackProgress)))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { overlayDrawerOpen = false },
                         )
                     }
+                    AnimatedVisibility(
+                        visible = overlayDrawerOpen,
+                        enter = slideInHorizontally(tween(220)) { -it } + fadeIn(tween(160)),
+                        exit = slideOutHorizontally(tween(180)) { -it } + fadeOut(tween(120)),
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .width(sessionPaneWidth)
+                                .widthIn(max = sessionPaneWidth)
+                                .fillMaxHeight()
+                                .graphicsLayer {
+                                    if (overlayBackProgress > 0f) {
+                                        translationX = -overlayBackProgress * 36.dp.toPx()
+                                    }
+                                },
+                            color = CloverTheme.colors.surfaceMuted.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f),
+                            shadowElevation = 8.dp,
+                        ) {
+                            Row(Modifier.fillMaxSize()) {
+                                Box(Modifier.weight(1f).fillMaxHeight()) {
+                                    sessionDrawer(true)
+                                }
+                                VerticalDivider(color = CloverTheme.colors.border.copy(alpha = 0.7f))
+                            }
+                        }
+                    }
+                }
+                PredictiveBackHandler(enabled = overlayDrawerOpen) { progress ->
+                    try {
+                        progress.collect { event ->
+                            overlayBackProgress = event.progress
+                        }
+                        overlayDrawerOpen = false
+                    } finally {
+                        overlayBackProgress = 0f
+                    }
+                }
+            }
+            SessionPaneMode.CompactPager -> {
+                val focusManager = LocalFocusManager.current
+                val keyboard = LocalSoftwareKeyboardController.current
+                LaunchedEffect(compactPagerState.settledPage) {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                }
+                val inheritedOpenNavigation = LocalOpenNavigationDrawer.current
+                val openNavigation: (() -> Unit)? = if (navigationContent != null) {
+                    { compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactNavPage) }; Unit }
+                } else inheritedOpenNavigation
+                CompositionLocalProvider(LocalOpenNavigationDrawer provides openNavigation) {
+                    HorizontalPager(
+                        state = compactPagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        // Chat sits between navigation and the session list, so a
+                        // prefetch of 1 keeps all three pages composed. The chat page
+                        // owns the timeline and the streaming bubble, and both kept
+                        // running while the reader was on another page.
+                        beyondViewportPageCount = 0,
+                        pageSpacing = 0.dp,
+                    ) { page ->
+                        if (page == CompactNavPage && navigationContent != null) {
+                            navigationContent(
+                                { destination ->
+                                    compactPagerScope.launch {
+                                        // Reset before leaving chat so returning never reopens navigation.
+                                        compactPagerState.scrollToPage(CompactChatPage)
+                                        vm.navigate(destination)
+                                    }
+                                },
+                                { compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) } },
+                            )
+                        } else if (page == sessionsPage) {
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(CloverTheme.colors.surfaceMuted.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f)),
+                            ) {
+                                sessionDrawer(true)
+                            }
+                        } else {
+                            ChatMainPane(
+                                showSessionMenu = true,
+                                onOpenSessions = {
+                                    compactPagerScope.launch { compactPagerState.animateScrollToPage(sessionsPage) }
+                                },
+                                allowSearchBackHandler = compactPagerState.currentPage == CompactChatPage,
+                                paneModifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+                BackHandler(enabled = compactPagerState.currentPage != CompactChatPage) {
+                    compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
                 }
             }
         }
@@ -1396,8 +1478,12 @@ fun ChatScreen(
                             if (title.isEmpty()) return@TextButton
                             vm.createSession(title, createSessionProject)
                             createSessionOpen = false
-                            if (!usePermanentSessionPane) {
-                                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                            when (resolvedMode) {
+                                SessionPaneMode.Permanent -> Unit
+                                SessionPaneMode.OverlayDrawer -> overlayDrawerOpen = false
+                                SessionPaneMode.CompactPager -> compactPagerScope.launch {
+                                    compactPagerState.animateScrollToPage(CompactChatPage)
+                                }
                             }
                         },
                     ) { Text("创建") }
@@ -1567,6 +1653,7 @@ private fun ChatConversation(
     voiceLevel: () -> Float,
     onStopVoice: () -> Unit,
     onCancelVoice: () -> Unit,
+    allowSearchBackHandler: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1719,7 +1806,7 @@ private fun ChatConversation(
         }
     }
     // System back closes in-session search first instead of leaving the app.
-    BackHandler(enabled = sessionSearchOpen, onBack = closeSessionSearch)
+    BackHandler(enabled = sessionSearchOpen && allowSearchBackHandler, onBack = closeSessionSearch)
     Box(Modifier.fillMaxSize()) {
     Column(
         modifier.fillMaxSize(),
@@ -3399,13 +3486,14 @@ private fun QuoteCard(
         CloverTheme.colors.surfaceAlt
     }
     val borderColor = if (nestedInUserBubble) {
-        CloverTheme.colors.borderStrong.copy(alpha = 0.18f)
+        CloverTheme.colors.borderStrong.copy(alpha = 0.28f)
     } else {
         CloverTheme.colors.border.copy(alpha = 0.28f)
     }
     Row(
         Modifier
             .then(if (nestedInUserBubble) Modifier else Modifier.fillMaxWidth())
+            .height(IntrinsicSize.Min)
             .clip(shape)
             .background(bg)
             .border(0.5.dp, borderColor, shape)
@@ -3414,8 +3502,9 @@ private fun QuoteCard(
     ) {
         Box(
             Modifier
-                .width(2.dp)
-                .height(if (compact) 22.dp else 26.dp)
+                .width(2.5.dp)
+                .fillMaxHeight()
+                .padding(vertical = 2.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(CloverTheme.colors.accent.copy(alpha = .72f)),
         )
@@ -4374,7 +4463,10 @@ private fun ComposerBar(
         onChange(next)
     }
     var slashDismissed by remember(state.composer) { mutableStateOf(false) }
-    val showSlashPopup = slashQuery != null && filteredCommands.isNotEmpty() && !isRecordingVoice && !slashDismissed
+    val showSlashPopup = slashQuery != null &&
+        !isRecordingVoice &&
+        !slashDismissed &&
+        (filteredCommands.isNotEmpty() || state.commandsLoading || state.commandsError != null)
     var selectedSlashIndex by remember(slashQuery, filteredCommands) { mutableIntStateOf(0) }
     LaunchedEffect(slashQuery, state.settings.connectionMode, state.commandsLoaded) {
         if (slashQuery != null && state.settings.connectionMode != "standalone" && !state.commandsLoaded) {
@@ -4613,6 +4705,9 @@ private fun ComposerBar(
                 commands = filteredCommands,
                 selectedIndex = selectedSlashIndex.coerceIn(0, (filteredCommands.size - 1).coerceAtLeast(0)),
                 onSelect = ::selectSlashCommand,
+                loading = state.commandsLoading,
+                error = state.commandsError,
+                onRetry = { vm.loadCommands(force = true) },
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
@@ -4699,11 +4794,13 @@ private fun ComposerBar(
                                         }
                                         when (event.key) {
                                             Key.DirectionDown -> {
-                                                selectedSlashIndex = (selectedSlashIndex + 1) % filteredCommands.size
+                                                if (filteredCommands.isEmpty()) return@onPreviewKeyEvent false
+                                                selectedSlashIndex = nextSlashSelectionIndex(selectedSlashIndex, 1, filteredCommands.size) ?: 0
                                                 true
                                             }
                                             Key.DirectionUp -> {
-                                                selectedSlashIndex = (selectedSlashIndex - 1 + filteredCommands.size) % filteredCommands.size
+                                                if (filteredCommands.isEmpty()) return@onPreviewKeyEvent false
+                                                selectedSlashIndex = nextSlashSelectionIndex(selectedSlashIndex, -1, filteredCommands.size) ?: 0
                                                 true
                                             }
                                             Key.Escape -> {
@@ -4844,7 +4941,7 @@ private fun ComposerBar(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = voiceCaptureButtonContentDescription(isRecordingVoice = true),
+                            contentDescription = voiceCaptureButtonContentDescription(isRecordingVoice = true, voiceLocked = true),
                             tint = CloverTheme.colors.onAccent,
                         )
                     }
@@ -4964,9 +5061,12 @@ private fun VoiceRecorderCapsuleLeftCenter(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = if (voiceLocked) 0.dp else 10.dp, end = 4.dp),
+            .padding(start = if (voiceLocked) 0.dp else 10.dp, end = 4.dp)
+            .semantics {
+                stateDescription = if (voicePaused) "录音已暂停" else "正在录音"
+            },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (voiceLocked) 4.dp else 6.dp),
     ) {
         if (voiceLocked) {
             IconButton(
@@ -4996,7 +5096,9 @@ private fun VoiceRecorderCapsuleLeftCenter(
             paused = voicePaused,
             level = voiceLevel,
             tint = primaryTint,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(min = 32.dp),
         )
         if (!voiceLocked) {
             Text(
@@ -5005,6 +5107,7 @@ private fun VoiceRecorderCapsuleLeftCenter(
                     VoiceCapsuleMode.Locking -> "上滑锁定"
                     else -> "左滑取消"
                 },
+                modifier = Modifier.weight(0.9f, fill = false),
                 color = if (cancelArmed) colors.danger else colors.textTertiary,
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
@@ -5029,7 +5132,10 @@ private fun HoldTalkButton(
     val viewConfiguration = LocalViewConfiguration.current
     Box(
         Modifier
-            .size(42.dp)
+            .size(44.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "按住说话，上滑锁定，左滑取消"
+            }
             .pointerInput(locked, micGranted) {
                 val slop = viewConfiguration.touchSlop
                 val cancelPx = 72.dp.toPx()
@@ -5105,7 +5211,7 @@ private fun HoldTalkButton(
         }
         Icon(
             if (recording && !locked && progress >= 0.75f) Icons.Outlined.Lock else Icons.Outlined.Mic,
-            contentDescription = "按住说话",
+            contentDescription = null,
             tint = when {
                 cancelArmed -> colors.danger
                 recording -> colors.accent
@@ -5130,13 +5236,20 @@ private fun SendButton(
 ) {
     Box(
         Modifier
-                .size(44.dp)
+            .size(44.dp)
             .clip(CircleShape)
             .background(if (enabled) CloverTheme.colors.accent else CloverTheme.colors.surfaceAlt)
-            .combinedClickable(
-                enabled = true,
-                onClick = { if (enabled) onClick() },
-                onLongClick = onLongClick,
+            .semantics { if (!enabled) disabled() }
+            .then(
+                if (enabled) {
+                    Modifier.combinedClickable(
+                        enabled = true,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -6215,7 +6328,7 @@ private fun VoiceWaveform(
             history = pushWaveformSample(history, next, capacity = 24)
         }
     }
-    Canvas(modifier = modifier.height(24.dp)) {
+    Canvas(modifier = modifier.height(24.dp).clipToBounds()) {
         val count = history.size.coerceAtLeast(1)
         val barWidthPx = 2.5.dp.toPx()
         val totalGap = (size.width - barWidthPx * count).coerceAtLeast(0f)
@@ -7074,6 +7187,8 @@ private fun SessionWorkingBadge() {
 private fun SessionDrawer(
     state: AppUiState,
     drawerOpen: Boolean = true,
+    expandedGroups: Set<String> = emptySet(),
+    onToggleGroup: (String) -> Unit = {},
     listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     applyHorizontalInsets: Boolean = true,
     onClose: () -> Unit,
@@ -7095,7 +7210,6 @@ private fun SessionDrawer(
     val layoutDirection = LocalLayoutDirection.current
     val query = state.sessionQuery.trim()
     val sessions = state.sessions
-    var expandedGroups by remember(drawerOpen) { mutableStateOf(setOf<String>()) }
     val showInitialLoading = state.sessionsLoading && sessions.isEmpty() && state.sessionsError == null
     val showEmpty = !state.sessionsLoading && state.sessionsError == null && sessions.isEmpty()
 
@@ -7103,8 +7217,7 @@ private fun SessionDrawer(
         Row(
             Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .windowInsetsPadding(horizontalInsets)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top).union(horizontalInsets))
                 .heightIn(min = 48.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -7200,7 +7313,17 @@ private fun SessionDrawer(
 
         when {
             showInitialLoading -> {
-                SessionDrawerSkeleton()
+                WorkspaceSkeletonList(
+                    style = WorkspaceSkeletonStyle.SessionRow,
+                    rows = 6,
+                    contentPadding = PaddingValues(
+                        start = 8.dp + horizontalPadding.calculateStartPadding(layoutDirection),
+                        end = 8.dp + horizontalPadding.calculateEndPadding(layoutDirection),
+                        top = 6.dp,
+                        bottom = rememberBottomBarContentPadding(6.dp),
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
 
             showEmpty -> {
@@ -7280,9 +7403,7 @@ private fun SessionDrawer(
                                 name = group.name,
                                 count = group.sessions.size,
                                 expanded = expanded,
-                                onToggle = {
-                                    expandedGroups = if (expanded) expandedGroups - group.key else expandedGroups + group.key
-                                },
+                                onToggle = { onToggleGroup(group.key) },
                                 onCreate = if (canCreateSessionInGroup(group.name)) {
                                     { onCreateInGroup(group.name) }
                                 } else {
@@ -7294,10 +7415,11 @@ private fun SessionDrawer(
                             val scrolling = listState.isScrollInProgress
                             items(group.sessions, key = { it.id }) { session ->
                                 val preview = state.draftPreviews[session.id]
+                                val hasDraft = session.id in state.draftSessionIds || !preview.isNullOrBlank()
                                 val prepared = remember(
                                     session.id, session.title, session.recap, session.pinned,
                                     session.messageCount, session.updatedAt, session.createdAt,
-                                    preview, state.readSessionIds, state.settings.sessionId,
+                                    preview, hasDraft, state.readSessionIds, state.settings.sessionId,
                                 ) {
                                     sessionDrawerRowContent(
                                         session,
@@ -7305,6 +7427,7 @@ private fun SessionDrawer(
                                         unread = session.id != state.settings.sessionId &&
                                             (session.messageCount ?: 0) > 0 &&
                                             session.id !in state.readSessionIds,
+                                        hasDraft = hasDraft,
                                     )
                                 }
                                 SessionDrawerRow(
@@ -7397,70 +7520,6 @@ private fun SessionGroupHeader(
 }
 
 @Composable
-private fun SessionDrawerSkeleton() {
-    val transition = rememberInfiniteTransition(label = "session-skeleton")
-    val shift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(durationMillis = 1100), RepeatMode.Restart),
-        label = "session-skeleton-shift",
-    )
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val rows = (maxHeight / 56.dp).toInt().coerceIn(4, 12)
-        Column(Modifier.fillMaxSize()) {
-            repeat(rows) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(CloverTheme.colors.border),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(0.62f)
-                                .height(12.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(CloverTheme.colors.border),
-                        )
-                        Box(
-                            Modifier
-                                .fillMaxWidth(0.38f)
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(CloverTheme.colors.border),
-                        )
-                    }
-                }
-            }
-        }
-        val shimmer = CloverTheme.colors.surfaceElevated
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .width(200.dp)
-                .graphicsLayer { translationX = (maxWidth.toPx() + 200.dp.toPx()) * shift - 200.dp.toPx() }
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        0.4f to shimmer.copy(alpha = 0.0f),
-                        0.6f to shimmer.copy(alpha = 0.45f),
-                        1f to Color.Transparent,
-                    ),
-                ),
-        )
-    }
-}
-
-@Composable
 private fun SessionDrawerRow(
     content: SessionDrawerRowContent,
     selected: Boolean,
@@ -7493,30 +7552,65 @@ private fun SessionDrawerRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 if (sessionPinned) {
                     Icon(
                         Icons.Outlined.PushPin,
                         contentDescription = "已置顶",
                         tint = CloverTheme.colors.accent,
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .size(14.dp),
+                        modifier = Modifier.size(14.dp),
                     )
                 }
                 Text(
                     content.title,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (selected || content.unread) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (selected || content.unread || content.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (content.unread) {
-                    Text("未读", color = CloverTheme.colors.accent, style = MaterialTheme.typography.labelSmall)
+                if (content.hasDraft) {
+                    Surface(
+                        color = CloverTheme.colors.warningSoft,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = "草稿",
+                            color = CloverTheme.colors.warning,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (content.unread || content.unreadCount > 0) {
+                    val unreadLabel = if (content.unreadCount > 0) {
+                        if (content.unreadCount > 99) "99+" else content.unreadCount.toString()
+                    } else {
+                        "未读"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                            .clip(CircleShape)
+                            .background(CloverTheme.colors.accent)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = unreadLabel,
+                            color = CloverTheme.colors.onAccent,
+                            style = MaterialTheme.typography.labelSmall.tabularDigits(),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
                 if (working) {
-                    Spacer(Modifier.width(6.dp))
                     SessionWorkingBadge()
                 }
             }
@@ -7591,5 +7685,11 @@ internal enum class VoiceCaptureAction {
 internal fun voiceCaptureAction(isRecordingVoice: Boolean): VoiceCaptureAction =
     if (isRecordingVoice) VoiceCaptureAction.Stop else VoiceCaptureAction.Start
 
-internal fun voiceCaptureButtonContentDescription(isRecordingVoice: Boolean): String =
-    if (isRecordingVoice) "停止录音" else "录音"
+internal fun voiceCaptureButtonContentDescription(
+    isRecordingVoice: Boolean,
+    voiceLocked: Boolean = false,
+): String = when {
+    voiceLocked -> "发送语音"
+    isRecordingVoice -> "停止录音"
+    else -> "录音"
+}

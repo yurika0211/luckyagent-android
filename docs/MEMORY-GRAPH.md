@@ -14,8 +14,8 @@ Markdown 的 `[[wikilink]]` 生成有向边；未解析目标以 `resolved=false
 ## 使用
 
 - 点节点查看详情和邻居；再点同一个节点或空白处清除选择。
-- 拖动节点时将它临时固定，其他节点继续响应布局；松手解除固定。拖空白处平移，
-  双指缩放；缩放以手指的中心为锚点。`Fit` 按当前可见节点的实际范围适配视野。
+- 拖动节点时将它临时固定，其他节点继续响应布局；松手解除固定。拖空白处平移并支持惯性衰减滑行，双指缩放以手指中心为锚点。`Fit` 通过平滑插值按当前可见节点的实际范围适配视野。
+- 标签随缩放层级（Macro / Standard / Detail）与优先级做 AABB 碰撞裁剪，避免密集视图下文本重叠与画布边缘裁切；节点点击命中半径与视觉绘制半径保持一致。
 - `Notes` 打开原生节点列表，可用 TalkBack/键盘选择，不依赖 Canvas 命中。
 - `Around selected` 以当前选择作为固定局部中心，`Options` 中可选 1–3 跳、入链、
   出链。随后选择邻居不会悄悄换中心；再次点击该按钮才切换中心。`All notes`
@@ -41,8 +41,9 @@ JavaScript、WASM、Electron 或 WebView 运行时。它不是完整 Obsidian �
 - `ui/graph/GraphTopology.kt`：清理无效/重复边，筛选及有向 BFS 局部视图。
 - `ui/graph/ForceSimulation.kt`：中心力、按端点度数分配的弹簧、Barnes–Hut
   四叉树斥力、空间桶碰撞、速度阻尼和温度冷却。没有固定矩形边界。
-- `ui/graph/GraphCamera.kt`：坐标转换、锚点缩放、按实际节点范围适配。
-- `ui/components/MemoryGraphPanel.kt`：Compose Canvas、交互、原生控制和节点列表。
+- `ui/graph/GraphCamera.kt`：坐标转换、锚点缩放、按实际节点范围适配、屏幕速度惯性衰减（`stepInertia`）与平滑过渡（`lerpTowards`）。
+- `ui/graph/GraphLabelCuller.kt`：缩放层级 LOD（`resolveGraphZoomLod`）与基于优先级的 AABB 标签防重叠裁剪（`cullGraphLabels`）。
+- `ui/components/MemoryGraphPanel.kt`：Compose Canvas、惯性手势、`.clipToBounds()`、视觉/命中半径同步（`visualRadiusPx`）、节点列表与交互控制。
   每个布局实例由一个协程串行拥有，物理计算在 `Dispatchers.Default` 运行，
   主线程接收不可变坐标快照；最多每 16 ms 计算一次，冷却后停止。
 

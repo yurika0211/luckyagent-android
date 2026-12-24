@@ -108,6 +108,12 @@ fun filterSlashCommands(
 
 fun selectSlashCommandText(command: RuntimeCommand): String = "/${command.name.trimStart('/')} "
 
+fun nextSlashSelectionIndex(currentIndex: Int, delta: Int, count: Int): Int? {
+    if (count <= 0) return null
+    val safeCurrent = currentIndex.coerceIn(0, count - 1)
+    return ((safeCurrent + delta) % count + count) % count
+}
+
 fun shouldShowComposerStopButton(
     isResponding: Boolean,
     inputText: String,

@@ -41,6 +41,8 @@ import com.luckyagent.android.ui.components.HideSessionCardDialog
 import com.luckyagent.android.ui.components.MemoryGraphPanel
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
+import com.luckyagent.android.ui.components.WorkspaceSkeletonList
+import com.luckyagent.android.ui.components.WorkspaceSkeletonStyle
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
@@ -311,6 +313,15 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
 
 private fun LazyListScope.memoryRecallItems(state: AppUiState, vm: AppViewModel) {
     item(key = "recall-search") { RecallSearchBar(state.memoryQuery, state.memoryEntries.size, vm) }
+    if (state.memoryLoading && state.memoryEntries.isEmpty() && state.memoryError == null) {
+        item(key = "recall-loading") {
+            WorkspaceSkeletonList(
+                style = WorkspaceSkeletonStyle.Card,
+                rows = 3,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+    }
     if (state.memoryEntries.isEmpty() && !state.memoryLoading && state.memoryError == null) {
         item(key = "recall-empty") {
             EmptyState(

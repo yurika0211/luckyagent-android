@@ -238,5 +238,17 @@ class ForceSimulation(
         /** Below this the layout is idle. [tick] returns without rebuilding the tree. */
         const val STOP_TEMPERATURE = .001f
         fun nodeRadius(degree: Int) = (6f + sqrt(degree.coerceAtLeast(0).toFloat()) * 3.4f).coerceAtMost(26f)
+
+        fun visualRadiusPx(
+            degree: Int,
+            cameraScale: Float,
+            minRadiusPx: Float,
+            maxRadiusPx: Float = Float.MAX_VALUE,
+        ): Float {
+            val low = min(minRadiusPx, maxRadiusPx).coerceAtLeast(0f)
+            val high = max(minRadiusPx, maxRadiusPx).coerceAtLeast(low)
+            val safeScale = if (cameraScale.isFinite()) cameraScale.coerceAtLeast(0f) else 0f
+            return (nodeRadius(degree) * safeScale).coerceIn(low, high)
+        }
     }
 }

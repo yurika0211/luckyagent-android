@@ -54,6 +54,8 @@ import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.WorkspaceSkeletonList
+import com.luckyagent.android.ui.components.WorkspaceSkeletonStyle
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.theme.CloverTheme
 
@@ -90,7 +92,7 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
         )
 
         val horizontalInsets = LocalContentHorizontalInsets.current
-        if (state.skillsLoading) {
+        if (state.skillsLoading && state.skills.isNotEmpty()) {
             Text("正在读取技能", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp))
         }
         state.skillsError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
@@ -110,6 +112,14 @@ fun SkillsScreen(state: AppUiState, vm: AppViewModel) {
         )
 
         when {
+            state.skillsLoading && state.skills.isEmpty() -> {
+                WorkspaceSkeletonList(
+                    style = WorkspaceSkeletonStyle.Card,
+                    rows = 4,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets),
+                )
+            }
             !state.skillsLoading && state.skills.isEmpty() && state.skillsError == null -> {
                 EmptyState(
                     title = "还没有技能",

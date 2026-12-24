@@ -73,4 +73,13 @@ class SlashCommandFilterTest {
         assertEquals("/stop ", selectSlashCommandText(RuntimeCommand("stop", "/stop", "Stop")))
         assertEquals("/help ", selectSlashCommandText(RuntimeCommand("/help", "/help", "Help")))
     }
+
+    @Test
+    fun nextSlashSelectionIndexGuardsEmptyAndWrapsSafely() {
+        assertNull(nextSlashSelectionIndex(currentIndex = 0, delta = 1, count = 0))
+        assertNull(nextSlashSelectionIndex(currentIndex = 0, delta = -1, count = -3))
+        assertEquals(1, nextSlashSelectionIndex(currentIndex = 0, delta = 1, count = 3))
+        assertEquals(0, nextSlashSelectionIndex(currentIndex = 2, delta = 1, count = 3))
+        assertEquals(2, nextSlashSelectionIndex(currentIndex = 0, delta = -1, count = 3))
+    }
 }

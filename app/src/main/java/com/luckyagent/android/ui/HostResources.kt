@@ -12,6 +12,20 @@ internal data class HostResourceLines(
     val lines: List<String>,
 )
 
+enum class HostRttTier {
+    Unknown,
+    Good,
+    Elevated,
+    Slow,
+}
+
+data class HostTelemetry(
+    val rttMs: Long? = null,
+    val rttTier: HostRttTier = HostRttTier.Unknown,
+    val rttLabel: String = "延迟 —",
+    val summaryLines: List<String> = emptyList(),
+)
+
 private const val MISSING = "—"
 
 /**
@@ -22,6 +36,40 @@ private const val MISSING = "—"
 internal fun formatRtt(rttMs: Long?): String {
     if (rttMs == null || rttMs < 0L) return "延迟 $MISSING"
     return "延迟 ${rttMs}ms"
+}
+
+/** Compact pill label for narrow rail widths (`<1000ms` as ms, `>=1000ms` as seconds). */
+internal fun formatCompactRtt(rttMs: Long?): String {
+    if (rttMs == null || rttMs < 0L) return MISSING
+    return if (rttMs >= 1000L) {
+        val sec = (kotlin.math.round((rttMs / 100.0)) / 10.0)
+        if (sec % 1.0 == 0.0) "${sec.toLong()}s" else "${sec}s"
+    } else {
+        "${rttMs}ms"
+    }
+}
+
+fun classifyHostRtt(rttMs: Long?): HostRttTier = when {
+    rttMs == null || rttMs < 0L -> HostRttTier.Unknown
+    rttMs <= 120L -> HostRttTier.Good
+    rttMs <= 350L -> HostRttTier.Elevated
+    else -> HostRttTier.Slow
+}
+
+fun formatHostTelemetry(system: JsonObject?, rttMs: Long? = null): HostTelemetry {
+    val validRtt = rttMs?.takeIf { it >= 0L }
+    val resourceLines = formatHostResources(system, validRtt).lines
+    return HostTelemetry(
+        rttMs = validRtt,
+        rttTier = classifyHostRtt(validRtt),
+        rttLabel = formatRtt(validRtt),
+        summaryLines = resourceLines,
+    )
+}
+
+fun hostTelemetryFromDetail(root: JsonObject?, rttMs: Long? = null): HostTelemetry {
+    val system = root?.get("system")?.let { runCatching { it.jsonObject }.getOrNull() }
+    return formatHostTelemetry(system, rttMs)
 }
 
 internal fun formatHostResources(system: JsonObject?, rttMs: Long? = null): HostResourceLines {

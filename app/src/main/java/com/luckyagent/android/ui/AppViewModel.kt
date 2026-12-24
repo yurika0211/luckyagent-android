@@ -379,6 +379,7 @@ data class AppUiState(
     val healthOk: Boolean? = null,
     /** Sidebar host readings. Missing server fields stay as dashes. */
     val hostResourceLines: List<String> = formatHostResources(null).lines,
+    val hostTelemetry: HostTelemetry = formatHostTelemetry(null),
     /** Shown by the first-connection step. Null when that step has nothing new to say. */
     val connectionNotice: String? = null,
     /** Ready only after an authenticated request succeeds in this session. */
@@ -422,6 +423,7 @@ data class AppUiState(
     val pluginManager: PluginManagerUiState = PluginManagerUiState(),
     val commands: List<RuntimeCommand> = emptyList(),
     val commandsLoaded: Boolean = false,
+    val commandsLoading: Boolean = false,
     val commandsError: String? = null,
     val commandExecuting: Boolean = false,
     val commandExecution: CommandExecution? = null,
@@ -674,6 +676,7 @@ class AppViewModel(
                         activeModels = if (endpointChanged) emptyMap() else current.activeModels,
                         commands = if (endpointChanged) emptyList() else current.commands,
                         commandsLoaded = if (endpointChanged) false else current.commandsLoaded,
+                        commandsLoading = if (endpointChanged) false else current.commandsLoading,
                         commandsError = if (endpointChanged) null else current.commandsError,
                         modelsLoaded = if (endpointChanged) false else current.modelsLoaded,
                         modelsLoading = if (endpointChanged) false else current.modelsLoading,
@@ -768,6 +771,8 @@ class AppViewModel(
         pluginsMutationJob?.cancel()
         commandsLoadJob?.cancel()
         commandsLoadJob = null
+        hostResourceJob?.cancel()
+        hostResourceJob = null
         _ui.update { it.copy(pluginManager = PluginManagerUiState()) }
         if (_ui.value.destination == AppDestination.Plugins) refreshPlugins()
         val target = settings.sessionId.ifBlank { "android-main" }
@@ -801,7 +806,10 @@ class AppViewModel(
                 pendingQuote = null,
                 commands = emptyList(),
                 commandsLoaded = false,
+                commandsLoading = false,
                 commandsError = null,
+                hostResourceLines = formatHostResources(null).lines,
+                hostTelemetry = formatHostTelemetry(null),
                 contextInspect = null,
                 contextInspectError = null,
                 contextInspectLoading = true,
@@ -819,6 +827,7 @@ class AppViewModel(
         loadHistory(target)
         refreshContextInspect(target)
         loadCommands()
+        startHostResourceWatch()
     }
 
     private fun handleApprovalEvent(data: kotlinx.serialization.json.JsonElement?) {
@@ -2663,15 +2672,16 @@ class AppViewModel(
      * Pages are siblings reached from the drawer, so there is no deeper history to walk.
      */
     fun handleSystemBack(): Boolean {
-        if (_ui.value.selectedTaskId != null) {
+        val current = _ui.value
+        if (current.destination == AppDestination.Tasks && current.selectedTaskId != null) {
             clearSelectedTask()
             return true
         }
-        if (_ui.value.selectedBackgroundTaskId != null) {
+        if (current.destination == AppDestination.Background && current.selectedBackgroundTaskId != null) {
             clearSelectedBackgroundTask()
             return true
         }
-        val target = systemBackDestination(_ui.value.destination) ?: return false
+        val target = systemBackDestination(current.destination) ?: return false
         navigate(target)
         return true
     }
@@ -3232,14 +3242,33 @@ class AppViewModel(
         if (snapshot.apiBase.isBlank() || snapshot.apiKey.isBlank()) return
         if (!force && (_ui.value.commandsLoaded || commandsLoadJob?.isActive == true)) return
         commandsLoadJob?.cancel()
+        _ui.update { it.copy(commandsLoading = true, commandsError = null) }
         commandsLoadJob = viewModelScope.launch {
+            val job = coroutineContext[Job]
             val result = container.api.listCommands()
-            if (isStandaloneConnection()) return@launch
-            if (!currentCacheConnectionMatches(snapshot.apiBase, snapshot.apiKey)) return@launch
+            val current = container.settingsRepository.snapshot()
+            if (!isActive || commandsLoadJob !== job || isStandaloneConnection() || !sameRuntimeEndpoint(current, snapshot)) {
+                if (commandsLoadJob === job) {
+                    _ui.update { it.copy(commandsLoading = false) }
+                }
+                return@launch
+            }
             result.onSuccess { list ->
-                _ui.update { it.copy(commands = list, commandsLoaded = true, commandsError = null) }
+                _ui.update {
+                    it.copy(
+                        commands = list,
+                        commandsLoaded = true,
+                        commandsLoading = false,
+                        commandsError = null,
+                    )
+                }
             }.onFailure { err ->
-                _ui.update { it.copy(commandsError = err.message ?: "无法读取运行时命令列表") }
+                _ui.update {
+                    it.copy(
+                        commandsLoading = false,
+                        commandsError = err.message ?: "无法读取运行时命令列表",
+                    )
+                }
             }
         }
     }
@@ -3960,6 +3989,7 @@ class AppViewModel(
                         isResponding = false,
                         commands = emptyList(),
                         commandsLoaded = false,
+                        commandsLoading = false,
                         commandExecuting = false,
                         commandExecution = null,
                         commandsError = null,
@@ -3980,6 +4010,7 @@ class AppViewModel(
                         healthText = null,
                         healthOk = null,
                         hostResourceLines = formatHostResources(null).lines,
+                        hostTelemetry = formatHostTelemetry(null),
                         pendingApprovals = emptyList(),
                         approvalsLoading = false,
                         approvalsError = null,
@@ -4052,13 +4083,14 @@ class AppViewModel(
         if (isStandaloneConnection()) return
         viewModelScope.launch {
             val result = container.api.healthLive()
-            val resources = readHostResources()
+            val telemetry = readHostTelemetry()
             if (isStandaloneConnection()) return@launch
             _ui.update {
                 it.copy(
                     healthOk = result.isSuccess,
                     healthText = result.getOrElse { error -> error.message ?: "没能连上这台电脑" },
-                    hostResourceLines = resources.lines,
+                    hostResourceLines = telemetry.summaryLines,
+                    hostTelemetry = telemetry,
                     activityLine = if (result.isSuccess) "已连接" else "未连接。重新连接后再试。",
                 )
             }
@@ -4066,16 +4098,16 @@ class AppViewModel(
     }
 
     /** Reads optional process RSS, CPU, disk, and Go heap. Missing keys stay as dashes. */
-    private suspend fun readHostResources(): HostResourceLines {
+    private suspend fun readHostTelemetry(): HostTelemetry {
         val detail = container.api.healthDetailTimed()
         return detail.getOrNull()?.let { reading ->
             runCatching {
-                hostResourcesFromDetail(
+                hostTelemetryFromDetail(
                     Json { ignoreUnknownKeys = true }.parseToJsonElement(reading.body) as? JsonObject,
                     reading.rttMs,
                 )
-            }.getOrNull()
-        } ?: formatHostResources(null)
+            }.getOrNull() ?: formatHostTelemetry(null, reading.rttMs)
+        } ?: formatHostTelemetry(null)
     }
 
     /**
@@ -6352,9 +6384,16 @@ class AppViewModel(
         if (hostResourceJob?.isActive == true) return
         hostResourceJob = viewModelScope.launch {
             while (isActive && appInForeground && !isStandaloneConnection()) {
-                val lines = readHostResources().lines
+                val telemetry = readHostTelemetry()
                 _ui.update { state ->
-                    if (state.hostResourceLines == lines) state else state.copy(hostResourceLines = lines)
+                    if (state.hostResourceLines == telemetry.summaryLines && state.hostTelemetry == telemetry) {
+                        state
+                    } else {
+                        state.copy(
+                            hostResourceLines = telemetry.summaryLines,
+                            hostTelemetry = telemetry,
+                        )
+                    }
                 }
                 delay(HOST_RESOURCE_INTERVAL_MS)
             }
@@ -7329,6 +7368,20 @@ class AppViewModelFactory(
 }
 internal fun systemBackDestination(destination: AppDestination): AppDestination? =
     if (destination == AppDestination.Chat) null else AppDestination.Chat
+
+internal fun hasActiveDetailBackTarget(
+    destination: AppDestination,
+    selectedTaskId: String?,
+    selectedBackgroundTaskId: String?,
+): Boolean = (destination == AppDestination.Tasks && selectedTaskId != null) ||
+    (destination == AppDestination.Background && selectedBackgroundTaskId != null)
+
+internal fun canHandleSystemBack(
+    destination: AppDestination,
+    selectedTaskId: String?,
+    selectedBackgroundTaskId: String?,
+): Boolean = hasActiveDetailBackTarget(destination, selectedTaskId, selectedBackgroundTaskId) ||
+    systemBackDestination(destination) != null
 
 internal fun sameRuntimeEndpoint(
     a: com.luckyagent.android.data.settings.ClientSettings,

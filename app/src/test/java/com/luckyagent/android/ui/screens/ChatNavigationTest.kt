@@ -5,6 +5,8 @@ import com.luckyagent.android.data.api.TaskSummary
 import com.luckyagent.android.data.api.MemoryEntry
 import com.luckyagent.android.data.api.ToolTraceRecord
 import com.luckyagent.android.ui.AppDestination
+import com.luckyagent.android.ui.canHandleSystemBack
+import com.luckyagent.android.ui.hasActiveDetailBackTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -117,6 +119,44 @@ class ChatNavigationTest {
         val blank = MemoryEntry(content = "keep")
         assertEquals("note-1", memoryCardKey(remembered, 4))
         assertEquals("index-4-${"keep".hashCode()}", memoryCardKey(blank, 4))
+    }
+
+    @Test fun systemBackScopesDetailBackTargetToMatchingDestination() {
+        assertFalse(
+            canHandleSystemBack(
+                destination = AppDestination.Chat,
+                selectedTaskId = "task-1",
+                selectedBackgroundTaskId = "bg-1",
+            ),
+        )
+        assertFalse(
+            hasActiveDetailBackTarget(
+                destination = AppDestination.Tasks,
+                selectedTaskId = null,
+                selectedBackgroundTaskId = "bg-1",
+            ),
+        )
+        assertTrue(
+            canHandleSystemBack(
+                destination = AppDestination.Tasks,
+                selectedTaskId = "task-1",
+                selectedBackgroundTaskId = null,
+            ),
+        )
+        assertTrue(
+            canHandleSystemBack(
+                destination = AppDestination.Background,
+                selectedTaskId = null,
+                selectedBackgroundTaskId = "bg-1",
+            ),
+        )
+        assertTrue(
+            canHandleSystemBack(
+                destination = AppDestination.Settings,
+                selectedTaskId = null,
+                selectedBackgroundTaskId = null,
+            ),
+        )
     }
 
     private fun task(

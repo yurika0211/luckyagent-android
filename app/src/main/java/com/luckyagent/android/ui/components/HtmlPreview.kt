@@ -157,7 +157,6 @@ internal fun InlineHtmlPreview(
         measuredHeightDpForWidth = { measuredHeightDp },
         fallbackHeightDpForWidth = { if (!render) 96f else 140f },
         backgroundColor = if (render && liveContent) paperColor else colors.surfaceAlt,
-        expandButtonTint = if (render && liveContent) CloverLightColors.text else colors.text,
         expandButtonBackground = (if (render && liveContent) paperColor else colors.surfaceAlt).copy(alpha = 0.85f),
         expandContentDescription = "全屏查看 HTML",
         onExpand = { show = true },

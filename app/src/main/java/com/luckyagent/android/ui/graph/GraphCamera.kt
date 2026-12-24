@@ -1,10 +1,19 @@
 package com.luckyagent.android.ui.graph
 
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 data class GraphPoint(val x: Float, val y: Float) {
     val isFinite: Boolean get() = x.isFinite() && y.isFinite()
+}
+
+data class GraphCameraVelocity(val vx: Float = 0f, val vy: Float = 0f) {
+    val isFinite: Boolean get() = vx.isFinite() && vy.isFinite()
+    val isZero: Boolean get() = vx == 0f && vy == 0f
 }
 
 /** Center is in world coordinates; scale is screen pixels per world unit. */
@@ -30,6 +39,79 @@ data class GraphCamera(val center: GraphPoint = GraphPoint(0f, 0f), val scale: F
             ),
             nextScale,
         )
+    }
+
+    /**
+     * Advances screen-space fling velocity for [dtSeconds] using exponential decay.
+     * Velocity stops cleanly when speed drops below [stopThresholdPx] px/s.
+     */
+    fun stepInertia(
+        velocity: GraphCameraVelocity,
+        dtSeconds: Float,
+        width: Float,
+        height: Float,
+        decayPerSec: Float = 0.002f,
+        stopThresholdPx: Float = 18f,
+    ): Pair<GraphCamera, GraphCameraVelocity> {
+        if (!velocity.isFinite || !center.isFinite || !scale.isFinite()) {
+            return this to GraphCameraVelocity()
+        }
+        val dt = dtSeconds.coerceIn(0f, 0.05f)
+        if (dt <= 0f) return this to velocity
+        val speed = hypot(velocity.vx, velocity.vy)
+        if (speed < stopThresholdPx.coerceAtLeast(0f)) {
+            return this to GraphCameraVelocity()
+        }
+        val decay = decayPerSec.coerceIn(1e-6f, 0.99f).pow(dt)
+        val nextVx = velocity.vx * decay
+        val nextVy = velocity.vy * decay
+        val dxScreen = (velocity.vx + nextVx) * 0.5f * dt
+        val dyScreen = (velocity.vy + nextVy) * 0.5f * dt
+        val safeScale = scale.coerceIn(MIN_SCALE, MAX_SCALE)
+        val nextCamera = if (width > 0f && height > 0f) {
+            transform(
+                anchor = GraphPoint(width / 2f, height / 2f),
+                pan = GraphPoint(dxScreen, dyScreen),
+                zoom = 1f,
+                width = width,
+                height = height,
+            )
+        } else {
+            GraphCamera(
+                center = GraphPoint(center.x - dxScreen / safeScale, center.y - dyScreen / safeScale),
+                scale = safeScale,
+            )
+        }
+        val nextSpeed = hypot(nextVx, nextVy)
+        val nextVelocity = if (nextSpeed < stopThresholdPx.coerceAtLeast(0f)) {
+            GraphCameraVelocity()
+        } else {
+            GraphCameraVelocity(nextVx, nextVy)
+        }
+        return nextCamera to nextVelocity
+    }
+
+    /**
+     * Smoothly interpolates toward [target] using a frame-rate independent [halfLifeSec].
+     */
+    fun lerpTowards(
+        target: GraphCamera,
+        dtSeconds: Float,
+        halfLifeSec: Float = 0.14f,
+    ): GraphCamera {
+        if (!center.isFinite || !scale.isFinite() || !target.center.isFinite || !target.scale.isFinite()) {
+            return this
+        }
+        val dt = dtSeconds.coerceIn(0f, 0.05f)
+        if (dt <= 0f) return this
+        val alpha = 1f - 0.5f.pow(dt / halfLifeSec.coerceAtLeast(0.001f))
+        val curScale = scale.coerceIn(MIN_SCALE, MAX_SCALE)
+        val targetScale = target.scale.coerceIn(MIN_SCALE, MAX_SCALE)
+        val nextX = center.x + (target.center.x - center.x) * alpha
+        val nextY = center.y + (target.center.y - center.y) * alpha
+        val nextScale = exp(ln(curScale) + (ln(targetScale) - ln(curScale)) * alpha)
+            .coerceIn(MIN_SCALE, MAX_SCALE)
+        return GraphCamera(GraphPoint(nextX, nextY), nextScale)
     }
 
     companion object {

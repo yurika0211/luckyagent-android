@@ -11,6 +11,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,6 +93,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -266,7 +269,12 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
     // Chat owns a continuous navigation/chat/sessions pager on compact layouts.
     // Other destinations reuse the same full-page navigation beside their content.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 700.dp && maxWidth >= (AppNavRailWidth + MinMainContentWidth)
+        val breakpoints = resolveLayoutBreakpoints(
+            windowWidthDp = maxWidth.value,
+            railWidthDp = AppNavRailWidth.value,
+            minMainWidthDp = MinMainContentWidth.value,
+        )
+        val useRail = breakpoints.useRail
         val navigationOpen = isCompactNavigationOpen(
             useRail = useRail,
             setupRequired = setupRequired,
@@ -299,11 +307,11 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
             }
         }
         PredictiveBackHandler(
-            enabled = !setupRequired && !navigationOpen && (
-                state.destination != AppDestination.Chat ||
-                    state.selectedTaskId != null ||
-                    state.selectedBackgroundTaskId != null
-                ),
+            enabled = !setupRequired && !navigationOpen && canHandleSystemBack(
+                destination = state.destination,
+                selectedTaskId = state.selectedTaskId,
+                selectedBackgroundTaskId = state.selectedBackgroundTaskId,
+            ),
         ) { progress ->
             try {
                 progress.collect { event ->
@@ -319,6 +327,7 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
             state = state,
             vm = vm,
             useRail = useRail,
+            sessionPaneMode = breakpoints.sessionPaneMode,
             setupRequired = setupRequired,
             navigationOpen = navigationOpen,
             openNavigation = if (useRail) null else openNavigation,
@@ -334,6 +343,7 @@ private fun AppScaffold(
     state: AppUiState,
     vm: AppViewModel,
     useRail: Boolean,
+    sessionPaneMode: SessionPaneMode,
     setupRequired: Boolean,
     navigationOpen: Boolean,
     openNavigation: (() -> Unit)?,
@@ -408,29 +418,42 @@ private fun AppScaffold(
             CloverWallpaperBackdrop(state.settings)
             Row(Modifier.fillMaxSize()) {
                 if (useRail && !setupRequired) {
-                    NavigationRail(
+                    Box(
                         modifier = Modifier
-                            .width(AppNavRailWidth)
-                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = surfaceOpacity.drawer))
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
-                            .verticalScroll(rememberScrollState()),
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = surfaceOpacity.drawer),
+                            .fillMaxHeight(),
                     ) {
-                        Spacer(Modifier.height(16.dp))
-                        BrandMark(state.settings.avatarFile, state.settings.avatarVersion, size = 42.dp, corner = 14.dp)
-                        Spacer(Modifier.height(16.dp))
-                        RailDestination(nav(AppDestination.Chat), state, vm)
-                        Text(
-                            "这台电脑",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CloverTheme.colors.textTertiary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                        )
-                        computerNavItems.forEach { RailDestination(it, state, vm) }
-                        Spacer(Modifier.height(12.dp))
-                        RailDestination(nav(AppDestination.Settings), state, vm)
+                        NavigationRail(
+                            modifier = Modifier
+                                .widthIn(min = AppNavRailWidth)
+                                .width(AppNavRailWidth)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            containerColor = Color.Transparent,
+                        ) {
+                            Spacer(Modifier.height(16.dp))
+                            BrandMark(state.settings.avatarFile, state.settings.avatarVersion, size = 42.dp, corner = 14.dp)
+                            Spacer(Modifier.height(16.dp))
+                            RailDestination(nav(AppDestination.Chat), state, vm)
+                            Text(
+                                "这台电脑",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CloverTheme.colors.textTertiary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                            )
+                            computerNavItems.forEach { RailDestination(it, state, vm) }
+                            Spacer(Modifier.height(12.dp))
+                            RailDestination(nav(AppDestination.Settings), state, vm)
+                            Spacer(Modifier.height(12.dp))
+                            HostTelemetryMiniCard(
+                                telemetry = state.hostTelemetry,
+                                compact = true,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
@@ -475,6 +498,7 @@ private fun AppScaffold(
                                         state = state,
                                         vm = vm,
                                         railOccupied = useRail,
+                                        sessionPaneMode = sessionPaneMode,
                                         onOpenSettings = { vm.navigate(AppDestination.Settings) },
                                         navigationContent = if (useRail) null else { onSelect, onClose ->
                                             NavigationPage(state = state, onSelect = onSelect, onClose = onClose)
@@ -759,21 +783,14 @@ private fun NavigationPage(
             )
             computerNavItems.forEach { DrawerNavItem(it, state, onSelect) }
         }
-        Column(
-            Modifier
+        HostTelemetryMiniCard(
+            telemetry = state.hostTelemetry,
+            compact = false,
+            modifier = Modifier
+                .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-        ) {
-            state.hostResourceLines.take(3).forEach { line ->
-                Text(
-                    line,
-                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
-                    color = colors.textTertiary,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-            }
-        }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
         HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)
         Box(
             Modifier
@@ -781,6 +798,102 @@ private fun NavigationPage(
                 .padding(horizontal = 12.dp, vertical = 12.dp),
         ) {
             DrawerNavItem(nav(AppDestination.Settings), state, onSelect)
+        }
+    }
+}
+
+@Composable
+private fun HostTelemetryMiniCard(
+    telemetry: HostTelemetry,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CloverTheme.colors
+    val dotColor = when (telemetry.rttTier) {
+        HostRttTier.Good -> colors.success
+        HostRttTier.Elevated -> colors.warning
+        HostRttTier.Slow -> colors.danger
+        HostRttTier.Unknown -> colors.textTertiary
+    }
+    if (compact) {
+        Surface(
+            modifier = modifier.semantics(mergeDescendants = true) {
+                contentDescription = telemetry.rttLabel
+            },
+            shape = RoundedCornerShape(999.dp),
+            color = colors.surface.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.55f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Text(
+                    text = formatCompactRtt(telemetry.rttMs),
+                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+        }
+        return
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surface.copy(alpha = 0.58f),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.55f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Text(
+                    text = "主机遥测",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = telemetry.rttLabel,
+                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
+                    color = dotColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            telemetry.summaryLines.take(3).forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

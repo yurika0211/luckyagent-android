@@ -3,12 +3,14 @@ package com.luckyagent.android.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -57,6 +59,7 @@ import com.luckyagent.android.ui.BackgroundFilter
 import com.luckyagent.android.ui.components.BackgroundBlackboardCanvas
 import com.luckyagent.android.ui.components.CardTitleRow
 import com.luckyagent.android.ui.components.CloverCard
+import com.luckyagent.android.ui.components.CloverMasterDetailLayout
 import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.components.CloverSegmentedRow
 import com.luckyagent.android.ui.components.EmptyState
@@ -67,6 +70,8 @@ import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.WorkspaceSkeletonList
+import com.luckyagent.android.ui.components.WorkspaceSkeletonStyle
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.graph.localizedBoardPriority
 import com.luckyagent.android.ui.graph.localizedHeartbeatMode
@@ -104,170 +109,247 @@ fun BackgroundScreen(state: AppUiState, vm: AppViewModel) {
         }
     }
     val detail = state.selectedBackgroundTask
+    val activeBgId = state.selectedBackgroundTaskId ?: detail?.task?.id
 
-    Column(
-        Modifier
-            .fillMaxSize(),
-    ) {
-        ScreenHeader(
-            eyebrow = "后台运行",
-            title = if (detail == null) appDestinationTitle(AppDestination.Background) else "后台任务详情",
-            subtitle = if (detail == null) {
-                if (state.backgroundDashboard == null) "正在获取后台状态" else
-                "${state.backgroundDashboard.workers.size} 个执行节点 · ${state.backgroundTasks.size} 项任务" +
-                    if (state.backgroundPolling) " · 自动更新" else ""
-            } else {
-                detail.task.id
-            },
-            onBack = if (detail != null) vm::clearSelectedBackgroundTask else ({ vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) }),
-            actions = {
-                IconButton(onClick = { if (detail == null) vm.refreshBackground() else vm.selectBackgroundTask(detail.task.id) }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新后台黑板")
-                }
-            },
-        )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val useMasterDetail = maxWidth >= 760.dp
+        val showSingleDetailHeader = !useMasterDetail && detail != null
+        val masterDetailSelected = if (useMasterDetail) activeBgId else detail?.task?.id
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader(
+                eyebrow = "后台运行",
+                title = if (showSingleDetailHeader) "后台任务详情" else appDestinationTitle(AppDestination.Background),
+                subtitle = if (showSingleDetailHeader) {
+                    detail!!.task.id
+                } else {
+                    if (state.backgroundDashboard == null) "正在获取后台状态" else
+                        "${state.backgroundDashboard.workers.size} 个执行节点 · ${state.backgroundTasks.size} 项任务" +
+                            if (state.backgroundPolling) " · 自动更新" else ""
+                },
+                onBack = if (showSingleDetailHeader) vm::clearSelectedBackgroundTask else ({ vm.navigate(AppDestination.Chat) }),
+                actions = {
+                    IconButton(onClick = {
+                        if (showSingleDetailHeader) {
+                            vm.selectBackgroundTask(detail!!.task.id)
+                        } else {
+                            vm.refreshBackground()
+                            activeBgId?.let { vm.selectBackgroundTask(it) }
+                        }
+                    }) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新后台黑板")
+                    }
+                },
+            )
 
-        if (detail == null) {
-            BackgroundListContent(state, tasks, vm)
-        } else {
-            BackgroundDetailContent(state, detail.task, vm)
+            CloverMasterDetailLayout(
+                selectedItem = masterDetailSelected,
+                useMasterDetail = useMasterDetail,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                emptyDetailTitle = "选择一个后台任务",
+                emptyDetailBody = "在左侧黑板或任务列表中点选任务，即可查看执行详情、检查点与关联操作。",
+                masterContent = { applyHorizontalInsets ->
+                    BackgroundListContent(
+                        state = state,
+                        tasks = tasks,
+                        vm = vm,
+                        selectedTaskId = activeBgId,
+                        showInlineDetailStatus = !useMasterDetail,
+                        applyHorizontalInsets = applyHorizontalInsets,
+                    )
+                },
+                detailContent = { itemId, applyHorizontalInsets ->
+                    val currentDetail = detail?.takeIf { it.task.id == itemId }
+                    when {
+                        currentDetail != null -> {
+                            BackgroundDetailContent(
+                                state = state,
+                                task = currentDetail.task,
+                                vm = vm,
+                                applyHorizontalInsets = applyHorizontalInsets,
+                            )
+                        }
+                        state.backgroundDetailLoading -> {
+                            WorkspaceSkeletonList(
+                                style = WorkspaceSkeletonStyle.Card,
+                                rows = 3,
+                                contentPadding = rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets),
+                            )
+                        }
+                        state.backgroundDetailError != null -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets)),
+                            ) {
+                                ErrorLine(state.backgroundDetailError, Modifier.padding(horizontal = 0.dp))
+                                LoadFailedState("后台任务详情", { vm.selectBackgroundTask(itemId) })
+                            }
+                        }
+                        detail != null -> {
+                            BackgroundDetailContent(
+                                state = state,
+                                task = detail.task,
+                                vm = vm,
+                                applyHorizontalInsets = applyHorizontalInsets,
+                            )
+                        }
+                    }
+                },
+            )
         }
     }
 }
 
 @Composable
-private fun BackgroundListContent(state: AppUiState, tasks: List<AutonomyTaskSummary>, vm: AppViewModel) {
+private fun BackgroundListContent(
+    state: AppUiState,
+    tasks: List<AutonomyTaskSummary>,
+    vm: AppViewModel,
+    selectedTaskId: String?,
+    showInlineDetailStatus: Boolean,
+    applyHorizontalInsets: Boolean,
+) {
     val colors = CloverTheme.colors
-    val horizontalInsets = LocalContentHorizontalInsets.current
+    val horizontalInsets = if (applyHorizontalInsets) LocalContentHorizontalInsets.current else WindowInsets(0, 0, 0, 0)
     var canvasView by rememberSaveable { mutableStateOf(true) }
     var showFilters by rememberSaveable {
         mutableStateOf(state.backgroundFilter != BackgroundFilter.All || state.backgroundQuery.isNotBlank())
     }
     val hasFilter = state.backgroundFilter != BackgroundFilter.All || state.backgroundQuery.isNotBlank()
-    state.backgroundError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
-    if (state.backgroundDetailLoading && state.selectedBackgroundTask == null) {
-        Text("正在加载任务详情…", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp))
-    }
-    state.backgroundDetailError?.takeIf { state.selectedBackgroundTask == null }?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(horizontalInsets)
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CloverSegmentedRow(
-            options = listOf(true to "画布", false to "列表"),
-            selected = canvasView,
-            onSelect = { canvasView = it },
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = { showFilters = !showFilters }) {
-            Icon(Icons.Outlined.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(if (hasFilter) "筛选中" else "筛选")
+    Column(Modifier.fillMaxSize()) {
+        state.backgroundError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
+        if (showInlineDetailStatus && state.backgroundDetailLoading && state.selectedBackgroundTask == null) {
+            Text("正在加载任务详情…", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp))
         }
-    }
-
-    if (showFilters) {
-        val filters = listOf(
-            BackgroundFilter.All to "全部",
-            BackgroundFilter.Ready to "待处理",
-            BackgroundFilter.Running to "运行中",
-            BackgroundFilter.Blocked to "阻塞",
-            BackgroundFilter.Done to "已完成",
-        )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
+        if (showInlineDetailStatus) {
+            state.backgroundDetailError?.takeIf { state.selectedBackgroundTask == null }?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
+        }
+        Row(
+            Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(horizontalInsets),
+                .windowInsetsPadding(horizontalInsets)
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            items(filters, key = { it.first.name }) { (filter, label) ->
-                FilterChip(
-                    selected = state.backgroundFilter == filter,
-                    onClick = { vm.setBackgroundFilter(filter) },
-                    label = { Text(label) },
-                )
+            CloverSegmentedRow(
+                options = listOf(true to "画布", false to "列表"),
+                selected = canvasView,
+                onSelect = { canvasView = it },
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { showFilters = !showFilters }) {
+                Icon(Icons.Outlined.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (hasFilter) "筛选中" else "筛选")
             }
         }
 
-        CloverSearchField(
-            query = state.backgroundQuery,
-            onQueryChange = vm::updateBackgroundQuery,
-            placeholder = "搜索任务、执行节点或状态",
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(horizontalInsets)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-    }
-
-    if (canvasView) {
-        BackgroundBlackboardCanvas(
-            dashboard = state.backgroundDashboard,
-            tasks = tasks,
-            loading = state.backgroundLoading,
-            onOpenTask = vm::selectBackgroundTask,
-            onOpenSession = vm::openBackgroundSession,
-            modifier = Modifier.fillMaxSize().windowInsetsPadding(horizontalInsets).navigationBarsPadding(),
-        )
-        return
-    }
-
-    when {
-        state.backgroundLoading && state.backgroundDashboard == null -> {
-            Text("正在读取后台任务…", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp))
-        }
-        !state.backgroundLoading && state.backgroundError != null &&
-            state.backgroundDashboard == null && state.backgroundTasks.isEmpty() -> {
-            LoadFailedState("后台任务", vm::refreshBackground, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
-        }
-        !state.backgroundLoading && tasks.isEmpty() && state.backgroundDashboard == null -> {
-            EmptyState(
-                title = if (state.backgroundTasks.isEmpty()) "还没有后台任务" else "没有匹配的后台任务",
-                body = if (state.backgroundTasks.isEmpty()) {
-                    "聊天里交给后台继续的工作会出现在这里。"
-                } else {
-                    "换个筛选条件，或回到聊天继续这一轮。"
-                },
-                modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
-                actionLabel = "回到聊天",
-                onAction = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
-                icon = {
-                    Icon(
-                        Icons.Outlined.HourglassEmpty,
-                        contentDescription = null,
-                        tint = colors.textTertiary,
-                        modifier = Modifier.size(48.dp),
+        if (showFilters) {
+            val filters = listOf(
+                BackgroundFilter.All to "全部",
+                BackgroundFilter.Ready to "待处理",
+                BackgroundFilter.Running to "运行中",
+                BackgroundFilter.Blocked to "阻塞",
+                BackgroundFilter.Done to "已完成",
+            )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(horizontalInsets),
+            ) {
+                items(filters, key = { it.first.name }) { (filter, label) ->
+                    FilterChip(
+                        selected = state.backgroundFilter == filter,
+                        onClick = { vm.setBackgroundFilter(filter) },
+                        label = { Text(label) },
                     )
-                },
-                centered = state.backgroundTasks.isEmpty(),
+                }
+            }
+
+            CloverSearchField(
+                query = state.backgroundQuery,
+                onQueryChange = vm::updateBackgroundQuery,
+                placeholder = "搜索任务、执行节点或状态",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(horizontalInsets)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
-        else -> {
-            LazyColumn(
-                contentPadding = rememberScreenContentPadding(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                item(key = "runtime-overview") {
-                    BackgroundOverview(state, onOpenSettings = { vm.navigate(com.luckyagent.android.ui.AppDestination.Settings) })
-                }
-                item(key = "runtime-workers") { BackgroundWorkers(state, vm) }
-                item(key = "runtime-heartbeat") { BackgroundHeartbeat(state) }
-                if (tasks.isEmpty()) item(key = "empty-tasks") {
-                    Text("当前筛选范围内没有任务。", color = colors.textTertiary, modifier = Modifier.padding(12.dp))
-                }
-                items(tasks, key = { it.id }) { task ->
-                    BackgroundTaskCard(
-                        task,
-                        onClick = { vm.selectBackgroundTask(task.id) },
-                        onOpenSession = task.executionSession()?.let { { vm.openBackgroundSession(it) } },
-                        onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Background, task.id) },
-                    )
+
+        if (canvasView) {
+            BackgroundBlackboardCanvas(
+                dashboard = state.backgroundDashboard,
+                tasks = tasks,
+                loading = state.backgroundLoading,
+                onOpenTask = vm::selectBackgroundTask,
+                onOpenSession = vm::openBackgroundSession,
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(horizontalInsets).navigationBarsPadding(),
+            )
+            return@Column
+        }
+
+        when {
+            state.backgroundLoading && state.backgroundDashboard == null -> {
+                WorkspaceSkeletonList(
+                    style = WorkspaceSkeletonStyle.Card,
+                    rows = 4,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets),
+                )
+            }
+            !state.backgroundLoading && state.backgroundError != null &&
+                state.backgroundDashboard == null && state.backgroundTasks.isEmpty() -> {
+                LoadFailedState("后台任务", vm::refreshBackground, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
+            }
+            !state.backgroundLoading && tasks.isEmpty() && state.backgroundDashboard == null -> {
+                EmptyState(
+                    title = if (state.backgroundTasks.isEmpty()) "还没有后台任务" else "没有匹配的后台任务",
+                    body = if (state.backgroundTasks.isEmpty()) {
+                        "聊天里交给后台继续的工作会出现在这里。"
+                    } else {
+                        "换个筛选条件，或回到聊天继续这一轮。"
+                    },
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
+                    actionLabel = "回到聊天",
+                    onAction = { vm.navigate(AppDestination.Chat) },
+                    icon = {
+                        Icon(
+                            Icons.Outlined.HourglassEmpty,
+                            contentDescription = null,
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(48.dp),
+                        )
+                    },
+                    centered = state.backgroundTasks.isEmpty(),
+                )
+            }
+            else -> {
+                LazyColumn(
+                    contentPadding = rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item(key = "runtime-overview") {
+                        BackgroundOverview(state, onOpenSettings = { vm.navigate(AppDestination.Settings) })
+                    }
+                    item(key = "runtime-workers") { BackgroundWorkers(state, vm) }
+                    item(key = "runtime-heartbeat") { BackgroundHeartbeat(state) }
+                    if (tasks.isEmpty()) item(key = "empty-tasks") {
+                        Text("当前筛选范围内没有任务。", color = colors.textTertiary, modifier = Modifier.padding(12.dp))
+                    }
+                    items(tasks, key = { it.id }) { task ->
+                        BackgroundTaskCard(
+                            task,
+                            selected = task.id == selectedTaskId,
+                            onClick = { vm.selectBackgroundTask(task.id) },
+                            onOpenSession = task.executionSession()?.let { { vm.openBackgroundSession(it) } },
+                            onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Background, task.id) },
+                        )
+                    }
                 }
             }
         }
@@ -384,6 +466,7 @@ private fun BackgroundHeartbeat(state: AppUiState) {
 @Composable
 private fun BackgroundTaskCard(
     task: AutonomyTaskSummary,
+    selected: Boolean = false,
     onClick: () -> Unit,
     onOpenSession: (() -> Unit)? = null,
     onHide: (() -> Unit)? = null,
@@ -400,7 +483,7 @@ private fun BackgroundTaskCard(
             },
         )
     }
-    CloverCard(onClick = onClick) {
+    CloverCard(onClick = onClick, selected = selected) {
         CardTitleRow(
             title = task.title.ifBlank { task.id },
             subtitle = task.id.takeIf { task.title.isNotBlank() },
@@ -444,10 +527,15 @@ private fun BackgroundTaskCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BackgroundDetailContent(state: AppUiState, task: AutonomyTaskDetail, vm: AppViewModel) {
+private fun BackgroundDetailContent(
+    state: AppUiState,
+    task: AutonomyTaskDetail,
+    vm: AppViewModel,
+    applyHorizontalInsets: Boolean = true,
+) {
     val colors = CloverTheme.colors
     LazyColumn(
-        contentPadding = rememberScreenContentPadding(),
+        contentPadding = rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize(),
     ) {

@@ -92,7 +92,6 @@ internal fun MermaidView(source: String, active: Boolean = true) {
         measuredHeightDpForWidth = { measuredHeightDp },
         fallbackHeightDpForWidth = { 160f },
         backgroundColor = colors.surfaceAlt,
-        expandButtonTint = colors.text,
         expandButtonBackground = colors.surfaceElevated.copy(alpha = 0.85f),
         expandContentDescription = "全屏查看流程图",
         onExpand = { expanded = true },

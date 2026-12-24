@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -67,6 +69,7 @@ import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.TaskFilter
 import com.luckyagent.android.ui.components.CardTitleRow
 import com.luckyagent.android.ui.components.CloverCard
+import com.luckyagent.android.ui.components.CloverMasterDetailLayout
 import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.ErrorLine
@@ -76,6 +79,8 @@ import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.WorkspaceSkeletonList
+import com.luckyagent.android.ui.components.WorkspaceSkeletonStyle
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.components.statusChipLabel
 import com.luckyagent.android.ui.theme.CloverTheme
@@ -116,146 +121,221 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
     }
 
     val detail = state.selectedTask
-    Column(
-        Modifier
-            .fillMaxSize(),
-    ) {
-        ScreenHeader(
-            eyebrow = "任务调度",
-            title = if (detail == null) appDestinationTitle(AppDestination.Tasks) else "任务详情",
-            subtitle = if (detail == null) {
-                if (state.taskPolling) "正在跟踪进行中的任务" else "由当前会话衍生的协作任务"
-            } else {
-                detail.root.summary.description.ifBlank { detail.root.summary.id }
-            },
-            onBack = if (detail != null) vm::clearSelectedTask else ({ vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) }),
-            actions = {
-                IconButton(onClick = { if (detail == null) vm.refreshTasks() else vm.selectTask(detail.root.summary.id) }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
-                }
-            },
-        )
+    val activeTaskId = state.selectedTaskId ?: detail?.root?.summary?.id
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val useMasterDetail = maxWidth >= 760.dp
+        val showSingleDetailHeader = !useMasterDetail && detail != null
+        val masterDetailSelected = if (useMasterDetail) activeTaskId else detail?.root?.summary?.id
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader(
+                eyebrow = "任务调度",
+                title = if (showSingleDetailHeader) "任务详情" else appDestinationTitle(AppDestination.Tasks),
+                subtitle = if (showSingleDetailHeader) {
+                    detail!!.root.summary.description.ifBlank { detail.root.summary.id }
+                } else {
+                    if (state.taskPolling) "正在跟踪进行中的任务" else "由当前会话衍生的协作任务"
+                },
+                onBack = if (showSingleDetailHeader) vm::clearSelectedTask else ({ vm.navigate(AppDestination.Chat) }),
+                actions = {
+                    IconButton(onClick = {
+                        if (showSingleDetailHeader) {
+                            vm.selectTask(detail!!.root.summary.id)
+                        } else {
+                            vm.refreshTasks()
+                            activeTaskId?.let { vm.selectTask(it) }
+                        }
+                    }) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
+                    }
+                },
+            )
 
-        if (detail == null) {
-            TaskListContent(state, tasks, vm)
-        } else {
-            TaskDetailContent(state, detail, vm)
+            CloverMasterDetailLayout(
+                selectedItem = masterDetailSelected,
+                useMasterDetail = useMasterDetail,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                emptyDetailTitle = "选择一个任务",
+                emptyDetailBody = "在左侧任务列表中点选任意任务，即可在这里查看进度、步骤与关联对话。",
+                masterContent = { applyHorizontalInsets ->
+                    TaskListContent(
+                        state = state,
+                        tasks = tasks,
+                        vm = vm,
+                        selectedTaskId = activeTaskId,
+                        applyHorizontalInsets = applyHorizontalInsets,
+                    )
+                },
+                detailContent = { itemId, applyHorizontalInsets ->
+                    val currentDetail = detail?.takeIf { it.root.summary.id == itemId }
+                    when {
+                        currentDetail != null -> {
+                            TaskDetailContent(
+                                state = state,
+                                detail = currentDetail,
+                                vm = vm,
+                                applyHorizontalInsets = applyHorizontalInsets,
+                            )
+                        }
+                        state.taskDetailLoading -> {
+                            WorkspaceSkeletonList(
+                                style = WorkspaceSkeletonStyle.Card,
+                                rows = 3,
+                                contentPadding = rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets),
+                            )
+                        }
+                        state.taskDetailError != null -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets)),
+                            ) {
+                                ErrorLine(state.taskDetailError, Modifier.padding(horizontal = 0.dp))
+                                LoadFailedState("任务详情", { vm.selectTask(itemId) })
+                            }
+                        }
+                        detail != null -> {
+                            TaskDetailContent(
+                                state = state,
+                                detail = detail,
+                                vm = vm,
+                                applyHorizontalInsets = applyHorizontalInsets,
+                            )
+                        }
+                    }
+                },
+            )
         }
     }
 }
 
 @Composable
-private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: AppViewModel) {
+private fun TaskListContent(
+    state: AppUiState,
+    tasks: List<TaskSummary>,
+    vm: AppViewModel,
+    selectedTaskId: String?,
+    applyHorizontalInsets: Boolean,
+) {
     val colors = CloverTheme.colors
-    val horizontalInsets = LocalContentHorizontalInsets.current
-    state.tasksError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
+    val horizontalInsets = if (applyHorizontalInsets) LocalContentHorizontalInsets.current else WindowInsets(0, 0, 0, 0)
+    Column(Modifier.fillMaxSize()) {
+        state.tasksError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
 
-    val filters = listOf(
-        TaskFilter.All to "全部",
-        TaskFilter.Active to "进行中",
-        TaskFilter.Completed to "已完成",
-        TaskFilter.Failed to "失败",
-        TaskFilter.Cancelled to "已取消",
-    )
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(horizontalInsets),
-    ) {
-        items(filters, key = { it.first.name }) { (filter, label) ->
-            FilterChip(
-                selected = state.taskFilter == filter,
-                onClick = { vm.setTaskFilter(filter) },
-                label = { Text(label) },
-            )
+        val filters = listOf(
+            TaskFilter.All to "全部",
+            TaskFilter.Active to "进行中",
+            TaskFilter.Completed to "已完成",
+            TaskFilter.Failed to "失败",
+            TaskFilter.Cancelled to "已取消",
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(horizontalInsets),
+        ) {
+            items(filters, key = { it.first.name }) { (filter, label) ->
+                FilterChip(
+                    selected = state.taskFilter == filter,
+                    onClick = { vm.setTaskFilter(filter) },
+                    label = { Text(label) },
+                )
+            }
         }
-    }
 
-    CloverSearchField(
-        query = state.taskQuery,
-        onQueryChange = vm::updateTaskQuery,
-        placeholder = "搜索任务、代理或状态",
-        modifier = Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(horizontalInsets)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+        CloverSearchField(
+            query = state.taskQuery,
+            onQueryChange = vm::updateTaskQuery,
+            placeholder = "搜索任务、代理或状态",
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(horizontalInsets)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
 
-    if (tasks.isNotEmpty()) {
-        TaskOverviewCard(tasks)
-    }
+        if (tasks.isNotEmpty()) {
+            TaskOverviewCard(tasks, horizontalInsets)
+        }
 
-    when {
-        state.tasksLoading && state.tasks.isEmpty() -> {
-            Text("正在读取任务…", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp))
-        }
-        !state.tasksLoading && state.tasksError != null && state.tasks.isEmpty() -> {
-            LoadFailedState("任务", vm::refreshTasks, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
-        }
-        !state.tasksLoading && tasks.isEmpty() -> {
-            EmptyState(
-                title = if (state.tasks.isEmpty()) "还没有任务" else "没有匹配的任务",
-                body = if (state.tasks.isEmpty()) {
-                    "从聊天发出的协作任务会出现在这里。"
-                } else {
-                    "换个筛选条件，或回到聊天继续这一轮。"
-                },
-                modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
-                actionLabel = "回到聊天",
-                onAction = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
-                icon = {
-                    Icon(
-                        Icons.Outlined.AssignmentLate,
-                        contentDescription = null,
-                        tint = colors.textTertiary,
-                        modifier = Modifier.size(48.dp),
-                    )
-                },
-                centered = state.tasks.isEmpty(),
-            )
-        }
-        else -> {
-            LazyColumn(
-                contentPadding = rememberScreenContentPadding(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                val attention = tasks.filter { it.status.taskNeedsAttention() }
-                val running = tasks.filter { it.status.taskIsActive() && !it.status.taskNeedsAttention() }
-                val recent = tasks.filter { !it.status.taskNeedsAttention() && !it.status.taskIsActive() }
-                if (attention.isNotEmpty()) {
-                    item { TaskSectionHeader("需要处理", "受阻或失败的任务") }
-                    items(attention, key = { it.id }) { task ->
-                        TaskSummaryCard(
-                            task,
-                            onClick = { vm.selectTask(task.id) },
-                            onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
-                            onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
+        when {
+            state.tasksLoading && state.tasks.isEmpty() -> {
+                WorkspaceSkeletonList(
+                    style = WorkspaceSkeletonStyle.Card,
+                    rows = 4,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets),
+                )
+            }
+            !state.tasksLoading && state.tasksError != null && state.tasks.isEmpty() -> {
+                LoadFailedState("任务", vm::refreshTasks, Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding())
+            }
+            !state.tasksLoading && tasks.isEmpty() -> {
+                EmptyState(
+                    title = if (state.tasks.isEmpty()) "还没有任务" else "没有匹配的任务",
+                    body = if (state.tasks.isEmpty()) {
+                        "从聊天发出的协作任务会出现在这里。"
+                    } else {
+                        "换个筛选条件，或回到聊天继续这一轮。"
+                    },
+                    modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(16.dp).navigationBarsPadding(),
+                    actionLabel = "回到聊天",
+                    onAction = { vm.navigate(AppDestination.Chat) },
+                    icon = {
+                        Icon(
+                            Icons.Outlined.AssignmentLate,
+                            contentDescription = null,
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(48.dp),
                         )
+                    },
+                    centered = state.tasks.isEmpty(),
+                )
+            }
+            else -> {
+                LazyColumn(
+                    contentPadding = rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    val attention = tasks.filter { it.status.taskNeedsAttention() }
+                    val running = tasks.filter { it.status.taskIsActive() && !it.status.taskNeedsAttention() }
+                    val recent = tasks.filter { !it.status.taskNeedsAttention() && !it.status.taskIsActive() }
+                    if (attention.isNotEmpty()) {
+                        item { TaskSectionHeader("需要处理", "受阻或失败的任务") }
+                        items(attention, key = { it.id }) { task ->
+                            TaskSummaryCard(
+                                task,
+                                selected = task.id == selectedTaskId,
+                                onClick = { vm.selectTask(task.id) },
+                                onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
+                                onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
+                            )
+                        }
                     }
-                }
-                if (running.isNotEmpty()) {
-                    item { TaskSectionHeader("进行中", "正在执行的任务") }
-                    items(running, key = { it.id }) { task ->
-                        TaskSummaryCard(
-                            task,
-                            onClick = { vm.selectTask(task.id) },
-                            onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
-                            onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
-                        )
+                    if (running.isNotEmpty()) {
+                        item { TaskSectionHeader("进行中", "正在执行的任务") }
+                        items(running, key = { it.id }) { task ->
+                            TaskSummaryCard(
+                                task,
+                                selected = task.id == selectedTaskId,
+                                onClick = { vm.selectTask(task.id) },
+                                onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
+                                onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
+                            )
+                        }
                     }
-                }
-                if (recent.isNotEmpty()) {
-                    item { TaskSectionHeader("最近记录", "已完成或已取消的任务") }
-                    items(recent, key = { it.id }) { task ->
-                        TaskSummaryCard(
-                            task,
-                            onClick = { vm.selectTask(task.id) },
-                            onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
-                            onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
-                        )
+                    if (recent.isNotEmpty()) {
+                        item { TaskSectionHeader("最近记录", "已完成或已取消的任务") }
+                        items(recent, key = { it.id }) { task ->
+                            TaskSummaryCard(
+                                task,
+                                selected = task.id == selectedTaskId,
+                                onClick = { vm.selectTask(task.id) },
+                                onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
+                                onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
+                            )
+                        }
                     }
                 }
             }
@@ -264,12 +344,12 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
 }
 
 @Composable
-private fun TaskOverviewCard(tasks: List<TaskSummary>) {
+private fun TaskOverviewCard(tasks: List<TaskSummary>, horizontalInsets: WindowInsets) {
     val colors = CloverTheme.colors
     val attention = tasks.count { it.status.taskNeedsAttention() }
     val active = tasks.count { it.status.taskIsActive() }
     val finished = tasks.count { it.status.equals("completed", ignoreCase = true) }
-    CloverCard(Modifier.windowInsetsPadding(LocalContentHorizontalInsets.current).padding(horizontal = 16.dp, vertical = 4.dp)) {
+    CloverCard(Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text("这一轮概览", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.text)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -303,6 +383,7 @@ private fun TaskSectionHeader(title: String, subtitle: String) {
 @Composable
 private fun TaskSummaryCard(
     task: TaskSummary,
+    selected: Boolean = false,
     onClick: () -> Unit,
     onOpenSession: (() -> Unit)? = null,
     onHide: (() -> Unit)? = null,
@@ -319,7 +400,7 @@ private fun TaskSummaryCard(
             },
         )
     }
-    CloverCard(onClick = onClick) {
+    CloverCard(onClick = onClick, selected = selected) {
         CardTitleRow(
             title = task.description,
             subtitle = task.id,
@@ -379,12 +460,17 @@ private fun TaskSummaryCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TaskDetailContent(state: AppUiState, detail: TaskDetail, vm: AppViewModel) {
+private fun TaskDetailContent(
+    state: AppUiState,
+    detail: TaskDetail,
+    vm: AppViewModel,
+    applyHorizontalInsets: Boolean = true,
+) {
     val colors = CloverTheme.colors
     val root = detail.root
     val summary = root.summary
     LazyColumn(
-        contentPadding = rememberScreenContentPadding(),
+        contentPadding = rememberScreenContentPadding(applyHorizontalInsets = applyHorizontalInsets),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize(),
     ) {

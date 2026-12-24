@@ -85,7 +85,6 @@ internal fun InlineSvgPreview(
         measuredHeightDpForWidth = { w -> frame?.let { svgCardHeight(it, w, viewport) } },
         fallbackHeightDpForWidth = { w -> svgCardHeight(null, w, viewport) },
         backgroundColor = if (!crashed && liveContent) paperColor else colors.surfaceAlt,
-        expandButtonTint = if (!crashed && liveContent) CloverLightColors.text else colors.text,
         expandButtonBackground = (if (!crashed && liveContent) paperColor else colors.surfaceAlt).copy(alpha = 0.85f),
         expandContentDescription = "全屏查看 SVG",
         onExpand = { show = true },

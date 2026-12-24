@@ -14,5 +14,6 @@ class VoiceCaptureButtonTest {
     fun activeRecordingStopsVoiceCapture() {
         assertEquals(VoiceCaptureAction.Stop, voiceCaptureAction(isRecordingVoice = true))
         assertEquals("停止录音", voiceCaptureButtonContentDescription(isRecordingVoice = true))
+        assertEquals("发送语音", voiceCaptureButtonContentDescription(isRecordingVoice = true, voiceLocked = true))
     }
 }

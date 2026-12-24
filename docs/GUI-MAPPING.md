@@ -4,10 +4,11 @@ Source of truth for UX: `lucky-agent/UI/GUI`.
 
 | GUI | Android |
 |-----|---------|
-| `App.tsx` shell / sidebar nav | `LuckyAgentAppRoot`。导航只放「这台电脑」（含服务器配置）；任务、轨迹、记忆和后台黑板从当前会话卡进入。这张卡默认隐藏，由输入栏加号菜单打开 |
-| Chat view + composer + bubbles | `ChatScreen` |
+| `App.tsx` shell / sidebar nav | `LuckyAgentAppRoot` + `LayoutBreakpoints`。支持窄屏三页滑动、`700–899dp` 侧滑覆盖会话抽屉与 `>=900dp` 常驻会话栏；侧边栏底部与导航页展示 `HostTelemetryMiniCard` 主机延迟与资源遥测。导航只放「这台电脑」（含服务器配置）；任务、轨迹、记忆和后台黑板从当前会话卡进入 |
+| Chat view + composer + bubbles | `ChatScreen`（含 `SlashCommandPopup` 与长按/锁定语音胶囊） |
 | Runtime chat affordances | `ChatScreen`。未连接时顶栏让出连接入口；上下文环和 Lucky 控件只在 runtime WebSocket 已连接时显示；待审批固定在输入框上方并提示折叠数量；独立聊天不显示 runtime 控件 |
-| Sessions list / search | `SessionDrawer` / `SessionDrawerRowContent` |
+| Sessions list / search | `SessionDrawer` / `SessionDrawerRowContent`（持久化分组展开状态、相对时间戳、草稿与未读胶囊徽章、`WorkspaceSkeletonList` 骨架屏） |
+| Workspace master-detail & skeletons | `TasksScreen`、`BackgroundScreen`、`CronScreen` 在除去导航栏后的内容区宽度 `>=760dp`（含 `88dp` 侧边导航栏即窗口总宽 `>=848dp`）时启用 `CloverMasterDetailLayout` 主从双栏；各工作区列表初始加载统一使用 `WorkspaceSkeletonList` |
 | WebSocket `/api/v1/ws` | `LuckyAgentWsClient` |
 | `fetchRuntime('/v1/sessions')` | `LuckyAgentApi.listSessions` |
 | Settings (server addr, models…) | `SettingsScreen` overview by default; hosts/tokens/session open via **打开详细设置**。连接状态与导航、聊天共用「未连接 / 连接中 / 已连接 / 正在回复」 |
