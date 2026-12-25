@@ -43,7 +43,9 @@ import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.ionPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -51,10 +53,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
+import org.jsoup.nodes.DataNode
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 internal data class HtmlThemeTokens(
     val isDark: Boolean,
@@ -182,10 +188,39 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
           var lastPatch=null;
           var hasPatch=false;
           var cachedState=undefined;
+          var dragging=false;
+          var lastHeight=0;
+          var timer=null;
           function safeParse(raw){
             if(!raw)return null;
             try{return JSON.parse(raw);}catch(e){return null;}
           }
+          function cloneJson(v){
+            if(v===undefined||v===null)return null;
+            try{return JSON.parse(JSON.stringify(v));}catch(e){return null;}
+          }
+          function isCaptureTarget(t){
+            if(!t||!t.closest)return false;
+            return Boolean(t.closest('input[type="range"],input[type=range],canvas,[data-touch-capture],[data-lucky-drag]'));
+          }
+          function beginTouch(e){
+            if(isCaptureTarget(e.target)){
+              dragging=true;
+              try{if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.setTouchCapture){window.LuckyOpenUiBridge.setTouchCapture(true);}}catch(err){}
+            }
+          }
+          function endTouch(){
+            if(!dragging)return;
+            dragging=false;
+            try{if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.setTouchCapture){window.LuckyOpenUiBridge.setTouchCapture(false);}}catch(err){}
+            scheduleHeight();
+          }
+          document.addEventListener('pointerdown',beginTouch,{passive:true,capture:true});
+          document.addEventListener('touchstart',beginTouch,{passive:true,capture:true});
+          window.addEventListener('pointerup',endTouch,{passive:true,capture:true});
+          window.addEventListener('pointercancel',endTouch,{passive:true,capture:true});
+          window.addEventListener('touchend',endTouch,{passive:true,capture:true});
+          window.addEventListener('touchcancel',endTouch,{passive:true,capture:true});
           window.__luckyOpenUiDispatchPatch=function(patch){
             lastPatch=patch;
             hasPatch=true;
@@ -194,20 +229,46 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
             }
             scheduleHeight();
           };
+          window.__luckyOpenUiFlushState=function(){
+            if(cachedState!==undefined){
+              try{
+                if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.saveState){
+                  window.LuckyOpenUiBridge.saveState(JSON.stringify(cachedState));
+                }
+              }catch(e){}
+            }
+            return true;
+          };
           window.LuckyOpenUi={
             getTheme:function(){return theme?JSON.parse(JSON.stringify(theme)):{};},
+            canSendAction:function(){
+              try{
+                if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.canSendAction){
+                  return Boolean(window.LuckyOpenUiBridge.canSendAction());
+                }
+              }catch(e){}
+              return false;
+            },
             saveState:function(state){
-              cachedState=state===undefined?null:state;
-              var json=JSON.stringify(cachedState);
-              try{if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.saveState){window.LuckyOpenUiBridge.saveState(json);}}catch(e){}
+              var cloned=cloneJson(state);
+              var json=JSON.stringify(cloned);
+              if(typeof json!=='string')return false;
+              try{
+                if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.saveState){
+                  var ok=Boolean(window.LuckyOpenUiBridge.saveState(json));
+                  if(ok)cachedState=cloned;
+                  return ok;
+                }
+              }catch(e){}
+              return false;
             },
             restoreState:function(){
-              if(cachedState!==undefined)return cachedState;
+              if(cachedState!==undefined)return cloneJson(cachedState);
               try{
                 if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.restoreState){
                   var parsed=safeParse(window.LuckyOpenUiBridge.restoreState());
                   cachedState=parsed;
-                  return parsed;
+                  return cloneJson(parsed);
                 }
               }catch(e){}
               return null;
@@ -227,26 +288,52 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
               if(hasPatch){try{fn(lastPatch);}catch(e){}}
             }
           };
-          var lastHeight=0;
-          var timer=null;
           function measureHeight(){
             var b=document.body;if(!b)return 0;
-            var bottom=0;var nodes=b.children;
-            for(var i=0;i<nodes.length;i++){var n=nodes[i];if(n.offsetHeight<=0)continue;bottom=Math.max(bottom,n.offsetTop+n.offsetHeight);}
+            var vh=window.innerHeight||0;
+            var nodes=b.children;
+            var overrides=[];
+            for(var i=0;i<nodes.length;i++){
+              var n=nodes[i];
+              if(!n||!n.style)continue;
+              var sh=n.style.height||'';
+              var cs='';
+              try{cs=window.getComputedStyle?window.getComputedStyle(n).height:'';}catch(e){}
+              if(/100\s*[ds]?vh/i.test(sh)||(vh>0&&n.offsetHeight>=vh-1&&n.children&&n.children.length>0&&cs===vh+'px')){
+                overrides.push([n,sh,n.style.getPropertyPriority('height')]);
+                n.style.setProperty('height','auto','important');
+              }
+            }
+            var bottom=0;
+            for(var j=0;j<nodes.length;j++){
+              var c=nodes[j];
+              if(c.offsetHeight<=0)continue;
+              bottom=Math.max(bottom,c.offsetTop+c.offsetHeight);
+            }
             if(bottom<=0)bottom=b.offsetHeight;
-            return Math.ceil(bottom+8);
+            var pad=0;
+            try{pad=parseFloat(window.getComputedStyle?window.getComputedStyle(b).paddingBottom:'0')||0;}catch(e){}
+            var h=Math.ceil(Math.max(bottom>0?bottom+pad:0,b.offsetHeight));
+            for(var k=0;k<overrides.length;k++){
+              var o=overrides[k];
+              if(o[1])o[0].style.setProperty('height',o[1],o[2]);
+              else o[0].style.removeProperty('height');
+            }
+            return h;
           }
           function reportHeight(){
             timer=null;
+            if(dragging)return;
             var h=measureHeight();
-            if(h>0&&h!==lastHeight&&window.LuckyHtmlBridge&&window.LuckyHtmlBridge.report){
+            if(h>0&&Math.abs(h-lastHeight)>=2&&window.LuckyHtmlBridge&&window.LuckyHtmlBridge.report){
               lastHeight=h;
               window.LuckyHtmlBridge.report(String(h));
             }
           }
           function scheduleHeight(){
-            if(timer!==null)return;
-            timer=setTimeout(reportHeight,90);
+            if(dragging)return;
+            if(timer!==null)clearTimeout(timer);
+            timer=setTimeout(reportHeight,140);
           }
           function attachObservers(){
             if(!document.body)return;
@@ -254,7 +341,7 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
               try{new ResizeObserver(scheduleHeight).observe(document.body);}catch(e){}
             }
             if(typeof MutationObserver!=='undefined'){
-              try{new MutationObserver(scheduleHeight).observe(document.body,{childList:true,subtree:true,attributes:true,characterData:true});}catch(e){}
+              try{new MutationObserver(scheduleHeight).observe(document.body,{childList:true,subtree:true});}catch(e){}
             }
             scheduleHeight();
           }
@@ -280,7 +367,10 @@ internal fun htmlPreviewDocument(
     // The document has an isolated origin; the base only resolves CSS/images and page anchors.
     doc.select("base").remove()
     resolveHtmlUrl(resourceBaseUrl, resourceBaseUrl)?.let { doc.head().prependElement("base").attr("href", htmlResourceBase(it)) }
-    if (doc.selectFirst("meta[name=viewport]") == null) {
+    if (enableOpenUiBridge) {
+        doc.select("meta[name=viewport]").remove()
+        doc.head().prependElement("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1")
+    } else if (doc.selectFirst("meta[name=viewport]") == null) {
         doc.head().prependElement("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1")
     }
     // Page JS may run for DOM/SVG interaction, but must not talk to the network.
@@ -307,13 +397,16 @@ internal fun htmlPreviewDocument(
     if (enableOpenUiBridge) {
         val anchor = doc.head().selectFirst("base")
             ?: doc.head().selectFirst("meta[http-equiv=Content-Security-Policy]")
-        val shim = doc.createElement("script").appendText(openUiBridgeShimScript(themeTokens))
+        val shim = doc.createElement("script").apply {
+            appendChild(DataNode(openUiBridgeShimScript(themeTokens)))
+        }
         if (anchor != null) anchor.after(shim) else doc.head().prependChild(shim)
     }
     val inlineFit = if (inline) {
         // A page written for a full viewport (100vh + flex centering) would otherwise
         // become one screen tall and hide its controls under the message card.
-        "html,body{min-height:0!important;height:auto!important}body{display:block!important}" +
+        "html,body{min-height:0!important;height:auto!important}" +
+            "body{display:block!important;padding-bottom:8px;box-sizing:border-box}" +
             "body *{min-height:0!important}"
     } else ""
     val themeCss = themeTokens?.toCssVariables().orEmpty()
@@ -333,12 +426,20 @@ internal fun htmlPreviewDocument(
  */
 internal const val INLINE_HTML_HEIGHT_JS =
     "(function(){var b=document.body;if(!b)return 0;" +
-        "var bottom=0;var nodes=b.children;" +
-        "for(var i=0;i<nodes.length;i++){var n=nodes[i];" +
-        "if(n.offsetHeight<=0)continue;" +
-        "bottom=Math.max(bottom,n.offsetTop+n.offsetHeight)}" +
+        "var vh=window.innerHeight||0;var nodes=b.children;var ov=[];" +
+        "for(var i=0;i<nodes.length;i++){var n=nodes[i];if(!n||!n.style)continue;" +
+        "var sh=n.style.height||'';var cs='';" +
+        "try{cs=window.getComputedStyle?window.getComputedStyle(n).height:''}catch(e){}" +
+        "if(/100\\s*[ds]?vh/i.test(sh)||(vh>0&&n.offsetHeight>=vh-1&&n.children&&n.children.length>0&&cs===vh+'px')){" +
+        "ov.push([n,sh,n.style.getPropertyPriority('height')]);n.style.setProperty('height','auto','important')}}" +
+        "var bottom=0;" +
+        "for(var j=0;j<nodes.length;j++){var c=nodes[j];if(c.offsetHeight<=0)continue;" +
+        "bottom=Math.max(bottom,c.offsetTop+c.offsetHeight)}" +
         "if(bottom<=0)bottom=b.offsetHeight;" +
-        "return Math.ceil(bottom+8)})()"
+        "var pad=0;try{pad=parseFloat(window.getComputedStyle?window.getComputedStyle(b).paddingBottom:'0')||0}catch(e){}" +
+        "var h=Math.ceil(Math.max(bottom>0?bottom+pad:0,b.offsetHeight));" +
+        "for(var k=0;k<ov.length;k++){var o=ov[k];if(o[1])o[0].style.setProperty('height',o[1],o[2]);else o[0].style.removeProperty('height')}" +
+        "return h})()"
 
 private class HtmlHeightBridge(
     private val onHeight: (Int) -> Unit,
@@ -352,51 +453,88 @@ private class HtmlHeightBridge(
     }
 }
 
-private class LuckyOpenUiBridge(
+internal class LuckyOpenUiBridge(
     private val treeId: String,
     private val nodeId: String,
     private val readState: () -> String?,
-    private val writeState: (String) -> Unit,
-    private val canSendAction: () -> Boolean,
+    private val writeState: (String) -> Boolean,
+    private val canSendActionCheck: () -> Boolean,
+    private val blockReason: () -> String? = { null },
     private val onAction: (OpenUiAction) -> Boolean,
+    private val onNotice: (String) -> Unit = {},
+    private val touchCaptured: AtomicBoolean? = null,
+    private val isMainThread: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() },
+    private val postToMain: (Runnable) -> Boolean = { task -> Handler(Looper.getMainLooper()).post(task) },
 ) {
-    private val main = Handler(Looper.getMainLooper())
     private val dispatching = AtomicBoolean(false)
+
+    @JavascriptInterface
+    fun canSendAction(): Boolean = canSendActionCheck()
+
+    @JavascriptInterface
+    fun setTouchCapture(captured: Boolean) {
+        touchCaptured?.set(captured)
+    }
 
     @JavascriptInterface
     fun restoreState(): String = readState().orEmpty()
 
     @JavascriptInterface
-    fun saveState(raw: String?) {
-        val text = raw?.trim() ?: return
-        if (text.length > 64 * 1024) return
-        writeState(text)
+    fun saveState(raw: String?): Boolean {
+        val text = raw?.trim() ?: return false
+        if (text.toByteArray(Charsets.UTF_8).size > 64 * 1024) return false
+        return writeState(text)
     }
 
     @JavascriptInterface
     fun sendAction(raw: String?): Boolean {
-        if (!canSendAction()) return false
+        if (!canSendActionCheck()) {
+            val reason = blockReason()?.takeIf { it.isNotBlank() } ?: "当前不可提交"
+            postToMain { onNotice(reason) }
+            return false
+        }
         val action = parseWebWidgetAction(raw.orEmpty(), treeId, nodeId) ?: return false
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            if (!dispatching.compareAndSet(false, true)) return false
+        if (!dispatching.compareAndSet(false, true)) return false
+        if (isMainThread()) {
             return try {
                 onAction(action)
             } finally {
                 dispatching.set(false)
             }
         }
-        if (!dispatching.compareAndSet(false, true)) return false
-        val posted = main.post {
+        val latch = CountDownLatch(1)
+        val result = AtomicBoolean(false)
+        val posted = postToMain {
             try {
-                onAction(action)
+                result.set(onAction(action))
             } finally {
                 dispatching.set(false)
+                latch.countDown()
             }
         }
-        if (!posted) dispatching.set(false)
-        return posted
+        if (!posted) {
+            dispatching.set(false)
+            return false
+        }
+        val completed = runCatching { latch.await(1500, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        return completed && result.get()
     }
 }
+
+internal data class OpenUiSandboxDialogConfig(
+    val treeId: String,
+    val nodeId: String,
+    val authBaseUrl: String,
+    val themeTokens: HtmlThemeTokens,
+    val allowExternalImages: Boolean,
+    val dataPatch: JsonElement?,
+    val initialState: JsonElement?,
+    val canSendAction: Boolean,
+    val actionBlockReason: String?,
+    val readWidgetState: (String) -> String?,
+    val writeWidgetState: (String, String) -> Boolean,
+    val onStructuredAction: (OpenUiAction) -> Boolean,
+)
 
 private data class SandboxWebTag(
     var document: String = "",
@@ -404,19 +542,56 @@ private data class SandboxWebTag(
     var lastDispatchedPatch: String? = null,
 )
 
-private fun configureSandboxWebView(view: WebView, zoomable: Boolean) {
+private fun configureSandboxWebView(
+    view: WebView,
+    zoomable: Boolean,
+    touchCaptured: AtomicBoolean? = null,
+) {
     view.setBackgroundColor(0)
     view.settings.javaScriptEnabled = true
     view.settings.allowFileAccess = false
     view.settings.allowContentAccess = false
     view.settings.domStorageEnabled = false
     view.isNestedScrollingEnabled = false
+    val touchSlop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop
+    var downX = 0f
+    var downY = 0f
+    var pastSlop = false
     view.setOnTouchListener { v, event ->
         if (!zoomable) {
-            // A drag belongs to the message list. A tap still reaches the page.
-            v.parent?.requestDisallowInterceptTouchEvent(
-                event.actionMasked != android.view.MotionEvent.ACTION_MOVE,
-            )
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    pastSlop = false
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (!pastSlop) {
+                        if (dx * dx + dy * dy >= touchSlop * touchSlop) {
+                            pastSlop = true
+                        } else {
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                            return@setOnTouchListener false
+                        }
+                    }
+                    val captured = touchCaptured?.get() == true
+                    val canScroll = if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                        v.canScrollHorizontally(if (dx > 0f) -1 else 1)
+                    } else {
+                        v.canScrollVertically(if (dy > 0f) -1 else 1)
+                    }
+                    v.parent?.requestDisallowInterceptTouchEvent(captured || canScroll)
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    pastSlop = false
+                    touchCaptured?.set(false)
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
         }
         false
     }
@@ -485,6 +660,27 @@ private fun handleSandboxUrlOverride(
     return true
 }
 
+private fun dispatchOpenUiPatch(view: WebView, tag: SandboxWebTag, pendingPatch: String?) {
+    if (tag.pageLoaded && pendingPatch != null && tag.lastDispatchedPatch != pendingPatch) {
+        tag.lastDispatchedPatch = pendingPatch
+        view.evaluateJavascript(
+            "window.__luckyOpenUiDispatchPatch&&window.__luckyOpenUiDispatchPatch(JSON.parse(${JsonPrimitive(pendingPatch)}))",
+            null,
+        )
+    }
+}
+
+private suspend fun flushOpenUiWebViewState(view: WebView?) {
+    if (view == null) return
+    withTimeoutOrNull(200L) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            view.evaluateJavascript("window.__luckyOpenUiFlushState&&window.__luckyOpenUiFlushState()") {
+                if (cont.isActive) cont.resume(Unit)
+            }
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun OpenUiHtmlSandbox(
@@ -498,9 +694,11 @@ internal fun OpenUiHtmlSandbox(
     allowExternalImages: Boolean,
     canSendAction: Boolean,
     active: Boolean,
+    streaming: Boolean = false,
+    actionBlockReason: String? = null,
     headers: Map<String, String>,
     readWidgetState: (String) -> String?,
-    writeWidgetState: (String, String) -> Unit,
+    writeWidgetState: (String, String) -> Boolean,
     onStructuredAction: (OpenUiAction) -> Boolean,
     onNotice: (String) -> Unit,
 ) {
@@ -509,13 +707,13 @@ internal fun OpenUiHtmlSandbox(
         Text("无可渲染内容", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         return
     }
-    var showFull by remember(treeId, nodeId, source) { mutableStateOf(false) }
-    var crashed by remember(treeId, nodeId, source) { mutableStateOf(false) }
-    var contentHeight by remember(treeId, nodeId, source) { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var showFull by remember(treeId, nodeId) { mutableStateOf(false) }
+    var crashed by remember(treeId, nodeId) { mutableStateOf(false) }
+    var contentHeight by remember(treeId, nodeId) { mutableIntStateOf(0) }
     val render = inlineHtmlShouldRender(source) && !crashed
     val viewport = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
     val height = if (!render) 56.dp else inlineHtmlCardHeight(contentHeight, viewport).dp
-    val scrolls = render && inlineHtmlCardScrolls(contentHeight, viewport)
     val themeTokens = rememberHtmlThemeTokens()
     val document = remember(source, baseUrl, themeTokens, allowExternalImages) {
         htmlPreviewDocument(
@@ -529,7 +727,7 @@ internal fun OpenUiHtmlSandbox(
     }
     val patchJson = remember(dataPatch) { dataPatch?.toString() }
     val initialStateJson = remember(initialState) { initialState?.toString() }
-    val loader = remember(headers, authBaseUrl, source) { HtmlResourceLoader(headers, authBaseUrl) }
+    val loader = remember(headers, authBaseUrl) { HtmlResourceLoader(headers, authBaseUrl) }
     DisposableEffect(loader) { onDispose { loader.close() } }
 
     val currentBase by rememberUpdatedState(baseUrl)
@@ -538,6 +736,7 @@ internal fun OpenUiHtmlSandbox(
     val currentPatchJson by rememberUpdatedState(patchJson)
     val currentInitialStateJson by rememberUpdatedState(initialStateJson)
     val currentCanSendAction by rememberUpdatedState(canSendAction)
+    val currentBlockReason by rememberUpdatedState(actionBlockReason)
     val currentReadState by rememberUpdatedState(readWidgetState)
     val currentWriteState by rememberUpdatedState(writeWidgetState)
     val currentOnAction by rememberUpdatedState(onStructuredAction)
@@ -545,22 +744,38 @@ internal fun OpenUiHtmlSandbox(
     val currentOnHeight by rememberUpdatedState<(Int) -> Unit> { measured -> contentHeight = measured }
     val currentOnCrash by rememberUpdatedState { crashed = true }
 
-    val heightBridge = remember(treeId, nodeId, source) {
+    val touchCaptured = remember(treeId, nodeId) { AtomicBoolean(false) }
+    val heightBridge = remember(treeId, nodeId) {
         HtmlHeightBridge { measured -> currentOnHeight(measured) }
     }
-    val openUiBridge = remember(treeId, nodeId, source) {
+    val openUiBridge = remember(treeId, nodeId) {
         LuckyOpenUiBridge(
             treeId = treeId,
             nodeId = nodeId,
             readState = { currentReadState(nodeId)?.takeIf { it.isNotBlank() } ?: currentInitialStateJson },
             writeState = { raw -> currentWriteState(nodeId, raw) },
-            canSendAction = { currentCanSendAction },
+            canSendActionCheck = { currentCanSendAction },
+            blockReason = { currentBlockReason },
             onAction = { action ->
                 val sent = currentOnAction(action)
-                if (!sent) currentOnNotice("无法发给模型")
+                if (!sent) currentOnNotice(currentBlockReason ?: "无法发给模型")
                 sent
             },
+            onNotice = { msg -> currentOnNotice(msg) },
+            touchCaptured = touchCaptured,
         )
+    }
+
+    val shouldMountWebView = render && !streaming && active && !showFull
+    var webViewMounted by remember(treeId, nodeId) { mutableStateOf(shouldMountWebView) }
+    var webViewRef by remember(treeId, nodeId) { mutableStateOf<WebView?>(null) }
+    LaunchedEffect(shouldMountWebView) {
+        if (shouldMountWebView) {
+            webViewMounted = true
+        } else if (webViewMounted) {
+            flushOpenUiWebViewState(webViewRef)
+            webViewMounted = false
+        }
     }
 
     if (!render) {
@@ -576,22 +791,31 @@ internal fun OpenUiHtmlSandbox(
                 }
             }
         }
-    } else if (!active) {
-        Spacer(Modifier.fillMaxWidth().height(height))
-    } else {
+    } else if (streaming) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(height)
-                .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.surfaceAlt)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text("互动内容生成中…", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        }
+    } else if (!active && !webViewMounted) {
+        Spacer(Modifier.fillMaxWidth().height(height))
+    } else if (webViewMounted) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(height),
         ) {
             AndroidView(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (scrolls) Modifier.height(contentHeight.dp) else Modifier.fillMaxHeight()),
+                modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     WebView(context).apply {
-                        configureSandboxWebView(this, zoomable = false)
+                        configureSandboxWebView(this, zoomable = false, touchCaptured = touchCaptured)
                         addJavascriptInterface(heightBridge, "LuckyHtmlBridge")
                         addJavascriptInterface(openUiBridge, "LuckyOpenUiBridge")
                         webViewClient = object : WebViewClient() {
@@ -603,18 +827,10 @@ internal fun OpenUiHtmlSandbox(
 
                             override fun onPageFinished(view: WebView, url: String) {
                                 val tag = view.tag as? SandboxWebTag
-                                val pendingPatch = currentPatchJson
                                 if (tag != null) {
                                     tag.pageLoaded = true
-                                    if (pendingPatch != null && tag.lastDispatchedPatch != pendingPatch) {
-                                        tag.lastDispatchedPatch = pendingPatch
-                                        view.evaluateJavascript(
-                                            "window.__luckyOpenUiDispatchPatch&&window.__luckyOpenUiDispatchPatch(JSON.parse(${JsonPrimitive(pendingPatch)}))",
-                                            null,
-                                        )
-                                    }
+                                    dispatchOpenUiPatch(view, tag, currentPatchJson)
                                 }
-                                view.evaluateJavascript("LuckyHtmlBridge.report(String($INLINE_HTML_HEIGHT_JS))", null)
                             }
 
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -624,9 +840,11 @@ internal fun OpenUiHtmlSandbox(
                                 return true
                             }
                         }
+                        webViewRef = this
                     }
                 },
                 update = { view ->
+                    webViewRef = view
                     view.onResume()
                     view.visibility = android.view.View.VISIBLE
                     val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
@@ -636,21 +854,39 @@ internal fun OpenUiHtmlSandbox(
                         tag.pageLoaded = false
                         tag.lastDispatchedPatch = null
                         view.loadDataWithBaseURL(HTML_PREVIEW_ORIGIN, document, "text/html", null, null)
-                    } else if (tag.pageLoaded && pendingPatch != null && tag.lastDispatchedPatch != pendingPatch) {
-                        tag.lastDispatchedPatch = pendingPatch
-                        view.evaluateJavascript(
-                            "window.__luckyOpenUiDispatchPatch&&window.__luckyOpenUiDispatchPatch(JSON.parse(${JsonPrimitive(pendingPatch)}))",
-                            null,
-                        )
+                    } else {
+                        dispatchOpenUiPatch(view, tag, pendingPatch)
                     }
                 },
                 onRelease = { view ->
+                    if (webViewRef === view) webViewRef = null
                     view.stopLoading()
                     view.onPause()
                     view.destroy()
                 },
             )
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        flushOpenUiWebViewState(webViewRef)
+                        showFull = true
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.surfaceAlt.copy(alpha = 0.85f)),
+            ) {
+                Icon(
+                    Icons.Outlined.OpenInFull,
+                    contentDescription = "全屏查看",
+                    tint = colors.text,
+                )
+            }
         }
+    } else {
+        Spacer(Modifier.fillMaxWidth().height(height))
     }
 
     if (showFull) {
@@ -658,6 +894,20 @@ internal fun OpenUiHtmlSandbox(
             source = source,
             baseUrl = baseUrl,
             headers = headers,
+            sandboxConfig = OpenUiSandboxDialogConfig(
+                treeId = treeId,
+                nodeId = nodeId,
+                authBaseUrl = authBaseUrl,
+                themeTokens = themeTokens,
+                allowExternalImages = allowExternalImages,
+                dataPatch = dataPatch,
+                initialState = initialState,
+                canSendAction = canSendAction,
+                actionBlockReason = actionBlockReason,
+                readWidgetState = { id -> currentReadState(id) },
+                writeWidgetState = { id, raw -> currentWriteState(id, raw) },
+                onStructuredAction = { action -> currentOnAction(action) },
+            ),
             onDismiss = { showFull = false },
             onRenderCrashed = { crashed = true },
         )
@@ -721,17 +971,14 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
             .height(height)
             .clip(shape)
             .background(if (render && !show) paperColor else colors.surfaceAlt)
-            .border(1.dp, colors.border, shape)
-            .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+            .border(1.dp, colors.border, shape),
     ) {
         if (render && !show) {
             HtmlPageView(
                 source = source,
                 baseUrl = baseUrl,
                 loader = loader,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (scrolls) Modifier.height(contentHeight.dp) else Modifier.fillMaxHeight()),
+                modifier = Modifier.fillMaxSize(),
                 visible = true,
                 zoomable = false,
                 onContentHeight = { contentHeight = it },
@@ -778,6 +1025,9 @@ internal fun HtmlPreviewCard(source: String, baseUrl: String, headers: Map<Strin
     InlineHtmlPreview(source = source, baseUrl = baseUrl, headers = headers)
 }
 
+internal fun resolveDialogAuthBaseUrl(sandboxAuthBaseUrl: String?, fallbackBaseUrl: String): String =
+    sandboxAuthBaseUrl ?: fallbackBaseUrl
+
 /** One full-page viewer used by both fenced HTML and file attachments. */
 @Composable
 internal fun HtmlPreviewDialog(
@@ -786,14 +1036,17 @@ internal fun HtmlPreviewDialog(
     title: String = "HTML 预览",
     baseUrl: String = "",
     headers: Map<String, String> = emptyMap(),
+    sandboxConfig: OpenUiSandboxDialogConfig? = null,
     onDownload: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onRenderCrashed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var attempt by remember { mutableIntStateOf(0) }
-    val loader = remember(headers, baseUrl, source, uri, attempt) { HtmlResourceLoader(headers, baseUrl) }
+    val authBase = resolveDialogAuthBaseUrl(sandboxConfig?.authBaseUrl, baseUrl)
+    val loader = remember(headers, authBase, source, uri, attempt) { HtmlResourceLoader(headers, authBase) }
     DisposableEffect(loader) { onDispose { loader.close() } }
     var content by remember(source, uri) { mutableStateOf(source) }
     var resourceBase by remember(source, uri, baseUrl) { mutableStateOf(if (source != null) "" else resolveHtmlUrl(uri.orEmpty(), baseUrl) ?: "") }
@@ -801,6 +1054,17 @@ internal fun HtmlPreviewDialog(
     var showSource by remember { mutableStateOf(false) }
     var renderFailed by remember(source, uri) { mutableStateOf<String?>(null) }
     var saved by remember { mutableStateOf<String?>(null) }
+    var dialogWebView by remember { mutableStateOf<WebView?>(null) }
+    val dismissWithFlush: () -> Unit = {
+        if (sandboxConfig != null && dialogWebView != null) {
+            scope.launch {
+                flushOpenUiWebViewState(dialogWebView)
+                onDismiss()
+            }
+        } else {
+            onDismiss()
+        }
+    }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { target ->
         if (target != null) scope.launch {
             saved = runCatching { withContext(Dispatchers.IO) {
@@ -829,56 +1093,84 @@ internal fun HtmlPreviewDialog(
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "无法加载 HTML" }
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = dismissWithFlush, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "关闭 HTML 预览") }
-                    Text(title, modifier = Modifier.weight(1f).padding(vertical = 14.dp), maxLines = 1)
-                    IconButton(enabled = content != null || onDownload != null, onClick = {
-                        if (onDownload != null) onDownload() else save.launch("LuckyAgent.html")
-                    }) { Icon(Icons.Outlined.Download, "下载 HTML") }
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !showSource, onClick = { showSource = false }, label = { Text("预览") })
-                    FilterChip(selected = showSource, onClick = { showSource = true }, label = { Text("源码") })
-                }
-                saved?.let { Text(it, Modifier.padding(12.dp)) }
-                when {
-                    error != null -> Column(Modifier.padding(16.dp)) {
-                        Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { attempt++ }) { Text("重试") }
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        IconButton(onClick = dismissWithFlush) { Icon(Icons.Outlined.Close, "关闭 HTML 预览") }
+                        Text(title, modifier = Modifier.weight(1f).padding(vertical = 14.dp), maxLines = 1)
+                        IconButton(enabled = content != null || onDownload != null, onClick = {
+                            if (onDownload != null) onDownload() else save.launch("LuckyAgent.html")
+                        }) { Icon(Icons.Outlined.Download, "下载 HTML") }
                     }
-                    content == null -> CircularProgressIndicator(Modifier.padding(24.dp))
-                    else -> Box(Modifier.fillMaxWidth().weight(1f)) {
-                        if (renderFailed != null && !showSource) {
-                            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
-                                Text(renderFailed.orEmpty(), color = MaterialTheme.colorScheme.error)
-                                Spacer(Modifier.height(8.dp))
-                                HtmlSourceText(content.orEmpty(), source != null)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !showSource, onClick = { showSource = false }, label = { Text("预览") })
+                        FilterChip(
+                            selected = showSource,
+                            onClick = {
+                                if (!showSource && sandboxConfig != null && dialogWebView != null) {
+                                    scope.launch {
+                                        flushOpenUiWebViewState(dialogWebView)
+                                        showSource = true
+                                    }
+                                } else {
+                                    showSource = true
+                                }
+                            },
+                            label = { Text("源码") },
+                        )
+                    }
+                    saved?.let { Text(it, Modifier.padding(12.dp)) }
+                    when {
+                        error != null -> Column(Modifier.padding(16.dp)) {
+                            Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { attempt++ }) { Text("重试") }
+                        }
+                        content == null -> CircularProgressIndicator(Modifier.padding(24.dp))
+                        else -> Box(Modifier.fillMaxWidth().weight(1f)) {
+                            if (renderFailed != null && !showSource) {
+                                Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
+                                    Text(renderFailed.orEmpty(), color = MaterialTheme.colorScheme.error)
+                                    Spacer(Modifier.height(8.dp))
+                                    HtmlSourceText(content.orEmpty(), source != null)
+                                }
+                            } else if (!showSource) {
+                                val surfaceColor = if (sandboxConfig?.themeTokens?.isDark == true) {
+                                    ionPalette(true).surface
+                                } else {
+                                    CloverLightColors.surface
+                                }
+                                Box(Modifier.fillMaxSize().background(surfaceColor)) {
+                                    HtmlPageView(
+                                        source = content.orEmpty(),
+                                        baseUrl = resourceBase.ifBlank { baseUrl },
+                                        loader = loader,
+                                        modifier = Modifier.fillMaxSize(),
+                                        visible = true,
+                                        zoomable = sandboxConfig == null,
+                                        sandboxConfig = sandboxConfig,
+                                        onNotice = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                                        onWebViewReady = { dialogWebView = it },
+                                        onRenderCrashed = {
+                                            renderFailed = HTML_RENDER_CRASH_MESSAGE
+                                            onRenderCrashed()
+                                        },
+                                    )
+                                }
                             }
-                        } else if (!showSource) {
-                            Box(Modifier.fillMaxSize().background(CloverLightColors.surface)) {
-                                HtmlPageView(
-                                    content.orEmpty(),
-                                    resourceBase,
-                                    loader,
-                                    Modifier.fillMaxSize(),
-                                    visible = true,
-                                    onRenderCrashed = {
-                                        renderFailed = HTML_RENDER_CRASH_MESSAGE
-                                        onRenderCrashed()
-                                    },
-                                )
+                            if (showSource) Surface(Modifier.fillMaxSize()) {
+                                Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
+                                    HtmlSourceText(content.orEmpty(), source != null)
+                                }
                             }
                         }
-                        if (showSource) Surface(Modifier.fillMaxSize()) {
-                            Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
-                                HtmlSourceText(content.orEmpty(), source != null)
-                            }
-                        }
                     }
                 }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(12.dp),
+                )
             }
         }
     }
@@ -893,17 +1185,64 @@ private fun HtmlPageView(
     modifier: Modifier,
     visible: Boolean,
     zoomable: Boolean = true,
+    sandboxConfig: OpenUiSandboxDialogConfig? = null,
+    onNotice: (String) -> Unit = {},
+    onWebViewReady: (WebView?) -> Unit = {},
     onContentHeight: ((Int) -> Unit)? = null,
     onRenderCrashed: () -> Unit = {},
 ) {
-    val document = remember(source, baseUrl, zoomable) { htmlPreviewDocument(source, baseUrl, inline = !zoomable) }
+    val document = remember(
+        source,
+        baseUrl,
+        zoomable,
+        sandboxConfig?.themeTokens,
+        sandboxConfig?.allowExternalImages,
+        sandboxConfig != null,
+    ) {
+        htmlPreviewDocument(
+            source = source,
+            resourceBaseUrl = baseUrl,
+            inline = !zoomable && sandboxConfig == null,
+            themeTokens = sandboxConfig?.themeTokens,
+            allowExternalImages = sandboxConfig?.allowExternalImages == true,
+            enableOpenUiBridge = sandboxConfig != null,
+        )
+    }
     val currentBase by rememberUpdatedState(baseUrl)
     val currentLoader by rememberUpdatedState(loader)
+    val currentSandbox by rememberUpdatedState(sandboxConfig)
+    val currentPatchJson by rememberUpdatedState(sandboxConfig?.dataPatch?.toString())
+    val currentInitialStateJson by rememberUpdatedState(sandboxConfig?.initialState?.toString())
+    val currentOnNotice by rememberUpdatedState(onNotice)
     val reportHeight by rememberUpdatedState(onContentHeight)
     val reportCrash by rememberUpdatedState(onRenderCrashed)
-    val measureHeight = onContentHeight != null
+    val measureHeight = onContentHeight != null && sandboxConfig == null
+    val touchCaptured = remember(sandboxConfig?.treeId, sandboxConfig?.nodeId) { AtomicBoolean(false) }
     val bridge = remember {
         HtmlHeightBridge { height -> reportHeight?.invoke(height) }
+    }
+    val openUiBridge = remember(sandboxConfig?.treeId, sandboxConfig?.nodeId) {
+        sandboxConfig?.let { initial ->
+            LuckyOpenUiBridge(
+                treeId = initial.treeId,
+                nodeId = initial.nodeId,
+                readState = {
+                    currentSandbox?.readWidgetState?.invoke(initial.nodeId)?.takeIf { it.isNotBlank() }
+                        ?: currentInitialStateJson
+                },
+                writeState = { raw -> currentSandbox?.writeWidgetState?.invoke(initial.nodeId, raw) ?: false },
+                canSendActionCheck = { currentSandbox?.canSendAction == true },
+                blockReason = { currentSandbox?.actionBlockReason },
+                onAction = { action ->
+                    val cfg = currentSandbox ?: return@LuckyOpenUiBridge false
+                    val sent = cfg.onStructuredAction(action)
+                    if (!sent) currentOnNotice(cfg.actionBlockReason ?: "无法发给模型")
+                    sent
+                },
+                onNotice = { msg -> currentOnNotice(msg) },
+                touchCaptured = touchCaptured,
+            )
+        }
     }
     fun WebView.reportContentHeight() {
         if (!measureHeight) return
@@ -913,19 +1252,33 @@ private fun HtmlPageView(
         )
     }
     AndroidView(modifier = modifier, factory = { context -> WebView(context).apply {
-        configureSandboxWebView(this, zoomable = zoomable)
+        configureSandboxWebView(this, zoomable = zoomable, touchCaptured = if (sandboxConfig != null) touchCaptured else null)
         if (measureHeight) addJavascriptInterface(bridge, "LuckyHtmlBridge")
+        if (openUiBridge != null) addJavascriptInterface(openUiBridge, "LuckyOpenUiBridge")
         webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                interceptSandboxResource(request, currentBase, currentLoader, allowExternalImages = false)
+                interceptSandboxResource(
+                    request,
+                    currentBase,
+                    currentLoader,
+                    allowExternalImages = currentSandbox?.allowExternalImages == true,
+                )
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 handleSandboxUrlOverride(view, request, currentBase)
 
             override fun onPageFinished(view: WebView, url: String) {
-                // Once, after layout. A 250ms full-tree rescan on every cell kept
-                // historical previews busy after they had already settled.
-                view.reportContentHeight()
+                if (currentSandbox != null) {
+                    val tag = view.tag as? SandboxWebTag
+                    if (tag != null) {
+                        tag.pageLoaded = true
+                        dispatchOpenUiPatch(view, tag, currentPatchJson)
+                    }
+                } else {
+                    // Once, after layout. A 250ms full-tree rescan on every cell kept
+                    // historical previews busy after they had already settled.
+                    view.reportContentHeight()
+                }
             }
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
@@ -935,7 +1288,9 @@ private fun HtmlPageView(
                 return true
             }
         }
+        onWebViewReady(this)
     } }, update = { view ->
+        onWebViewReady(view)
         // Hidden means the fullscreen viewer owns this page. Pause the inline
         // instance so two WebViews are not running the same document.
         if (visible) {
@@ -945,12 +1300,25 @@ private fun HtmlPageView(
             view.onPause()
             view.visibility = android.view.View.INVISIBLE
         }
-        val loaded = view.tag as? String
-        if (loaded != document) {
-            view.tag = document
-            view.loadDataWithBaseURL(HTML_PREVIEW_ORIGIN, document, "text/html", null, null)
+        if (currentSandbox != null) {
+            val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
+            if (tag.document != document) {
+                tag.document = document
+                tag.pageLoaded = false
+                tag.lastDispatchedPatch = null
+                view.loadDataWithBaseURL(HTML_PREVIEW_ORIGIN, document, "text/html", null, null)
+            } else {
+                dispatchOpenUiPatch(view, tag, currentPatchJson)
+            }
+        } else {
+            val loaded = view.tag as? String
+            if (loaded != document) {
+                view.tag = document
+                view.loadDataWithBaseURL(HTML_PREVIEW_ORIGIN, document, "text/html", null, null)
+            }
         }
     }, onRelease = { view ->
+        onWebViewReady(null)
         view.stopLoading()
         view.onPause()
         view.destroy()

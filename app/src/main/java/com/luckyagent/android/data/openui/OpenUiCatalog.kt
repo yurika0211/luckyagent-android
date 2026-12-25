@@ -107,9 +107,22 @@ fun OpenUiDelta.keepCatalog(): OpenUiDelta {
     return copy(nodes = kept)
 }
 
+private val dataPatchKeys = setOf("data_patch", "dataPatch", "data")
+
+private const val OPEN_UI_NODE_KEY_SEP = "\u0000"
+
+fun openUiNodeKey(treeId: String, nodeId: String): String = "${treeId.trim()}$OPEN_UI_NODE_KEY_SEP${nodeId.trim()}"
+
+fun openUiNodeKeyMatchesTree(key: String, treeId: String): Boolean {
+    val tid = treeId.trim()
+    if (tid.isEmpty()) return false
+    return key == tid || key.startsWith("$tid$OPEN_UI_NODE_KEY_SEP")
+}
+
 /**
  * Merges an incoming `patch = true` delta into this tree by node `id`,
- * shallow-merging `props` while preserving untouched `html`/`markup`.
+ * shallow-merging `props` while preserving untouched `html`/`markup` and
+ * clearing stale `data_patch` aliases when a new patch arrives.
  */
 fun OpenUiDelta.mergePatch(incoming: OpenUiDelta): OpenUiDelta {
     if (!incoming.patch) return incoming
@@ -125,10 +138,16 @@ fun OpenUiDelta.mergePatch(incoming: OpenUiDelta): OpenUiDelta {
                 add(existing)
             } else {
                 seen += existing.id
+                val hasNewDataPatch = dataPatchKeys.any { k ->
+                    patchNode.props[k]?.let { it !is JsonNull } == true
+                }
                 val mergedProps = buildJsonObject {
-                    existing.props.forEach { (k, v) -> put(k, v) }
+                    existing.props.forEach { (k, v) ->
+                        if (hasNewDataPatch && k in dataPatchKeys) return@forEach
+                        put(k, v)
+                    }
                     patchNode.props.forEach { (k, v) ->
-                        if ((k == "html" || k == "markup") && v is JsonNull) return@forEach
+                        if (v is JsonNull) return@forEach
                         put(k, v)
                     }
                 }
@@ -263,11 +282,14 @@ fun OpenUiNode.htmlSource(): String = props.string("html") ?: props.string("mark
 
 fun OpenUiNode.htmlBaseUrl(): String = props.string("base_url") ?: props.string("baseUrl") ?: ""
 
+private fun JsonObject.firstNonNull(vararg keys: String): JsonElement? =
+    keys.firstNotNullOfOrNull { key -> this[key]?.takeUnless { it is JsonNull } }
+
 fun OpenUiNode.htmlDataPatch(): JsonElement? =
-    (props["data_patch"] ?: props["dataPatch"] ?: props["data"])?.takeUnless { it is JsonNull }
+    props.firstNonNull("data_patch", "dataPatch", "data")
 
 fun OpenUiNode.htmlInitialState(): JsonElement? =
-    (props["initial_state"] ?: props["initialState"])?.takeUnless { it is JsonNull }
+    props.firstNonNull("initial_state", "initialState")
 
 fun OpenUiNode.htmlAllowExternalImages(): Boolean =
     props.bool("allow_external_images") ?: props.bool("allowExternalImages") ?: false
@@ -283,15 +305,52 @@ fun OpenUiNode.actionsVariant(): String =
 fun OpenUiNode.actionsSingleUse(): Boolean =
     props.bool("single_use") ?: props.bool("singleUse") ?: (actionsVariant() == "quick_reply")
 
+data class OpenUiActionItem(
+    val id: String,
+    val label: String,
+    val hint: String = "",
+    val selected: Boolean = false,
+)
+
+fun OpenUiNode.actionItems(maxItems: Int = Int.MAX_VALUE): List<OpenUiActionItem> {
+    if (type != "Actions") return emptyList()
+    val items = props["items"] as? JsonArray ?: return emptyList()
+    val limit = maxItems.coerceAtLeast(0)
+    val baseId = id.ifBlank { "action" }
+    return items.asSequence().take(limit).mapIndexedNotNull { index, el ->
+        when (el) {
+            is JsonObject -> {
+                val explicitId = el.string("id")?.trim().orEmpty()
+                val explicitLabel = (el.string("label") ?: el.string("text") ?: el.string("title"))?.trim().orEmpty()
+                if (explicitId.isEmpty() && explicitLabel.isEmpty()) return@mapIndexedNotNull null
+                val resolvedId = explicitId.ifEmpty { "$baseId:$index" }
+                val resolvedLabel = explicitLabel.ifEmpty { resolvedId }
+                val hint = (el.string("description") ?: el.string("detail")).orEmpty()
+                OpenUiActionItem(
+                    id = resolvedId,
+                    label = resolvedLabel,
+                    hint = hint,
+                    selected = el.bool("selected") == true,
+                )
+            }
+            is JsonPrimitive -> {
+                val text = el.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapIndexedNotNull null
+                OpenUiActionItem(
+                    id = "$baseId:$index",
+                    label = text,
+                )
+            }
+            else -> null
+        }
+    }.toList()
+}
+
 fun OpenUiNode.actionsPreselectedId(): String? {
     props.string("selected_id")?.let { return it }
     props.string("selectedId")?.let { return it }
     props.string("selected")?.let { return it }
-    val items = props["items"] as? JsonArray ?: return null
-    return items.firstNotNullOfOrNull { el ->
-        val obj = el as? JsonObject ?: return@firstNotNullOfOrNull null
-        if (obj.bool("selected") == true) obj.string("id") ?: obj.string("label") else null
-    }
+    return actionItems().firstOrNull { it.selected }?.id
 }
 
 fun openUiActionsInteractive(

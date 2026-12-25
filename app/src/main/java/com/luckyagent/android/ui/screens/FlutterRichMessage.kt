@@ -9,7 +9,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import com.luckyagent.android.data.api.SocketState
 import com.luckyagent.android.data.openui.OpenUiNode
+import com.luckyagent.android.data.openui.actionItems
 import com.luckyagent.android.data.openui.actionsPreselectedId
 import com.luckyagent.android.data.openui.actionsSingleUse
 import com.luckyagent.android.data.openui.canSendAction
@@ -17,6 +19,7 @@ import com.luckyagent.android.data.openui.caption
 import com.luckyagent.android.data.openui.heading
 import com.luckyagent.android.data.openui.listItems
 import com.luckyagent.android.data.openui.openUiActionsInteractive
+import com.luckyagent.android.data.openui.openUiNodeKey
 import com.luckyagent.android.data.openui.tableGrid
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
@@ -168,24 +171,32 @@ private fun OpenUiNode.property(name: String): String? = (props[name] as? JsonPr
 
 internal data class RichChoice(val id: String, val label: String, val hint: String)
 
-internal fun OpenUiNode.richChoices(): List<RichChoice> {
-    if (type != "Actions") return emptyList()
-    return (props["items"] as? JsonArray).orEmpty().take(MaxOptions).mapNotNull { item ->
-        val obj = item as? JsonObject ?: return@mapNotNull null
-        fun get(key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull
-        val actionId = get("id") ?: id
-        if (actionId.isBlank()) return@mapNotNull null
-        RichChoice(actionId, get("label") ?: actionId, get("description") ?: get("detail") ?: "")
+internal fun OpenUiNode.richChoices(): List<RichChoice> =
+    actionItems(MaxOptions).map { RichChoice(it.id, it.label, it.hint) }
+
+private fun ChatBubble.isOpenUiTurnBoundary(): Boolean =
+    role.equals("user", ignoreCase = true) || openUi?.nodes?.isNotEmpty() == true
+
+internal fun historicalOpenUiBubbleIds(bubbles: List<ChatBubble>): Set<String> {
+    if (bubbles.isEmpty()) return emptySet()
+    var seenLaterTurnBoundary = false
+    val historical = HashSet<String>()
+    for (i in bubbles.indices.reversed()) {
+        val b = bubbles[i]
+        if (seenLaterTurnBoundary && b.openUi?.nodes?.isNotEmpty() == true && b.id.isNotBlank()) {
+            historical += b.id
+        }
+        if (b.isOpenUiTurnBoundary()) {
+            seenLaterTurnBoundary = true
+        }
     }
+    return historical
 }
 
 internal fun isHistoricalBubbleTurn(bubbles: List<ChatBubble>, bubbleId: String): Boolean {
     val index = bubbles.indexOfFirst { it.id == bubbleId }
     if (index < 0) return false
-    return bubbles.subList(index + 1, bubbles.size).any { later ->
-        later.role.equals("user", ignoreCase = true) ||
-            (later.role.equals("assistant", ignoreCase = true) && !later.isIntermediate)
-    }
+    return bubbles.subList(index + 1, bubbles.size).any { it.isOpenUiTurnBoundary() }
 }
 
 internal fun OpenUiNode.richDisplay(
@@ -221,7 +232,7 @@ internal fun OpenUiNode.richDisplay(
                 )
             })
             put("enabled", enabled)
-            put("more", (props["items"] as? JsonArray)?.size?.let { it > MaxOptions } ?: false)
+            put("more", actionItems(MaxOptions + 1).size > MaxOptions)
         }
         "Table" -> {
             put("type", type)
@@ -333,13 +344,14 @@ internal fun rememberFlutterRichMessage(
             bubble.contentTruncated || document?.needsFullReader == true || (streaming && text.length > MaxBody)))
         put("streaming", bubble.streaming)
         var units = MaxCardUnits
+        val wsConnected = state.socketState == SocketState.Connected || state.socketState == SocketState.Running
         val isHistoricalTurn = isHistoricalBubbleTurn(state.bubbles, bubble.id)
         val inFlight = tree?.treeId != null && tree.treeId in state.openUiInFlightTreeIds
         put("nodes", nodes.mapIndexed { index, node ->
             val projectedCard = node.richDisplay(
                 index = index,
-                selected = tree?.treeId?.let(state.openUiSelection::get),
-                canAct = !bubble.streaming && tree?.state != "streaming",
+                selected = tree?.treeId?.let { tid -> state.openUiSelection[openUiNodeKey(tid, node.id)] },
+                canAct = !bubble.streaming && tree?.state != "streaming" && wsConnected,
                 treeState = tree?.state ?: "complete",
                 isHistoricalTurn = isHistoricalTurn,
                 inFlight = inFlight,
@@ -422,16 +434,17 @@ internal fun rememberFlutterRichMessage(
                         }
                     }
                     "richChoice" -> {
-                        if (latest.streaming || tree.state == "streaming") return@action
+                        val wsConnected = current.socketState == SocketState.Connected || current.socketState == SocketState.Running
+                        if (latest.streaming || tree.state == "streaming" || !wsConnected) return@action
                         val historical = isHistoricalBubbleTurn(current.bubbles, latest.id)
                         val inFlight = tree.treeId in current.openUiInFlightTreeIds
-                        val selectedId = current.openUiSelection[tree.treeId] ?: node.actionsPreselectedId()
+                        val selectedId = current.openUiSelection[openUiNodeKey(tree.treeId, node.id)] ?: node.actionsPreselectedId()
                         if (!openUiActionsInteractive(tree.state, historical, selectedId, node.actionsSingleUse(), inFlight)) {
                             return@action
                         }
                         val option = args.getOrNull(1)?.toIntOrNull() ?: return@action
                         val choice = node.richChoices().getOrNull(option) ?: return@action
-                        vm.sendOpenUiAction(tree.treeId, choice.id, choice.label)
+                        vm.sendOpenUiAction(tree.treeId, node.id, choice.id, choice.label)
                     }
                 }
             }

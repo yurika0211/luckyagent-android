@@ -22,6 +22,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -481,25 +482,7 @@ class LuckyAgentWsClient internal constructor(
                 commitEventCursorInternal(connection, env)
             }
             if (isCurrent(connection)) {
-                when (env.type) {
-                    "stream_chunk", "assistant_delta", "delta", "chunk", "ui_delta",
-                    "tool_call", "tool", "running", "status", "reasoning", "approval",
-                    -> {
-                        val stateHint = (env.data as? JsonObject)
-                            ?.get("state")
-                            ?.let { (it as? JsonPrimitive)?.content }
-                        _state.value = when (stateHint) {
-                            "connected", "idle", "completed", "cancelled" -> SocketState.Connected
-                            "error" -> SocketState.Error
-                            else -> SocketState.Running
-                        }
-                    }
-                    "stream_end", "final", "done", "chat_done", "assistant_message" -> {
-                        _state.value = SocketState.Connected
-                    }
-                    "error" -> _state.value = SocketState.Error
-                    "cancel", "cancelled" -> _state.value = SocketState.Connected
-                }
+                socketStateForInboundFrame(env)?.let { _state.value = it }
             }
             _events.tryEmit(
                 WsEvent(
@@ -631,12 +614,22 @@ class LuckyAgentWsClient internal constructor(
         widgetId: String,
         values: Map<String, String> = emptyMap(),
         chart: com.luckyagent.android.data.openui.OpenUiAction? = null,
-    ): Boolean {
-        val connection = connectionFor(sessionId) ?: return false
+    ): Boolean = sendUiActionHandle(sessionId, treeId, widgetId, values, chart, trackLease = false) != null
+
+    fun sendUiActionHandle(
+        sessionId: String?,
+        treeId: String,
+        widgetId: String,
+        values: Map<String, String> = emptyMap(),
+        chart: com.luckyagent.android.data.openui.OpenUiAction? = null,
+        trackLease: Boolean = true,
+    ): WsChatHandle? {
+        val connection = connectionFor(sessionId) ?: return null
+        val outboundId = chart?.actionId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
         val payload = json.encodeToString(
             UIActionOutbound.serializer(),
             UIActionOutbound(
-                id = chart?.actionId?.ifBlank { null } ?: UUID.randomUUID().toString(),
+                id = outboundId,
                 sessionId = connection.config.sessionId,
                 data = UIActionOutboundData(
                     treeId = treeId,
@@ -652,12 +645,14 @@ class LuckyAgentWsClient internal constructor(
             ),
         )
         synchronized(connection) {
-            if (connection.readiness.value != SocketState.Connected) return false
-            val ws = connection.socketRef.get() ?: return false
-            val sent = ws.send(payload)
-            if (sent) connection.touch()
-            return sent
+            if (connection.readiness.value != SocketState.Connected) return null
+            val ws = connection.socketRef.get() ?: return null
+            if (!ws.send(payload)) return null
+            connection.touch()
+            if (trackLease) connection.leases += 1
         }
+        if (trackLease && isCurrent(connection)) _state.value = SocketState.Running
+        return WsChatHandle(connection.id, connection.config.sessionId, outboundId, ownsLease = trackLease)
     }
 
     fun sendLucky(sessionId: String, action: String): Boolean {
@@ -879,4 +874,37 @@ class LuckyAgentWsClient internal constructor(
             return null
         }
     }
+}
+
+internal fun socketStateForInboundFrame(env: WsEnvelope): SocketState? = when (env.type) {
+    "ui_delta" -> {
+        val stateHint = (env.data as? JsonObject)
+            ?.get("state")
+            ?.let { (it as? JsonPrimitive)?.contentOrNull }
+            ?.trim()
+            ?.lowercase()
+        when (stateHint) {
+            "complete", "completed", "waiting_input", "connected", "idle", "cancelled" -> SocketState.Connected
+            "error" -> SocketState.Error
+            else -> SocketState.Running
+        }
+    }
+    "stream_chunk", "assistant_delta", "delta", "chunk",
+    "tool_call", "tool", "running", "status", "reasoning", "approval",
+    -> {
+        val stateHint = (env.data as? JsonObject)
+            ?.get("state")
+            ?.let { (it as? JsonPrimitive)?.contentOrNull }
+            ?.trim()
+            ?.lowercase()
+        when (stateHint) {
+            "connected", "idle", "completed", "cancelled" -> SocketState.Connected
+            "error" -> SocketState.Error
+            else -> SocketState.Running
+        }
+    }
+    "stream_end", "final", "done", "chat_done", "assistant_message" -> SocketState.Connected
+    "error" -> SocketState.Error
+    "cancel", "cancelled" -> SocketState.Connected
+    else -> null
 }

@@ -19,6 +19,8 @@ import com.luckyagent.android.data.openui.OpenUiDelta
 import com.luckyagent.android.data.openui.asOpenUiDelta
 import com.luckyagent.android.data.openui.chartApplyErrorFor
 import com.luckyagent.android.data.openui.mergePatch
+import com.luckyagent.android.data.openui.openUiNodeKey
+import com.luckyagent.android.data.openui.openUiNodeKeyMatchesTree
 import com.luckyagent.android.data.notification.CronPopup
 import com.luckyagent.android.data.notification.RuntimeNoticeKind
 import com.luckyagent.android.data.notification.RuntimeNoticePolicy
@@ -537,10 +539,12 @@ data class AppUiState(
     /** Segments accepted locally but not yet acknowledged by the runtime collector. */
     val luckyPending: List<LuckyPendingSegment> = emptyList(),
     val snackbarMessage: String? = null,
-    /** Widget id chosen on an OpenUI tree, keyed by tree id. */
+    /** Widget id chosen on an OpenUI node, keyed by openUiNodeKey(treeId, nodeId). */
     val openUiSelection: Map<String, String> = emptyMap(),
     /** OpenUI tree ids whose action send is currently in flight. */
     val openUiInFlightTreeIds: Set<String> = emptySet(),
+    /** Server error for a chart Apply, keyed by openUiNodeKey(treeId, nodeId). */
+    val openUiChartErrors: Map<String, String> = emptyMap(),
     /** Server error for a chart Apply that is still on the last good picture. */
     val openUiChartError: String? = null,
     val appearanceBusy: Boolean = false,
@@ -681,6 +685,7 @@ class AppViewModel(
 
     private val activeRuns = mutableMapOf<String, LinkedHashMap<String, ActiveRun>>()
     private val foregroundRequestIds = mutableMapOf<String, String>()
+    private val openUiActionRequestIds = mutableMapOf<String, OpenUiActionRequest>()
     private var appInForeground = false
     private var updateDownloadJob: Job? = null
     private var attachmentNoticeJob: Job? = null
@@ -862,6 +867,7 @@ class AppViewModel(
         turnUserOrdinal = null
         resetAssistantStream()
         toolStepIndex.clear()
+        openUiActionRequestIds.clear()
         _ui.update {
             clearOpenUiOnEndpointChange(
                 it.copy(
@@ -1075,10 +1081,12 @@ class AppViewModel(
                     val foreground = isForegroundEvent(event)
                     when (env.type) {
                         "ui_delta" -> {
-                            if (!foreground) return@collect
+                            val reqId = eventRequestId(event)
                             val tree = env.data.asOpenUiDelta() ?: return@collect
-                            if (tree.nodes.isEmpty()) return@collect
-                            attachOpenUi(tree)
+                            if (!shouldAcceptOpenUiDelta(event.sessionId, currentSessionId(), foreground, reqId, tree, openUiActionRequestIds)) {
+                                return@collect
+                            }
+                            attachOpenUi(tree, reqId)
                         }
                         "stream_chunk", "assistant_delta", "delta", "chunk" -> {
                             if (!foreground) return@collect
@@ -1090,6 +1098,11 @@ class AppViewModel(
                             val requestId = terminalRequestId(event)
                             val visibleTurn = hasVisibleTurn(event.sessionId)
                             val terminalForeground = isForegroundEvent(event, requestId)
+                            if (isConcurrentOpenUiTerminal(requestId, event.sessionId, terminalForeground, openUiActionRequestIds)) {
+                                completeRun(event, requestId)
+                                settleOpenUiActions(event.sessionId, requestId, failed = false)
+                                return@collect
+                            }
                             if (!terminalFrameShouldSettle(visibleTurn, requestId)) {
                                 val piece = extractFullResponse(env.data) ?: extractText(env.data)
                                 if (!piece.isNullOrBlank()) {
@@ -1102,6 +1115,7 @@ class AppViewModel(
                                 return@collect
                             }
                             if (!completeRun(event, requestId) && !visibleTurn) return@collect
+                            settleOpenUiActions(event.sessionId, requestId, failed = false)
                             finishOutboundRequest(event.sessionId, requestId, success = true)
                             val piece = extractFullResponse(env.data) ?: extractText(env.data)
                             val attachments = distinctMedia(extractAttachments(env.data))
@@ -1131,14 +1145,19 @@ class AppViewModel(
                             val requestId = terminalRequestId(event)
                             val visibleTurn = hasVisibleTurn(event.sessionId)
                             val terminalForeground = isForegroundEvent(event, requestId)
+                            if (isConcurrentOpenUiTerminal(requestId, event.sessionId, terminalForeground, openUiActionRequestIds)) {
+                                completeRun(event, requestId)
+                                settleOpenUiActions(event.sessionId, requestId, failed = true)
+                                return@collect
+                            }
                             if (!completeRun(event, requestId) && !visibleTurn) return@collect
+                            settleOpenUiActions(event.sessionId, requestId, failed = true)
                             finishOutboundRequest(event.sessionId, requestId, success = true)
                             if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
                                 finishAssistant(null)
                                 _ui.update {
                                     it.copy(
                                         isResponding = false,
-                                        openUiInFlightTreeIds = emptySet(),
                                         activityLine = "已取消。可以重新发送这一条。",
                                         liveSummary = null,
                                         processNotice = "已取消",
@@ -1155,10 +1174,13 @@ class AppViewModel(
                         "error" -> {
                             val requestId = terminalRequestId(event)
                             val msg = errorText(env)
-                            if (event.sessionId == currentSessionId() &&
-                                chartApplyErrorFor(requestId, foregroundRequestIds[event.sessionId], msg) != null
-                            ) {
-                                failOpenUiChart(msg)
+                            if (isConcurrentOpenUiTerminal(requestId, event.sessionId, foreground, openUiActionRequestIds)) {
+                                completeRun(event, requestId)
+                                val settled = settleOpenUiActions(event.sessionId, requestId, failed = true)
+                                if (event.sessionId == currentSessionId() && settled?.isChartApply == true) {
+                                    failOpenUiChart(msg, settled.selectionKey)
+                                }
+                                return@collect
                             }
                             val matched = completeRun(event, requestId)
                             val visibleStuck = !matched &&
@@ -1182,6 +1204,10 @@ class AppViewModel(
                                 failInFlightOutbound(event.sessionId, msg)
                                 return@collect
                             }
+                            val settled = settleOpenUiActions(event.sessionId, requestId, failed = true)
+                            if (event.sessionId == currentSessionId() && settled?.isChartApply == true) {
+                                failOpenUiChart(msg, settled.selectionKey)
+                            }
                             finishOutboundRequest(event.sessionId, requestId, success = false, error = msg)
                             if (foreground || visibleStuck) {
                                 finishInterruptedAssistant()
@@ -1196,7 +1222,6 @@ class AppViewModel(
                                     it.copy(
                                         activityLine = "请求失败 · ${failureNextStep(msg)}",
                                         isResponding = false,
-                                        openUiInFlightTreeIds = emptySet(),
                                         liveSummary = null,
                                         processNotice = "请求失败",
                                         progressSteps = it.progressSteps.map { step ->
@@ -1245,7 +1270,13 @@ class AppViewModel(
                                     val requestId = terminalRequestId(event)
                                     val visibleTurn = hasVisibleTurn(event.sessionId)
                                     val terminalForeground = isForegroundEvent(event, requestId)
+                                    if (isConcurrentOpenUiTerminal(requestId, event.sessionId, terminalForeground, openUiActionRequestIds)) {
+                                        completeRun(event, requestId)
+                                        settleOpenUiActions(event.sessionId, requestId, failed = false)
+                                        return@collect
+                                    }
                                     if (!completeRun(event, requestId) && !visibleTurn) return@collect
+                                    settleOpenUiActions(event.sessionId, requestId, failed = false)
                                     finishOutboundRequest(event.sessionId, requestId, success = true)
                                     scheduleAutoSessionTitle(event.sessionId, requestId, null)
                                     if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
@@ -1842,6 +1873,7 @@ class AppViewModel(
 
     private fun failStaleRun(sessionId: String, requestId: String, idleFor: Long) {
         if (!completeRun(sessionId, requestId)) return
+        settleOpenUiActions(sessionId, requestId, failed = true)
         val stale = idleFor >= RUN_STALL_HARD_LIMIT_MS
         val message = if (stale) {
             "服务端超过 ${RUN_STALL_HARD_LIMIT_MS / 60_000} 分钟没有回应。"
@@ -2594,27 +2626,100 @@ class AppViewModel(
     }
 
 
-    private fun attachOpenUi(tree: OpenUiDelta) {
+    private fun registerOpenUiActionRun(handle: WsChatHandle, request: OpenUiActionRequest) {
+        val wasRunning = activeRuns[handle.sessionId]?.isNotEmpty() == true
+        openUiActionRequestIds[handle.requestId] = request
+        inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+        registerRun(handle)
+        if (!wasRunning) {
+            foregroundRequestIds[handle.sessionId] = handle.requestId
+            if (handle.sessionId == currentSessionId()) {
+                resetAssistantStream()
+                currentTurnId = "turn-${System.currentTimeMillis()}"
+                anchorForegroundTurn()
+            }
+        }
+    }
+
+    private fun settleOpenUiActions(
+        sessionId: String,
+        requestId: String? = null,
+        extraTreeId: String? = null,
+        failed: Boolean = false,
+    ): OpenUiActionRequest? {
+        if (sessionId != currentSessionId()) {
+            val (_, settled) = settleOpenUiActionsInState(
+                state = _ui.value,
+                requests = openUiActionRequestIds,
+                sessionId = sessionId,
+                requestId = requestId,
+                extraTreeId = extraTreeId,
+                failed = failed,
+            )
+            return settled
+        }
+        var settled: OpenUiActionRequest? = null
+        _ui.update { state ->
+            val (nextState, primary) = settleOpenUiActionsInState(
+                state = state,
+                requests = openUiActionRequestIds,
+                sessionId = sessionId,
+                requestId = requestId,
+                extraTreeId = extraTreeId,
+                failed = failed,
+            )
+            settled = primary
+            nextState
+        }
+        return settled
+    }
+
+    private fun attachOpenUi(tree: OpenUiDelta, requestId: String? = null) {
+        val sessionId = currentSessionId()
         val updatedBubbles = attachOpenUiDeltaToBubbles(_ui.value.bubbles, tree)
         if (updatedBubbles != null) {
-            _ui.update {
-                it.copy(
-                    bubbles = updatedBubbles,
-                    openUiInFlightTreeIds = it.openUiInFlightTreeIds - tree.treeId,
+            _ui.update { it.copy(bubbles = updatedBubbles) }
+            if (!tree.state.equals("streaming", ignoreCase = true)) {
+                settleOpenUiActions(
+                    sessionId = sessionId,
+                    requestId = requestId,
+                    extraTreeId = tree.treeId,
+                    failed = false,
                 )
             }
             return
         }
         val currentPending = pendingOpenUi
-        pendingOpenUi = if (tree.patch && currentPending != null &&
-            pendingOpenUiTurnId == currentTurnId && currentPending.treeId == tree.treeId
-        ) {
-            currentPending.mergePatch(tree)
+        if (tree.nodes.isEmpty()) {
+            if (currentPending != null &&
+                pendingOpenUiTurnId == currentTurnId &&
+                tree.treeId.isNotBlank() &&
+                currentPending.treeId == tree.treeId
+            ) {
+                pendingOpenUi = if (tree.patch) {
+                    currentPending.mergePatch(tree)
+                } else {
+                    currentPending.copy(state = tree.state.ifBlank { currentPending.state }, patch = false)
+                }
+            }
         } else {
-            tree
+            pendingOpenUi = if (tree.patch && currentPending != null &&
+                pendingOpenUiTurnId == currentTurnId && currentPending.treeId == tree.treeId
+            ) {
+                currentPending.mergePatch(tree)
+            } else {
+                tree
+            }
+            pendingOpenUiTurnId = currentTurnId
         }
-        pendingOpenUiTurnId = currentTurnId
-        _ui.update { it.copy(openUiInFlightTreeIds = it.openUiInFlightTreeIds - tree.treeId) }
+        if (!tree.state.equals("streaming", ignoreCase = true)) {
+            settleOpenUiActions(
+                sessionId = sessionId,
+                requestId = requestId,
+                extraTreeId = tree.treeId,
+                failed = false,
+            )
+        }
     }
 
     /** Hands the waiting tree to the answer bubble, once, inside its own turn. */
@@ -2691,7 +2796,6 @@ class AppViewModel(
             st.copy(
                 bubbles = updated,
                 isResponding = false,
-                openUiInFlightTreeIds = emptySet(),
                 liveSummary = null,
                 processNotice = null,
             )
@@ -3267,57 +3371,85 @@ class AppViewModel(
             toolOutput = bubble.toolOutput,
         )
 
-    fun readOpenUiWidgetState(treeId: String, widgetId: String): String? =
-        openUiWidgetStateStore.read(currentSessionId(), treeId, widgetId)
+    fun readOpenUiWidgetState(
+        treeId: String,
+        widgetId: String,
+        sessionId: String = currentSessionId(),
+    ): String? = openUiWidgetStateStore.read(sessionId, treeId, widgetId)
 
-    fun writeOpenUiWidgetState(treeId: String, widgetId: String, stateJson: String): Boolean =
-        openUiWidgetStateStore.write(currentSessionId(), treeId, widgetId, stateJson)
+    fun writeOpenUiWidgetState(
+        treeId: String,
+        widgetId: String,
+        stateJson: String,
+        sessionId: String = currentSessionId(),
+    ): Boolean = openUiWidgetStateStore.write(sessionId, treeId, widgetId, stateJson)
 
     fun sendOpenUiAction(treeId: String, widgetId: String, label: String) {
-        if (treeId.isBlank() || widgetId.isBlank()) return
+        sendOpenUiAction(treeId, widgetId, widgetId, label)
+    }
+
+    fun sendOpenUiAction(treeId: String, nodeId: String, widgetId: String, label: String) {
+        if (treeId.isBlank() || nodeId.isBlank() || widgetId.isBlank()) return
         if (treeId in _ui.value.openUiInFlightTreeIds) return
-        val previous = _ui.value.openUiSelection[treeId]
+        val sessionId = currentSessionId()
+        val selectionKey = openUiNodeKey(treeId, nodeId)
+        val previous = _ui.value.openUiSelection[selectionKey]
         _ui.update {
             it.copy(
-                openUiSelection = it.openUiSelection + (treeId to widgetId),
+                openUiSelection = it.openUiSelection + (selectionKey to widgetId),
                 openUiInFlightTreeIds = it.openUiInFlightTreeIds + treeId,
             )
         }
         val values = if (label.isBlank()) emptyMap() else mapOf("label" to label)
-        val sent = container.wsClient.sendUiAction(currentSessionId(), treeId, widgetId, values)
-        if (!sent) {
+        val handle = container.wsClient.sendUiActionHandle(sessionId, treeId, widgetId, values)
+        if (handle == null) {
             _ui.update { state ->
                 val next = state.openUiSelection.toMutableMap()
-                if (previous == null) next.remove(treeId) else next[treeId] = previous
+                if (previous == null) next.remove(selectionKey) else next[selectionKey] = previous
                 state.copy(
                     openUiSelection = next,
                     openUiInFlightTreeIds = state.openUiInFlightTreeIds - treeId,
                     snackbarMessage = "无法发送选项，请检查连接",
                 )
             }
+            return
         }
+        registerOpenUiActionRun(
+            handle = handle,
+            request = OpenUiActionRequest(
+                sessionId = handle.sessionId,
+                treeId = treeId,
+                selectionKey = selectionKey,
+                previousSelection = previous,
+                isChartApply = false,
+            ),
+        )
     }
 
     fun sendOpenUiStructuredAction(action: OpenUiAction): Boolean {
         if (action.treeId.isBlank() || action.widgetId.isBlank()) return false
         if (action.treeId in _ui.value.openUiInFlightTreeIds) return false
+        val sessionId = currentSessionId()
         _ui.update { it.copy(openUiInFlightTreeIds = it.openUiInFlightTreeIds + action.treeId) }
-        val sent = container.wsClient.sendUiAction(
-            currentSessionId(),
+        val handle = container.wsClient.sendUiActionHandle(
+            sessionId,
             action.treeId,
             action.widgetId,
             action.values,
             action,
         )
-        if (!sent) {
-            _ui.update {
-                it.copy(
-                    openUiInFlightTreeIds = it.openUiInFlightTreeIds - action.treeId,
-                    snackbarMessage = "无法发给模型",
-                )
-            }
+        if (handle == null) {
+            _ui.update { it.copy(openUiInFlightTreeIds = it.openUiInFlightTreeIds - action.treeId) }
             return false
         }
+        registerOpenUiActionRun(
+            handle = handle,
+            request = OpenUiActionRequest(
+                sessionId = handle.sessionId,
+                treeId = action.treeId,
+                isChartApply = false,
+            ),
+        )
         return true
     }
 
@@ -3329,19 +3461,31 @@ class AppViewModel(
         chart: com.luckyagent.android.data.openui.OpenUiAction? = null,
     ): Boolean {
         if (treeId.isBlank() || widgetId.isBlank()) return false
-        val sent = container.wsClient.sendUiAction(currentSessionId(), treeId, widgetId, values, chart)
-        if (!sent) {
-            _ui.update { it.copy(snackbarMessage = "无法发给模型") }
-            return false
+        val sessionId = currentSessionId()
+        val key = openUiNodeKey(treeId, widgetId)
+        val handle = container.wsClient.sendUiActionHandle(sessionId, treeId, widgetId, values, chart)
+            ?: return false
+        registerOpenUiActionRun(
+            handle = handle,
+            request = OpenUiActionRequest(
+                sessionId = handle.sessionId,
+                treeId = treeId,
+                selectionKey = key,
+                isChartApply = true,
+            ),
+        )
+        _ui.update {
+            it.copy(
+                openUiChartError = null,
+                openUiChartErrors = it.openUiChartErrors - key,
+            )
         }
-        _ui.update { it.copy(openUiChartError = null) }
         return true
     }
 
     /** A chart Apply failed on the server. The last picture stays; the form reopens. */
-    fun failOpenUiChart(message: String) {
-        val text = message.trim().ifBlank { "计算失败" }
-        _ui.update { it.copy(openUiChartError = text) }
+    fun failOpenUiChart(message: String, selectionKey: String? = null) {
+        _ui.update { state -> failOpenUiChartInState(state, message, selectionKey) }
     }
 
     fun notifyCopied() {
@@ -4040,8 +4184,8 @@ class AppViewModel(
                 prev.connectionMode != next.connectionMode ||
                 prev.activeRuntimeEndpointId != next.activeRuntimeEndpointId
         if (endpointChanged) {
-            openUiWidgetStateStore.clearAll()
-            _ui.update { it.copy(openUiInFlightTreeIds = emptySet()) }
+            openUiActionRequestIds.clear()
+            _ui.update { clearOpenUiOnEndpointChange(it, openUiWidgetStateStore) }
         }
         val connectionModeChanged = prev.connectionMode != next.connectionMode
         val settingsChanged =
@@ -4083,9 +4227,10 @@ class AppViewModel(
                 historyCountConfirmed = false
                 resetAssistantStream()
                 toolStepIndex.clear()
+                openUiActionRequestIds.clear()
                 container.wsClient.disconnect()
                 _ui.update {
-                    it.copy(
+                    clearOpenUiState(it).copy(
                         bubbles = emptyList(),
                         historyLoading = false,
                         historyLoadingMore = false,
@@ -4363,6 +4508,7 @@ class AppViewModel(
         if (leaving != target && !keepWorkCard) clearFocusedWorkCard()
         resetAssistantStream()
         toolStepIndex.clear()
+        openUiActionRequestIds.clear()
         val parked = parkedTurns.remove(target)
         if (parked != null && activeRuns[target]?.isNotEmpty() == true) {
             currentTurnId = parked.turnId
@@ -4375,17 +4521,17 @@ class AppViewModel(
             turnUserOrdinal = null
         }
         _ui.update {
-            it.copy(
-                bubbles = if (parked != null && activeRuns[target]?.isNotEmpty() == true) {
-                    parked.bubbles
-                } else {
-                    pendingOutboundBubbles(target)
-                },
-                historyLoading = true,
-                historyLoadingMore = false,
-                historyHasMore = false,
-                openUiInFlightTreeIds = emptySet(),
-                isResponding = activeRuns[target]?.isNotEmpty() == true,
+            clearOpenUiOnSessionSwitch(
+                it.copy(
+                    bubbles = if (parked != null && activeRuns[target]?.isNotEmpty() == true) {
+                        parked.bubbles
+                    } else {
+                        pendingOutboundBubbles(target)
+                    },
+                    historyLoading = true,
+                    historyLoadingMore = false,
+                    historyHasMore = false,
+                    isResponding = activeRuns[target]?.isNotEmpty() == true,
                 outboundQueue = outboundChatQueue.items(target),
                 progressSteps = if (parked != null && activeRuns[target]?.isNotEmpty() == true) parked.progressSteps else emptyList(),
                 liveSummary = if (parked != null && activeRuns[target]?.isNotEmpty() == true) parked.liveSummary else null,
@@ -4401,7 +4547,7 @@ class AppViewModel(
                 luckyAttachments = 0,
                 luckyPending = luckyPending.values.filter { it.sessionId == target },
                 activityLine = "正在读取这轮对话",
-            )
+            ))
         }
         restoreComposerDraft(target)
         container.wsClient.replaySession(target)
@@ -6347,6 +6493,7 @@ class AppViewModel(
         outboundChatQueue.removeSession(sessionId).forEach { removePersistedOutbound(it) }
         publishOutboundQueue(sessionId)
         clearRuns(sessionId)
+        settleOpenUiActions(sessionId, requestId = null, failed = true)
         finishAssistant(null)
         _ui.update {
             it.copy(
@@ -7177,6 +7324,7 @@ class AppViewModel(
                 foregroundRequestIds.remove(session.id)
                 resetAssistantStream()
                 toolStepIndex.clear()
+                openUiActionRequestIds.clear()
                 _ui.update {
                     clearOpenUiOnSessionCreate(
                         it.copy(
@@ -7306,8 +7454,9 @@ class AppViewModel(
                             historyMessageCount = 0
                             historyCountConfirmed = false
                             if (!setSelectedSession(origin, "")) return@launch
+                            openUiActionRequestIds.clear()
                             _ui.update {
-                                it.copy(
+                                clearOpenUiState(it).copy(
                                     bubbles = emptyList(),
                                     historyLoading = false,
                                     historyRefreshing = false,
@@ -7665,11 +7814,138 @@ internal class OpenUiWidgetStateStore(
     fun size(): Int = entries.size
 }
 
+internal data class OpenUiActionRequest(
+    val sessionId: String,
+    val treeId: String,
+    val selectionKey: String? = null,
+    val previousSelection: String? = null,
+    val isChartApply: Boolean = false,
+)
+
+internal fun failOpenUiChartInState(
+    state: AppUiState,
+    message: String,
+    selectionKey: String? = null,
+): AppUiState {
+    val text = message.trim().ifBlank { "计算失败" }
+    return if (selectionKey.isNullOrBlank()) {
+        state.copy(openUiChartError = text)
+    } else {
+        state.copy(openUiChartErrors = state.openUiChartErrors + (selectionKey to text))
+    }
+}
+
+internal fun isConcurrentOpenUiTerminal(
+    requestId: String?,
+    sessionId: String,
+    terminalForeground: Boolean,
+    requests: Map<String, OpenUiActionRequest>,
+): Boolean = !terminalForeground &&
+    !requestId.isNullOrBlank() &&
+    requests[requestId]?.sessionId == sessionId
+
+internal fun shouldAcceptOpenUiDelta(
+    eventSessionId: String,
+    currentSessionId: String,
+    foreground: Boolean,
+    requestId: String?,
+    tree: OpenUiDelta,
+    requests: Map<String, OpenUiActionRequest>,
+): Boolean {
+    val isActionReply = !requestId.isNullOrBlank() &&
+        requests[requestId]?.sessionId == eventSessionId &&
+        eventSessionId == currentSessionId
+    if (!foreground && !isActionReply) return false
+    if (tree.nodes.isNotEmpty()) return true
+    return tree.treeId.isNotBlank() &&
+        (tree.patch || tree.state.lowercase() in setOf("complete", "waiting_input", "streaming"))
+}
+
+internal fun settleOpenUiActionsInState(
+    state: AppUiState,
+    requests: MutableMap<String, OpenUiActionRequest>,
+    sessionId: String,
+    requestId: String? = null,
+    extraTreeId: String? = null,
+    failed: Boolean = false,
+): Pair<AppUiState, OpenUiActionRequest?> {
+    val matchedEntries = when {
+        !requestId.isNullOrBlank() -> {
+            val hit = requests[requestId]?.takeIf { it.sessionId == sessionId }
+            if (hit != null) listOf(requestId to hit) else emptyList()
+        }
+        !extraTreeId.isNullOrBlank() -> {
+            requests.entries.filter { (_, req) -> req.sessionId == sessionId && req.treeId == extraTreeId }
+                .map { it.key to it.value }
+        }
+        else -> {
+            requests.entries.filter { (_, req) -> req.sessionId == sessionId }
+                .map { it.key to it.value }
+        }
+    }
+    matchedEntries.forEach { (id, _) -> requests.remove(id) }
+    val primary = matchedEntries.firstOrNull()?.second
+    val clearedTreeIds = buildSet {
+        matchedEntries.forEach { (_, req) ->
+            if (req.treeId.isNotBlank()) add(req.treeId)
+        }
+        if (!extraTreeId.isNullOrBlank()) add(extraTreeId)
+    }
+    val nextInFlight = if (requestId == null && extraTreeId == null) {
+        emptySet()
+    } else {
+        state.openUiInFlightTreeIds - clearedTreeIds
+    }
+    var nextSelection = state.openUiSelection
+    var nextChartErrors = state.openUiChartErrors
+    var nextChartError = state.openUiChartError
+    if (failed) {
+        val rolledBack = nextSelection.toMutableMap()
+        var changed = false
+        matchedEntries.forEach { (_, req) ->
+            val key = req.selectionKey ?: return@forEach
+            if (!req.isChartApply) {
+                if (req.previousSelection == null) rolledBack.remove(key) else rolledBack[key] = req.previousSelection
+                changed = true
+            }
+        }
+        if (changed) nextSelection = rolledBack
+    } else {
+        val keysToClear = matchedEntries.mapNotNull { (_, req) -> req.selectionKey?.takeIf { req.isChartApply } }.toSet()
+        if (keysToClear.isNotEmpty() || clearedTreeIds.isNotEmpty()) {
+            nextChartErrors = nextChartErrors.filterKeys { key ->
+                key !in keysToClear && clearedTreeIds.none { tid -> openUiNodeKeyMatchesTree(key, tid) }
+            }
+        }
+        nextChartError = null
+    }
+    val nextState = state.copy(
+        openUiSelection = nextSelection,
+        openUiInFlightTreeIds = nextInFlight,
+        openUiChartErrors = nextChartErrors,
+        openUiChartError = nextChartError,
+    )
+    return nextState to primary
+}
+
 internal fun attachOpenUiDeltaToBubbles(
     bubbles: List<ChatBubble>,
     tree: OpenUiDelta,
 ): List<ChatBubble>? {
     val updated = bubbles.toMutableList()
+    if (tree.nodes.isEmpty()) {
+        if (tree.treeId.isBlank()) return null
+        val matchIdx = updated.indexOfLast { it.openUi?.treeId == tree.treeId }
+        if (matchIdx < 0) return null
+        val existing = updated[matchIdx].openUi!!
+        val next = if (tree.patch) {
+            existing.mergePatch(tree)
+        } else {
+            existing.copy(state = tree.state.ifBlank { existing.state }, patch = false)
+        }
+        updated[matchIdx] = updated[matchIdx].copy(openUi = next)
+        return updated
+    }
     if (tree.patch && tree.treeId.isNotBlank()) {
         val patchIdx = updated.indexOfLast { it.openUi?.treeId == tree.treeId }
         if (patchIdx >= 0) {
@@ -7677,30 +7953,52 @@ internal fun attachOpenUiDeltaToBubbles(
             return updated
         }
     }
-    val idx = updated.indexOfLast {
-        it.role.equals("assistant", true) && !it.isIntermediate && (it.streaming || it.openUi != null)
-    }
-    if (idx < 0) return null
+    val lastUserIdx = updated.indexOfLast { it.role.equals("user", true) }
+    val searchStart = (lastUserIdx + 1).coerceAtLeast(0)
+    val idx = (updated.lastIndex downTo searchStart).firstOrNull { i ->
+        val b = updated[i]
+        b.role.equals("assistant", true) && !b.isIntermediate && (b.streaming || b.openUi != null)
+    } ?: return null
     val existing = updated[idx].openUi
-    val nextTree = if (tree.patch && existing != null && (existing.treeId == tree.treeId || existing.treeId.isBlank() || tree.treeId.isBlank())) {
-        existing.mergePatch(tree)
-    } else {
-        tree
+    if (tree.patch) {
+        if (existing == null || (existing.treeId != tree.treeId && existing.treeId.isNotBlank() && tree.treeId.isNotBlank())) {
+            return null
+        }
+        updated[idx] = updated[idx].copy(openUi = existing.mergePatch(tree))
+        return updated
     }
-    updated[idx] = updated[idx].copy(openUi = nextTree)
+    if (existing != null &&
+        !existing.state.equals("streaming", ignoreCase = true) &&
+        existing.treeId.isNotBlank() &&
+        tree.treeId.isNotBlank() &&
+        existing.treeId != tree.treeId
+    ) {
+        return null
+    }
+    updated[idx] = updated[idx].copy(openUi = tree)
     return updated
 }
+
+internal fun clearOpenUiState(state: AppUiState): AppUiState = state.copy(
+    openUiSelection = emptyMap(),
+    openUiInFlightTreeIds = emptySet(),
+    openUiChartErrors = emptyMap(),
+    openUiChartError = null,
+)
 
 internal fun clearOpenUiOnEndpointChange(
     state: AppUiState,
     store: OpenUiWidgetStateStore,
 ): AppUiState {
     store.clearAll()
-    return state.copy(openUiInFlightTreeIds = emptySet())
+    return clearOpenUiState(state)
 }
 
+internal fun clearOpenUiOnSessionSwitch(state: AppUiState): AppUiState =
+    clearOpenUiState(state)
+
 internal fun clearOpenUiOnSessionCreate(state: AppUiState): AppUiState =
-    state.copy(openUiInFlightTreeIds = emptySet())
+    clearOpenUiState(state)
 
 internal fun applySocketStateToUi(
     state: AppUiState,
