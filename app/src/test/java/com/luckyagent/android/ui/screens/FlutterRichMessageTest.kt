@@ -1,6 +1,8 @@
 package com.luckyagent.android.ui.screens
 
+import com.luckyagent.android.data.openui.OpenUiDelta
 import com.luckyagent.android.data.openui.OpenUiNode
+import com.luckyagent.android.data.openui.openUiNodeKey
 import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.components.MdBlock
 import kotlinx.serialization.json.Json
@@ -80,5 +82,54 @@ class FlutterRichMessageTest {
         )
         assertTrue(isHistoricalBubbleTurn(bubbles, "a1"))
         assertFalse(isHistoricalBubbleTurn(bubbles, "a2"))
+    }
+
+    @Test
+    fun trailingProseAndProcessStepsDoNotLockOpenUiBubbleUntilNextUserOrOpenUiTurn() {
+        val tree1 = OpenUiDelta(treeId = "t1", state = "waiting_input", nodes = listOf(OpenUiNode(id = "act1", type = "Actions")))
+        val tree2 = OpenUiDelta(treeId = "t2", state = "waiting_input", nodes = listOf(OpenUiNode(id = "act2", type = "Actions")))
+
+        val withTrailingProse = listOf(
+            ChatBubble(id = "u1", role = "user", content = "q1"),
+            ChatBubble(id = "a1", role = "assistant", content = "", openUi = tree1),
+            ChatBubble(id = "r1", role = "reasoning", content = "thinking"),
+            ChatBubble(id = "a2", role = "assistant", content = "补充说明"),
+        )
+        assertFalse(isHistoricalBubbleTurn(withTrailingProse, "a1"))
+        assertTrue(historicalOpenUiBubbleIds(withTrailingProse).isEmpty())
+
+        val withNextOpenUi = withTrailingProse + ChatBubble(id = "a3", role = "assistant", content = "", openUi = tree2)
+        assertTrue(isHistoricalBubbleTurn(withNextOpenUi, "a1"))
+        assertFalse(isHistoricalBubbleTurn(withNextOpenUi, "a3"))
+        assertEquals(setOf("a1"), historicalOpenUiBubbleIds(withNextOpenUi))
+    }
+
+    @Test
+    fun richChoicesHandlesNullsFallbackIdsAndNodeScopedSelection() {
+        val node = OpenUiNode(
+            id = "pick",
+            type = "Actions",
+            props = Json.parseToJsonElement(
+                """{"items":[{"id":null,"label":"甲","detail":{"nested":1}},{"label":"乙"}]}""",
+            ).jsonObject,
+        )
+        assertEquals(
+            listOf(
+                RichChoice("pick:0", "甲", ""),
+                RichChoice("pick:1", "乙", ""),
+            ),
+            node.richChoices(),
+        )
+        val key = openUiNodeKey("t1", "pick")
+        val display = node.richDisplay(
+            index = 0,
+            selected = mapOf(key to "pick:1")[key],
+            canAct = true,
+            treeState = "waiting_input",
+        )
+        @Suppress("UNCHECKED_CAST")
+        val choices = display["choices"] as List<Map<String, Any>>
+        assertEquals(false, choices[0]["selected"])
+        assertEquals(true, choices[1]["selected"])
     }
 }

@@ -19,7 +19,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -35,11 +37,15 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -292,6 +298,156 @@ class OpenUiSandboxE2ETest {
             }
             screenshot("openui-06-annotation")
         }
+    }
+
+    @Test
+    fun bridgeContractsDeferStreamingMountEnforceCloneAndUtf8CapAndPreserveStateInFullscreen() {
+        val store = OpenUiWidgetStateStore()
+        val notices = CopyOnWriteArrayList<String>()
+        var streaming by mutableStateOf(true)
+        var wsConnected by mutableStateOf(false)
+        var actionReturn by mutableStateOf(true)
+        val actions = CopyOnWriteArrayList<OpenUiAction>()
+
+        val tree = OpenUiDelta(
+            treeId = "t_bridge_e2e",
+            state = "waiting_input",
+            nodes = listOf(
+                com.luckyagent.android.data.openui.OpenUiNode(
+                    id = "widget_1",
+                    type = "WebWidget",
+                    policy = "mutate",
+                    props = buildJsonObject {
+                        put("title", "交互沙盒")
+                        put(
+                            "html",
+                            """
+                            <div id='box'>ready</div>
+                            <script>
+                              window.__testProbe = function() {
+                                var a = { count: 1 };
+                                var okSmall = window.LuckyOpenUi.saveState(a);
+                                a.count = 999;
+                                var restored = window.LuckyOpenUi.restoreState();
+                                var big = window.LuckyOpenUi.saveState({ text: '中'.repeat(25000) });
+                                var canSend = window.LuckyOpenUi.canSendAction();
+                                var sent = window.LuckyOpenUi.sendAction({ operation: 'ping' });
+                                return JSON.stringify({
+                                  okSmall: okSmall,
+                                  restoredCount: restored && restored.count,
+                                  big: big,
+                                  canSend: canSend,
+                                  sent: sent
+                                });
+                              };
+                            </script>
+                            """.trimIndent(),
+                        )
+                    },
+                ),
+            ),
+        )
+
+        compose.setContent {
+            SandboxHost {
+                OpenUiTree(
+                    tree = tree,
+                    interactive = true,
+                    wsConnected = wsConnected,
+                    streaming = streaming,
+                    onAction = { _, _ -> },
+                    onNotice = { notices += it },
+                    readWidgetState = { id -> store.read("s1", tree.treeId, id) },
+                    writeWidgetState = { id, raw -> store.write("s1", tree.treeId, id, raw) },
+                    onStructuredAction = { action ->
+                        actions += action
+                        actionReturn
+                    },
+                )
+            }
+        }
+
+        // Streaming defers WebView mount until complete
+        compose.waitForIdle()
+        assertNull(webView())
+
+        compose.runOnIdle { streaming = false }
+        compose.waitUntil(15_000) {
+            webView() != null && javascript("typeof window.__testProbe") == "\"function\""
+        }
+
+        // While disconnected, canSendAction() and sendAction() are false and surface notice
+        val blockedResult = Json.parseToJsonElement(
+            javascript("window.__testProbe()")!!.trim('"').replace("\\\"", "\""),
+        ).jsonObject
+        assertEquals("true", blockedResult["okSmall"]?.toString())
+        assertEquals("1", blockedResult["restoredCount"]?.toString())
+        assertEquals("false", blockedResult["big"]?.toString())
+        assertEquals("false", blockedResult["canSend"]?.toString())
+        assertEquals("false", blockedResult["sent"]?.toString())
+        compose.waitUntil(5_000) { notices.isNotEmpty() }
+        assertTrue(actions.isEmpty())
+
+        // Connected + onStructuredAction returns false -> synchronous sendAction() returns false
+        compose.runOnIdle {
+            wsConnected = true
+            actionReturn = false
+        }
+        compose.waitUntil(5_000) { javascript("window.LuckyOpenUi.canSendAction()") == "true" }
+        assertEquals("false", javascript("window.LuckyOpenUi.sendAction({operation:'ping'})"))
+
+        // Connected + onStructuredAction returns true -> synchronous sendAction() returns true
+        compose.runOnIdle { actionReturn = true }
+        assertEquals("true", javascript("window.LuckyOpenUi.sendAction({operation:'ping'})"))
+        assertFalse(actions.isEmpty())
+
+        // Open fullscreen dialog from normal inline sandbox card and verify state continuity across inline -> fullscreen -> inline
+        compose.onNodeWithContentDescription("全屏查看").performClick()
+        compose.onNodeWithContentDescription("关闭 HTML 预览").assertIsDisplayed()
+        compose.waitUntil(15_000) {
+            webView() != null && javascript("window.LuckyOpenUi && window.LuckyOpenUi.restoreState()?.count") == "1"
+        }
+        assertEquals("true", javascript("window.LuckyOpenUi.saveState({ count: 7 })"))
+        compose.onNodeWithContentDescription("关闭 HTML 预览").performClick()
+        compose.waitUntil(5_000) {
+            webView() != null && javascript("window.LuckyOpenUi && window.LuckyOpenUi.restoreState()?.count") == "7"
+        }
+    }
+
+    @Test
+    fun darkModeFullscreenDialogUsesDarkIonSurfaceBackground() {
+        val tree = OpenUiDelta(
+            treeId = "t_dark_dialog",
+            state = "complete",
+            nodes = listOf(
+                com.luckyagent.android.data.openui.OpenUiNode(
+                    id = "dark_w",
+                    type = "WebWidget",
+                    props = buildJsonObject {
+                        put("title", "暗色卡片")
+                        put("html", "<p id='txt'>Dark mode text</p>")
+                    },
+                ),
+            ),
+        )
+        compose.setContent {
+            CloverTheme(darkTheme = true) {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
+                        OpenUiTree(tree = tree, interactive = true, onAction = { _, _ -> })
+                    }
+                }
+            }
+        }
+        compose.waitUntil(15_000) {
+            webView() != null && javascript("document.getElementById('txt')?.textContent") == "\"Dark mode text\""
+        }
+        compose.onNodeWithContentDescription("全屏查看").performClick()
+        compose.onNodeWithContentDescription("关闭 HTML 预览").assertIsDisplayed()
+        compose.waitUntil(15_000) {
+            webView() != null && javascript("window.LuckyOpenUi && window.LuckyOpenUi.getTheme().isDark") == "true"
+        }
+        compose.onNodeWithContentDescription("关闭 HTML 预览").performClick()
     }
 
     private fun loadFixtureDelta(name: String): OpenUiDelta {

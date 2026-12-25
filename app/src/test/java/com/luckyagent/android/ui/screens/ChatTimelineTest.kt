@@ -9,10 +9,16 @@ import com.luckyagent.android.data.api.MediaAttachment
 import com.luckyagent.android.data.api.ProviderMessage
 import com.luckyagent.android.data.api.SessionHistory
 import com.luckyagent.android.data.api.TokenUsage
+import com.luckyagent.android.data.openui.OpenUiActionItem
+import com.luckyagent.android.data.openui.OpenUiDelta
+import com.luckyagent.android.data.openui.OpenUiNode
+import com.luckyagent.android.ui.components.openUiActionBlockReason
+import com.luckyagent.android.ui.components.openUiActionsAreChips
 import com.luckyagent.android.ui.replaceBubbleAt
 import com.luckyagent.android.ui.util.paintedChatRows
 import com.luckyagent.android.ui.util.ScrollAnchor
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -621,5 +627,44 @@ class ChatTimelineTest {
         assertEquals("正在分析请求", outerProcessLabel("Analyzing the request", null, isResponding = true, isLatestProcess = true))
         assertEquals("请求失败", outerProcessLabel(null, "Request failed", isResponding = false, isLatestProcess = true))
         assertEquals("已回复", outerProcessLabel(null, "complete", isResponding = false, isLatestProcess = true))
+    }
+
+    @Test
+    fun historicalOpenUiBubbleIdsAndActionLayoutHelpersStayConsistent() {
+        val t1 = OpenUiDelta(treeId = "t1", state = "waiting_input", nodes = listOf(OpenUiNode(id = "a", type = "Actions")))
+        val t2 = OpenUiDelta(treeId = "t2", state = "complete", nodes = listOf(OpenUiNode(id = "b", type = "Table")))
+        val bubbles = listOf(
+            ChatBubble("u1", "user", "hi"),
+            ChatBubble("a1", "assistant", "", openUi = t1),
+            ChatBubble("p1", "assistant", "step", isIntermediate = true),
+            ChatBubble("a2", "assistant", "trailing prose"),
+        )
+        assertEquals(emptySet<String>(), historicalOpenUiBubbleIds(bubbles))
+
+        val withNextOpenUi = bubbles + ChatBubble("a3", "assistant", "", openUi = t2)
+        assertEquals(setOf("a1"), historicalOpenUiBubbleIds(withNextOpenUi))
+
+        val explicitListNode = OpenUiNode(
+            id = "act",
+            type = "Actions",
+            props = Json.parseToJsonElement("""{"variant":"list"}""").jsonObject,
+        )
+        val shortItems = listOf(OpenUiActionItem("1", "甲"), OpenUiActionItem("2", "乙"))
+        assertFalse(openUiActionsAreChips(explicitListNode, shortItems))
+
+        val quickReplyNode = OpenUiNode(
+            id = "act",
+            type = "Actions",
+            props = Json.parseToJsonElement("""{"variant":"quick_reply"}""").jsonObject,
+        )
+        val longItems = listOf(OpenUiActionItem("1", "这是一段很长的选项文本用来测试"))
+        assertTrue(openUiActionsAreChips(quickReplyNode, longItems))
+
+        val autoNode = OpenUiNode(id = "act", type = "Actions")
+        assertFalse(openUiActionsAreChips(autoNode, shortItems + longItems))
+
+        val htmlNode = OpenUiNode(id = "h1", type = "Html", policy = "readonly")
+        assertEquals("未连接服务器，无法发送", openUiActionBlockReason("complete", false, false, wsConnected = false, inFlightAction = false, node = autoNode))
+        assertEquals("该组件当前为只读", openUiActionBlockReason("complete", false, false, wsConnected = true, inFlightAction = false, node = htmlNode))
     }
 }

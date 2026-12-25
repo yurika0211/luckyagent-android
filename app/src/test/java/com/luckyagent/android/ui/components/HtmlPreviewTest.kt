@@ -66,12 +66,14 @@ class HtmlPreviewTest {
         assertTrue(fit.contains("min-height:0!important"))
         assertTrue(fit.contains("height:auto!important"))
         assertTrue(fit.contains("display:block!important"))
+        assertTrue(fit.contains("padding-bottom:8px;box-sizing:border-box"))
         assertTrue(inline.selectFirst("script")!!.data().contains("onclick"))
         val dialog = Jsoup.parse(htmlPreviewDocument(source, "", inline = false))
         assertFalse(dialog.select("style").last()!!.data().contains("height:auto!important"))
         assertTrue(INLINE_HTML_HEIGHT_JS.contains("offsetHeight"))
         assertFalse(INLINE_HTML_HEIGHT_JS.contains("scrollHeight"))
         assertFalse(INLINE_HTML_HEIGHT_JS.contains("querySelectorAll"))
+        assertFalse(INLINE_HTML_HEIGHT_JS.contains("bottom+8"))
         assertTrue(INLINE_HTML_HEIGHT_JS.contains("b.children"))
     }
 
@@ -466,5 +468,127 @@ class HtmlPreviewTest {
     private fun assertBlocked(action: () -> Unit) {
         try { action(); fail("Expected the resource policy or budget to block loading") }
         catch (_: IOException) { }
+    }
+
+    @Test fun sandboxShimEnforcesViewportDebounceDragSuppressionAndBridgeContracts() {
+        val source = "<html><head><meta name='viewport' content='width=1200'></head><body><p>ok</p></body></html>"
+        val html = htmlPreviewDocument(
+            source = source,
+            resourceBaseUrl = "",
+            inline = true,
+            enableOpenUiBridge = true,
+        )
+        val doc = Jsoup.parse(html)
+        val viewports = doc.select("meta[name=viewport]")
+        assertEquals(1, viewports.size)
+        assertEquals("width=device-width, initial-scale=1", viewports.single().attr("content"))
+
+        val shim = doc.head().selectFirst("script")!!.data()
+        assertTrue(shim.contains("canSendAction"))
+        assertTrue(shim.contains("cloneJson"))
+        assertTrue(shim.contains("__luckyOpenUiFlushState"))
+        assertTrue(shim.contains("setTouchCapture"))
+        assertTrue(shim.contains("140"))
+        assertTrue(shim.contains("{childList:true,subtree:true}"))
+        assertTrue(shim.contains("Math.abs(h-lastHeight)>=2"))
+        assertFalse(shim.contains("attributes:true"))
+        assertFalse(shim.contains("characterData:true"))
+        assertFalse(shim.contains("bottom+8"))
+    }
+
+    @Test fun luckyOpenUiBridgeSyncsSendActionResultEnforcesUtf8CapAndReportsBlockReason() {
+        val notices = mutableListOf<String>()
+        var stored: String? = null
+        var allowed = true
+        var actionResult = true
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t1",
+                nodeId = "w1",
+                readState = { stored },
+                writeState = { raw -> stored = raw; true },
+                canSendActionCheck = { allowed },
+                blockReason = { "未连接服务器，无法发送" },
+                onAction = { actionResult },
+                onNotice = { notices += it },
+                isMainThread = { false },
+                postToMain = { task ->
+                    worker.execute(task)
+                    true
+                },
+            )
+
+            assertTrue(bridge.canSendAction())
+            assertTrue(bridge.saveState("""{"ok":1}"""))
+            assertEquals("""{"ok":1}""", bridge.restoreState())
+
+            // 25_000 CJK chars = 75_000 UTF-8 bytes (> 64 KB), even though length < 65_536
+            val cjkOver64Kb = "\"${"中".repeat(25_000)}\""
+            assertFalse(bridge.saveState(cjkOver64Kb))
+            assertEquals("""{"ok":1}""", bridge.restoreState())
+
+            // Synchronous off-main-thread sendAction reflects false & true from main thread
+            actionResult = false
+            assertFalse(bridge.sendAction("""{"operation":"step"}"""))
+            actionResult = true
+            assertTrue(bridge.sendAction("""{"operation":"step"}"""))
+
+            // Blocked sendAction surfaces blockReason via onNotice
+            allowed = false
+            assertFalse(bridge.canSendAction())
+            assertFalse(bridge.sendAction("""{"operation":"step"}"""))
+            val deadline = System.currentTimeMillis() + 2_000
+            while (notices.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(listOf("未连接服务器，无法发送"), notices)
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun sandboxDialogAuthBaseUrlDoesNotFallBackToUntrustedNodeBaseUrl() {
+        val tokens = HtmlThemeTokens(
+            isDark = false, bg = "#FFFFFF", surface = "#FFFFFF", surfaceAlt = "#F5F5F5",
+            text = "#111111", textSecondary = "#555555", textMuted = "#888888",
+            border = "#DDDDDD", borderStrong = "#BBBBBB", accent = "#336699", onAccent = "#FFFFFF",
+            accentSoft = "#E5EEF7", clay = "#CC6644", onClay = "#FFFFFF",
+            success = "#2E7D32", warning = "#ED6C02", danger = "#D32F2F", info = "#0288D1",
+            series = listOf("#CC6644"),
+        )
+        val config = OpenUiSandboxDialogConfig(
+            treeId = "t1",
+            nodeId = "w1",
+            authBaseUrl = "",
+            themeTokens = tokens,
+            allowExternalImages = false,
+            dataPatch = null,
+            initialState = null,
+            canSendAction = false,
+            actionBlockReason = null,
+            readWidgetState = { null },
+            writeWidgetState = { _, _ -> false },
+            onStructuredAction = { false },
+        )
+        val untrustedBaseUrl = "https://evil.test/"
+        val resolvedAuthBase = resolveDialogAuthBaseUrl(config.authBaseUrl, untrustedBaseUrl)
+        assertEquals("", resolvedAuthBase)
+        assertFalse(isArtifactResourceUrl("https://evil.test/api/v1/artifacts?path=workspace%2Fsecret.html", resolvedAuthBase))
+        assertEquals(untrustedBaseUrl, resolveDialogAuthBaseUrl(null, untrustedBaseUrl))
+
+        MockWebServer().use { evil ->
+            evil.start()
+            evil.enqueue(MockResponse().setBody("ok"))
+            HtmlResourceLoader(
+                headers = mapOf("Authorization" to "Bearer secret", "X-API-Key" to "secret"),
+                authBaseUrl = resolveDialogAuthBaseUrl(config.authBaseUrl, evil.url("/").toString()),
+            ).use { loader ->
+                loader.fetch(evil.url("/api/v1/artifacts?path=workspace%2Fpage.html").toString())
+                val req = evil.takeRequest()
+                assertNull(req.getHeader("Authorization"))
+                assertNull(req.getHeader("X-API-Key"))
+            }
+        }
     }
 }
