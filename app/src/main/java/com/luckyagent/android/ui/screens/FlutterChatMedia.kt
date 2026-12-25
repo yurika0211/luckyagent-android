@@ -2,6 +2,7 @@ package com.luckyagent.android.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,16 +11,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.luckyagent.android.data.api.SocketState
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.PendingMedia
@@ -27,6 +33,7 @@ import com.luckyagent.android.ui.components.MarkdownText
 import com.luckyagent.android.ui.components.MarkdownImage
 import com.luckyagent.android.ui.components.MdBlock
 import com.luckyagent.android.ui.components.OpenUiTree
+import kotlinx.coroutines.launch
 
 internal data class FlutterChatRecording(val id: Int, val elapsedSeconds: Int, val paused: Boolean) {
     fun snapshot() = mapOf("id" to id.toString(), "elapsed" to elapsedSeconds, "paused" to paused)
@@ -84,100 +91,117 @@ internal fun FlutterChatMediaViewer(
     val height = (LocalConfiguration.current.screenHeightDp * .75f).dp
     val imageHeaders = state.flutterMediaHeaders()
     val imageBase = state.settings.apiBase
+    val sessionId = state.settings.sessionId
+    val wsConnected = state.socketState == SocketState.Connected || state.socketState == SocketState.Running
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        when {
-                            attachmentIndex != null -> "附件预览"
-                            nodeIndex != null -> "卡片预览"
-                            else -> "内容预览"
-                        },
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    TextButton(onClick = onDismiss) { Text("关闭") }
-                }
-                Column(
-                    Modifier.heightIn(max = height).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (block is MdBlock.Image) {
-                        MarkdownImage(block.source, block.alt, imageHeaders, imageBase)
-                    } else if (block != null) {
-                        MarkdownText(block.markdownSource(), imageHeaders = imageHeaders, imageBaseUrl = imageBase)
-                    } else if (full && bubble.content.isNotBlank()) {
-                        MarkdownText(
-                            bubble.content,
-                            imageHeaders = imageHeaders,
-                            imageBaseUrl = imageBase,
-                            streaming = bubble.streaming,
+            Box(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                attachmentIndex != null -> "附件预览"
+                                nodeIndex != null -> "卡片预览"
+                                else -> "内容预览"
+                            },
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium,
                         )
+                        TextButton(onClick = onDismiss) { Text("关闭") }
                     }
-                    bubble.openUi?.let { original ->
-                        val tree = when {
-                            nodeIndex != null -> original.nodes.getOrNull(nodeIndex)?.let { original.copy(nodes = listOf(it)) }
-                            full -> original
-                            else -> null
-                        } ?: return@let
-                        val isHistoricalTurn = isHistoricalBubbleTurn(state.bubbles, bubble.id)
-                        fun sameCard(): Boolean {
-                            if (!vm.chatCurrent(state)) return false
-                            val currentTree = vm.ui.value.bubbles.singleOrNull { it.id == id }?.openUi ?: return false
-                            if (currentTree.treeId != original.treeId) return false
-                            if (nodeIndex != null) {
-                                val expected = original.nodes.getOrNull(nodeIndex) ?: return false
-                                val currentNode = currentTree.nodes.getOrNull(nodeIndex) ?: return false
-                                if (currentNode.id != expected.id || currentNode.type != expected.type) return false
-                            }
-                            return true
+                    Column(
+                        Modifier.heightIn(max = height).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (block is MdBlock.Image) {
+                            MarkdownImage(block.source, block.alt, imageHeaders, imageBase)
+                        } else if (block != null) {
+                            MarkdownText(block.markdownSource(), imageHeaders = imageHeaders, imageBaseUrl = imageBase)
+                        } else if (full && bubble.content.isNotBlank()) {
+                            MarkdownText(
+                                bubble.content,
+                                imageHeaders = imageHeaders,
+                                imageBaseUrl = imageBase,
+                                streaming = bubble.streaming,
+                            )
                         }
-                        OpenUiTree(
-                            tree = tree,
-                            interactive = !bubble.streaming && tree.state != "streaming",
-                            selectedWidgetId = state.openUiSelection[tree.treeId],
-                            imageHeaders = imageHeaders,
-                            imageBaseUrl = imageBase,
-                            chartServerError = state.openUiChartError,
-                            onNotice = vm::showSnackbar,
-                            onAction = { widgetId, label ->
-                                if (sameCard() && !bubble.streaming && tree.state != "streaming") {
-                                    vm.sendOpenUiAction(tree.treeId, widgetId, label)
+                        bubble.openUi?.let { original ->
+                            val tree = when {
+                                nodeIndex != null -> original.nodes.getOrNull(nodeIndex)?.let { original.copy(nodes = listOf(it)) }
+                                full -> original
+                                else -> null
+                            } ?: return@let
+                            val isHistoricalTurn = isHistoricalBubbleTurn(state.bubbles, bubble.id)
+                            fun sameCard(): Boolean {
+                                if (!vm.chatCurrent(state)) return false
+                                val liveBubbles = vm.ui.value.bubbles
+                                if (isHistoricalBubbleTurn(liveBubbles, id)) return false
+                                val latestBubble = liveBubbles.singleOrNull { it.id == id } ?: return false
+                                val currentTree = latestBubble.openUi ?: return false
+                                if (latestBubble.streaming || currentTree.state.equals("streaming", ignoreCase = true)) return false
+                                if (currentTree.treeId != original.treeId) return false
+                                if (nodeIndex != null) {
+                                    val expected = original.nodes.getOrNull(nodeIndex) ?: return false
+                                    val currentNode = currentTree.nodes.getOrNull(nodeIndex) ?: return false
+                                    if (currentNode.id != expected.id || currentNode.type != expected.type) return false
                                 }
-                            },
-                            onChartApply = { widgetId, values, chart ->
-                                sameCard() && vm.sendOpenUiChartApply(
-                                    tree.treeId, widgetId, values, chart?.copy(treeId = tree.treeId, widgetId = widgetId),
-                                )
-                            },
-                            active = true,
-                            isHistoricalTurn = isHistoricalTurn,
-                            inFlightAction = tree.treeId in state.openUiInFlightTreeIds,
-                            readWidgetState = { widgetId -> vm.readOpenUiWidgetState(tree.treeId, widgetId) },
-                            writeWidgetState = { widgetId, stateJson -> vm.writeOpenUiWidgetState(tree.treeId, widgetId, stateJson) },
-                            onStructuredAction = { action ->
-                                sameCard() && vm.sendOpenUiStructuredAction(action.copy(treeId = tree.treeId))
-                            },
-                        )
-                    }
-                    val attachments = when {
-                        attachmentIndex != null -> listOfNotNull(bubble.attachments.getOrNull(attachmentIndex))
-                        full -> bubble.attachments
-                        else -> emptyList()
-                    }
-                    attachments.forEach { media ->
-                        ChatMediaPreview(
-                            media = media,
-                            imageHeaders = imageHeaders,
-                            imageBaseUrl = imageBase,
-                            download = vm.downloadUiFor(media),
-                            onDownload = { if (vm.chatCurrent(state)) vm.downloadAttachment(context, it) },
-                            onCancelDownload = { if (vm.chatCurrent(state)) vm.cancelAttachmentDownload(it) },
-                            onOpenFile = { if (vm.chatCurrent(state)) openSavedFile(context, vm, it) },
-                        )
+                                return true
+                            }
+                            OpenUiTree(
+                                tree = tree,
+                                interactive = !bubble.streaming && tree.state != "streaming",
+                                selectedWidgetIds = state.openUiSelection,
+                                imageHeaders = imageHeaders,
+                                imageBaseUrl = imageBase,
+                                chartServerError = state.openUiChartError,
+                                chartServerErrors = state.openUiChartErrors,
+                                onNotice = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                                onNodeAction = { nodeId, widgetId, label ->
+                                    if (sameCard()) {
+                                        vm.sendOpenUiAction(tree.treeId, nodeId, widgetId, label)
+                                    }
+                                },
+                                onChartApply = { widgetId, values, chart ->
+                                    sameCard() && vm.sendOpenUiChartApply(
+                                        tree.treeId, widgetId, values, chart?.copy(treeId = tree.treeId, widgetId = widgetId),
+                                    )
+                                },
+                                active = true,
+                                isHistoricalTurn = isHistoricalTurn,
+                                inFlightAction = tree.treeId in state.openUiInFlightTreeIds,
+                                wsConnected = wsConnected,
+                                streaming = bubble.streaming,
+                                readWidgetState = { widgetId -> vm.readOpenUiWidgetState(tree.treeId, widgetId, sessionId) },
+                                writeWidgetState = { widgetId, stateJson -> vm.writeOpenUiWidgetState(tree.treeId, widgetId, stateJson, sessionId) },
+                                onStructuredAction = { action ->
+                                    sameCard() && vm.sendOpenUiStructuredAction(action.copy(treeId = tree.treeId))
+                                },
+                            )
+                        }
+                        val attachments = when {
+                            attachmentIndex != null -> listOfNotNull(bubble.attachments.getOrNull(attachmentIndex))
+                            full -> bubble.attachments
+                            else -> emptyList()
+                        }
+                        attachments.forEach { media ->
+                            ChatMediaPreview(
+                                media = media,
+                                imageHeaders = imageHeaders,
+                                imageBaseUrl = imageBase,
+                                download = vm.downloadUiFor(media),
+                                onDownload = { if (vm.chatCurrent(state)) vm.downloadAttachment(context, it) },
+                                onCancelDownload = { if (vm.chatCurrent(state)) vm.cancelAttachmentDownload(it) },
+                                onOpenFile = { if (vm.chatCurrent(state)) openSavedFile(context, vm, it) },
+                            )
+                        }
                     }
                 }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                )
             }
         }
     }

@@ -2149,17 +2149,9 @@ private fun ChatConversation(
                 },
             ) {
         val timelineByKey = remember(timeline) { timeline.associateBy { it.key } }
-        val lastTurnIndex = remember(timeline) {
-            timeline.indexOfLast { item ->
-                item is ChatTimelineItem.Process ||
-                    (item is ChatTimelineItem.Message &&
-                        (item.bubble.role.equals("user", ignoreCase = true) ||
-                            (item.bubble.role.equals("assistant", ignoreCase = true) && !item.bubble.isIntermediate)))
-            }
-        }
-        val timelineIndexByKey = remember(timeline) {
-            timeline.mapIndexed { index, item -> item.key to index }.toMap()
-        }
+        val historicalOpenUiIds = remember(state.bubbles) { historicalOpenUiBubbleIds(state.bubbles) }
+        val sessionId = state.settings.sessionId
+        val wsConnected = state.socketState == SocketState.Connected || state.socketState == SocketState.Running
         LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -2225,9 +2217,15 @@ private fun ChatConversation(
                                 onOpenUiChartApply = vm::sendOpenUiChartApply,
                                 openUiSelection = state.openUiSelection,
                                 openUiInFlightTreeIds = state.openUiInFlightTreeIds,
-                                isHistoricalTurn = (timelineIndexByKey[item.key] ?: Int.MAX_VALUE) < lastTurnIndex,
-                                onReadOpenUiWidgetState = vm::readOpenUiWidgetState,
-                                onWriteOpenUiWidgetState = vm::writeOpenUiWidgetState,
+                                openUiChartErrors = state.openUiChartErrors,
+                                wsConnected = wsConnected,
+                                isHistoricalTurn = item.bubble.id in historicalOpenUiIds,
+                                onReadOpenUiWidgetState = { treeId, widgetId ->
+                                    vm.readOpenUiWidgetState(treeId, widgetId, sessionId)
+                                },
+                                onWriteOpenUiWidgetState = { treeId, widgetId, stateJson ->
+                                    vm.writeOpenUiWidgetState(treeId, widgetId, stateJson, sessionId)
+                                },
                                 onOpenUiStructuredAction = vm::sendOpenUiStructuredAction,
                                 chartServerError = state.openUiChartError,
                                 highlighted = item.key == activeHitId,
@@ -3055,14 +3053,16 @@ internal fun BubbleRow(
     onSpeak: (ChatBubble) -> Unit = {},
     onExpand: (ChatBubble) -> Unit = {},
     expanding: Boolean = false,
-    onOpenUiAction: (treeId: String, widgetId: String, label: String) -> Unit = { _, _, _ -> },
+    onOpenUiAction: (treeId: String, nodeId: String, widgetId: String, label: String) -> Unit = { _, _, _, _ -> },
     onOpenUiNotice: (String) -> Unit = {},
     onOpenUiChartApply: (treeId: String, widgetId: String, values: Map<String, String>, chart: OpenUiAction?) -> Boolean = { _, _, _, _ -> false },
     openUiSelection: Map<String, String> = emptyMap(),
     openUiInFlightTreeIds: Set<String> = emptySet(),
+    openUiChartErrors: Map<String, String> = emptyMap(),
+    wsConnected: Boolean = true,
     isHistoricalTurn: Boolean = false,
     onReadOpenUiWidgetState: (treeId: String, widgetId: String) -> String? = { _, _ -> null },
-    onWriteOpenUiWidgetState: (treeId: String, widgetId: String, stateJson: String) -> Unit = { _, _, _ -> },
+    onWriteOpenUiWidgetState: (treeId: String, widgetId: String, stateJson: String) -> Boolean = { _, _, _ -> true },
     onOpenUiStructuredAction: (OpenUiAction) -> Boolean = { false },
     chartServerError: String? = null,
     highlighted: Boolean = false,
@@ -3196,18 +3196,23 @@ internal fun BubbleRow(
                             OpenUiTree(
                                 tree = tree,
                                 interactive = !bubble.streaming && tree.state != "streaming",
-                                selectedWidgetId = openUiSelection[tree.treeId],
-                                onAction = { id, label -> onOpenUiAction(tree.treeId, id, label) },
+                                selectedWidgetIds = openUiSelection,
+                                onNodeAction = { nodeId, widgetId, label ->
+                                    onOpenUiAction(tree.treeId, nodeId, widgetId, label)
+                                },
                                 onNotice = onOpenUiNotice,
                                 onChartApply = { id, values, chart ->
                                     onOpenUiChartApply(tree.treeId, id, values, chart?.copy(treeId = tree.treeId, widgetId = id))
                                 },
                                 chartServerError = chartServerError,
+                                chartServerErrors = openUiChartErrors,
                                 imageHeaders = imageHeaders,
                                 imageBaseUrl = imageBaseUrl,
                                 active = surfaceActive,
                                 isHistoricalTurn = isHistoricalTurn,
                                 inFlightAction = tree.treeId in openUiInFlightTreeIds,
+                                wsConnected = wsConnected,
+                                streaming = bubble.streaming,
                                 readWidgetState = { widgetId -> onReadOpenUiWidgetState(tree.treeId, widgetId) },
                                 writeWidgetState = { widgetId, stateJson -> onWriteOpenUiWidgetState(tree.treeId, widgetId, stateJson) },
                                 onStructuredAction = onOpenUiStructuredAction,
