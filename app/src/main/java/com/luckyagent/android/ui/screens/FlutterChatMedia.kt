@@ -29,10 +29,12 @@ import com.luckyagent.android.data.api.SocketState
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.PendingMedia
+import com.luckyagent.android.ui.components.FileDeliveryBundleBar
 import com.luckyagent.android.ui.components.MarkdownText
 import com.luckyagent.android.ui.components.MarkdownImage
 import com.luckyagent.android.ui.components.MdBlock
 import com.luckyagent.android.ui.components.OpenUiTree
+import com.luckyagent.android.ui.components.bundleDeliverableTargets
 import kotlinx.coroutines.launch
 
 internal data class FlutterChatRecording(val id: Int, val elapsedSeconds: Int, val paused: Boolean) {
@@ -178,6 +180,10 @@ internal fun FlutterChatMediaViewer(
                                 onStructuredAction = { action ->
                                     sameCard() && vm.sendOpenUiStructuredAction(action.copy(treeId = tree.treeId))
                                 },
+                                onOpenUiInvoke = { op, paramsJson, callback ->
+                                    val interactive = !bubble.streaming && tree.state != "streaming" && !isHistoricalTurn && vm.chatCurrent(state)
+                                    vm.invokeOpenUiRpc(op, paramsJson, isInteractive = interactive, callback = callback)
+                                },
                             )
                         }
                         val attachments = when {
@@ -194,6 +200,17 @@ internal fun FlutterChatMediaViewer(
                                 onDownload = { if (vm.chatCurrent(state)) vm.downloadAttachment(context, it) },
                                 onCancelDownload = { if (vm.chatCurrent(state)) vm.cancelAttachmentDownload(it) },
                                 onOpenFile = { if (vm.chatCurrent(state)) openSavedFile(context, vm, it) },
+                                onCreateShareLink = if (vm.chatCurrent(state)) vm::createDeliverableShareLink else null,
+                                onRevokeShareLink = if (vm.chatCurrent(state)) vm::revokeDeliverableShareLink else null,
+                                onCopiedNotice = vm::notifyCopied,
+                            )
+                        }
+                        val bundleTargets = bundleDeliverableTargets(attachments, imageBase)
+                        if (bundleTargets.size >= 2 && vm.chatCurrent(state)) {
+                            FileDeliveryBundleBar(
+                                fileCount = bundleTargets.size,
+                                onBundleZip = { onDone -> vm.downloadDeliverablesZip(context, bundleTargets) { onDone() } },
+                                bundleKey = bundleTargets.joinToString("\n"),
                             )
                         }
                     }

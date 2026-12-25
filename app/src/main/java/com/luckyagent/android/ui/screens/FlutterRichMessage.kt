@@ -28,6 +28,10 @@ import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.ChatMedia
 import com.luckyagent.android.ui.components.HtmlNode
 import com.luckyagent.android.ui.components.MdBlock
+import com.luckyagent.android.ui.components.bundleDeliverableTargets
+import com.luckyagent.android.ui.components.deliverableIdentifier
+import com.luckyagent.android.ui.components.formatDeliveryFileSize
+import com.luckyagent.android.ui.components.formatMimeBadge
 import com.luckyagent.android.ui.components.resolveHtmlUrl
 import com.luckyagent.android.ui.components.richTextNodes
 import com.luckyagent.android.ui.components.splitMarkdownBlocks
@@ -367,16 +371,21 @@ internal fun rememberFlutterRichMessage(
         })
         put("attachments", bubble.attachments.take(MaxAttachments).mapIndexed { index, media ->
             val download = vm.downloadUiFor(media)
+            val fileName = media.descriptor.fileName.orEmpty().take(240)
             mapOf(
                 "index" to index,
-                "name" to media.descriptor.fileName.orEmpty().take(240),
+                "name" to fileName,
                 "kind" to attachmentKind(media.descriptor),
+                "mime" to formatMimeBadge(fileName, media.descriptor.mimeType),
+                "sizeLabel" to formatDeliveryFileSize(media.descriptor.fileSize),
+                "deliverableId" to deliverableIdentifier(media).orEmpty(),
                 "thumb" to chatHistoryThumbnailId(bubble.id, index),
                 "phase" to (download?.phase ?: AttachmentDownloadPhase.Idle).name,
                 "progress" to (download?.percent ?: -1),
                 "detail" to (download?.error ?: download?.label).orEmpty().take(240),
             )
         })
+        put("bundleTargets", bundleDeliverableTargets(bubble.attachments, base))
         put("extra", tree?.nodes.orEmpty().size > MaxNodes || bubble.attachments.size > MaxAttachments)
     }
 
@@ -457,6 +466,12 @@ internal fun rememberFlutterRichMessage(
                     "richDownload" -> vm.downloadAttachment(context, media)
                     "richCancelDownload" -> vm.cancelAttachmentDownload(media)
                     "richOpenFile" -> openSavedFile(context, vm, media)
+                }
+            }
+            "richBundleZip" -> {
+                val targets = bundleDeliverableTargets(latest.attachments, current.settings.apiBase)
+                if (targets.size >= 2) {
+                    vm.downloadDeliverablesZip(context, targets)
                 }
             }
         }

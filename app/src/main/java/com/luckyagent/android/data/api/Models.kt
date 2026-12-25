@@ -754,3 +754,237 @@ data class SkillsResponse(
 data class JsonBlobResponse(
     val data: JsonObject? = null,
 )
+
+@Serializable
+data class TerminalTaskSummary(
+    @SerialName("task_id") val taskId: String = "",
+    val command: String = "",
+    val workdir: String = "",
+    val state: String = "",
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("finished_at") val finishedAt: String? = null,
+    @SerialName("exit_code") val exitCode: Int? = null,
+    @SerialName("total_bytes") val totalBytes: Long = 0L,
+    @SerialName("retained_start_offset") val retainedStartOffset: Long = 0L,
+)
+
+@Serializable
+data class TerminalTasksResponse(
+    val tasks: List<TerminalTaskSummary> = emptyList(),
+    val count: Int? = null,
+)
+
+@Serializable
+data class TerminalTaskOutputResponse(
+    @SerialName("task_id") val taskId: String = "",
+    val chunk: String = "",
+    val offset: Long = 0L,
+    @SerialName("next_offset") val nextOffset: Long = 0L,
+    val truncated: Boolean = false,
+    val state: String = "",
+    @SerialName("exit_code") val exitCode: Int? = null,
+)
+
+@Serializable
+data class TerminalInputRequest(
+    val input: String,
+    val eof: Boolean = false,
+)
+
+@Serializable
+data class RuntimeLogEntry(
+    val seq: Long = 0L,
+    val timestamp: String = "",
+    val level: String = "",
+    val message: String = "",
+    val component: String? = null,
+    val attrs: JsonObject? = null,
+)
+
+@Serializable
+data class RuntimeLogsResponse(
+    val entries: List<RuntimeLogEntry> = emptyList(),
+    @SerialName("latest_seq") val latestSeq: Long = 0L,
+    val count: Int? = null,
+    val capacity: Int? = null,
+)
+
+@Serializable
+data class UsageBucket(
+    val key: String = "",
+    val requests: Long = 0L,
+    val errors: Long = 0L,
+    @SerialName("prompt_tokens") val promptTokens: Long = 0L,
+    @SerialName("completion_tokens") val completionTokens: Long = 0L,
+    @SerialName("cached_tokens") val cachedTokens: Long = 0L,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("avg_latency_ms") val avgLatencyMs: Double = 0.0,
+    @SerialName("avg_ttft_ms") val avgTtftMs: Double = 0.0,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+)
+
+@Serializable
+data class UsageInsightsResponse(
+    val window: String = "",
+    @SerialName("generated_at") val generatedAt: String = "",
+    val totals: UsageBucket = UsageBucket(),
+    @SerialName("by_model") val byModel: List<UsageBucket> = emptyList(),
+    @SerialName("by_provider") val byProvider: List<UsageBucket> = emptyList(),
+    val timeline: List<UsageBucket> = emptyList(),
+    @SerialName("by_session") val bySession: List<UsageBucket> = emptyList(),
+)
+
+@Serializable
+data class WorkspaceEntry(
+    val name: String = "",
+    val path: String = "",
+    @SerialName("is_dir") val isDir: Boolean = false,
+    val size: Long = 0L,
+    @SerialName("mod_time") val modTime: String = "",
+    @SerialName("is_symlink") val isSymlink: Boolean = false,
+    val locked: Boolean = false,
+    @SerialName("lock_reason") val lockReason: String? = null,
+)
+
+@Serializable
+data class WorkspaceFilesResponse(
+    val root: String = "",
+    val path: String = "",
+    val entries: List<WorkspaceEntry> = emptyList(),
+    val truncated: Boolean = false,
+    val count: Int? = null,
+)
+
+@Serializable
+data class WorkspaceFilePreviewResponse(
+    val path: String = "",
+    val size: Long = 0L,
+    @SerialName("start_line") val startLine: Int = 0,
+    @SerialName("end_line") val endLine: Int = 0,
+    @SerialName("total_lines") val totalLines: Int? = null,
+    val content: String = "",
+    val truncated: Boolean = false,
+    val binary: Boolean = false,
+    val locked: Boolean = false,
+    @SerialName("lock_reason") val lockReason: String? = null,
+    val sha256: String? = null,
+)
+
+@Serializable
+data class WorkspaceLock(
+    val path: String = "",
+    val reason: String? = null,
+    @SerialName("locked_by") val lockedBy: String? = null,
+    @SerialName("locked_at") val lockedAt: String = "",
+)
+
+@Serializable
+data class WorkspaceLocksResponse(
+    val locks: List<WorkspaceLock> = emptyList(),
+    val count: Int? = null,
+)
+
+@Serializable
+data class WorkspaceLockRequest(
+    val path: String,
+    val reason: String = "",
+)
+
+@Serializable
+data class DeliverableEntry(
+    val id: String = "",
+    @SerialName("file_name") val fileName: String = "",
+    @SerialName("mime_type") val mimeType: String = "",
+    @SerialName("file_size") val fileSize: Long = 0L,
+    @SerialName("file_path") val filePath: String = "",
+    @SerialName("file_url") val fileUrl: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+    val sha256: String? = null,
+)
+
+@Serializable
+data class DeliverablesResponse(
+    val deliverables: List<DeliverableEntry> = emptyList(),
+    val entries: List<DeliverableEntry> = emptyList(),
+    val links: List<DeliverableLinkSummary> = emptyList(),
+    val count: Int? = null,
+)
+
+@Serializable
+data class DeliverableStageRequest(
+    val path: String,
+    val name: String = "",
+)
+
+@Serializable
+data class DeliverableStageResponse(
+    val deliverable: DeliverableEntry? = null,
+    val ok: Boolean? = null,
+)
+
+@Serializable
+data class DeliverableLinkRequest(
+    val deliverable: String,
+    @SerialName("ttl_seconds") val ttlSeconds: Long? = null,
+)
+
+@Serializable
+data class DeliverableLinkSummary(
+    val id: String = "",
+    val token: String = "",
+    val url: String = "",
+    val deliverable: String = "",
+    @SerialName("file_name") val fileName: String = "",
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("ttl_seconds") val ttlSeconds: Long? = null,
+    val revoked: Boolean = false,
+)
+
+@Serializable
+data class DeliverableLinkResponse(
+    val id: String = "",
+    val link: DeliverableLinkSummary? = null,
+    val token: String = "",
+    val url: String = "",
+    @SerialName("expires_at") val expiresAt: String? = null,
+)
+
+@Serializable
+data class DeliverableBundleRequest(
+    val deliverables: List<String>,
+    @SerialName("bundle_name") val bundleName: String = "",
+)
+
+@Serializable
+data class ToolDownloadEntry(
+    val name: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    val description: String = "",
+    val version: String = "",
+    @SerialName("binary_name") val binaryName: String = "",
+    val installed: Boolean = false,
+    val supported: Boolean = false,
+    @SerialName("sha256_pinned") val sha256Pinned: Boolean = false,
+    val path: String? = null,
+    val url: String? = null,
+    val size: Long? = null,
+    @SerialName("mod_time") val modTime: String? = null,
+)
+
+@Serializable
+data class ToolDownloadsResponse(
+    val tools: List<ToolDownloadEntry> = emptyList(),
+    @SerialName("bin_dir") val binDir: String = "",
+    val count: Int? = null,
+)
+
+@Serializable
+data class ToolDownloadInstallRequest(
+    val name: String,
+)
+
+@Serializable
+data class ToolDownloadInstallResponse(
+    val tool: ToolDownloadEntry? = null,
+    val ok: Boolean? = null,
+)

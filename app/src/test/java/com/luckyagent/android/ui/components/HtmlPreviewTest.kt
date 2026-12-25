@@ -587,8 +587,132 @@ class HtmlPreviewTest {
                 loader.fetch(evil.url("/api/v1/artifacts?path=workspace%2Fpage.html").toString())
                 val req = evil.takeRequest()
                 assertNull(req.getHeader("Authorization"))
-                assertNull(req.getHeader("X-API-Key"))
+            assertNull(req.getHeader("X-API-Key"))
             }
+        }
+    }
+
+    @Test fun htmlPreviewDocumentStampsDataThemeAndExposesAsyncInvokeShim() {
+        val darkTokens = HtmlThemeTokens(
+            isDark = true, bg = "#1A1B16", surface = "#23241E", surfaceAlt = "#23241E",
+            text = "#ECEFDF", textSecondary = "#C2C6B5", textMuted = "#A0A395",
+            border = "#3C3E35", borderStrong = "#888B7E", accent = "#9FCE53", onAccent = "#16190F",
+            accentSoft = "#314029", clay = "#E58C6D", onClay = "#1C100C",
+            success = "#7DCA83", warning = "#E8AE63", danger = "#ED7D7B", info = "#75B8E6",
+            series = listOf("#E58C6D"),
+        )
+        val darkDoc = Jsoup.parse(
+            htmlPreviewDocument(
+                source = "<p>hello</p>",
+                resourceBaseUrl = "",
+                themeTokens = darkTokens,
+                enableOpenUiBridge = true,
+            ),
+        )
+        assertEquals("dark", darkDoc.selectFirst("html")!!.attr("data-theme"))
+        val lightDoc = Jsoup.parse(
+            htmlPreviewDocument(
+                source = "<p>hello</p>",
+                resourceBaseUrl = "",
+                themeTokens = darkTokens.copy(isDark = false),
+                enableOpenUiBridge = true,
+            ),
+        )
+        assertEquals("light", lightDoc.selectFirst("html")!!.attr("data-theme"))
+
+        val csp = darkDoc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("worker-src 'none'"))
+
+        val shim = darkDoc.head().selectFirst("script")!!.data()
+        assertTrue(shim.contains("__luckyOpenUiPending"))
+        assertTrue(shim.contains("__luckyOpenUiResolveInvoke"))
+        assertTrue(shim.contains("invoke:function(op,params)"))
+        assertTrue(shim.contains("30000"))
+
+        val okScript = buildResolveInvokeJs("c_1\"alert(1)", Result.success("""{"ok":true}"""))
+        assertTrue(okScript.startsWith("window.__luckyOpenUiResolveInvoke&&window.__luckyOpenUiResolveInvoke("))
+        assertTrue(okScript.contains("true"))
+        val errScript = buildResolveInvokeJs("c_2", Result.failure(IllegalArgumentException("bad \"op\"")))
+        assertTrue(errScript.contains("false"))
+        assertTrue(errScript.contains("bad \\\"op\\\""))
+    }
+
+    @Test fun luckyOpenUiBridgeInvokeValidatesLimitsEnforcesConcurrencyAndDeliversAsync() {
+        val settled = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Result<String>>>()
+        val pendingReplies = java.util.concurrent.CopyOnWriteArrayList<(Result<String>) -> Unit>()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t1",
+                nodeId = "w1",
+                readState = { null },
+                writeState = { true },
+                canSendActionCheck = { true },
+                onAction = { true },
+                isMainThread = { false },
+                postToMain = { task ->
+                    worker.execute(task)
+                    true
+                },
+                onInvoke = { op, _, reply ->
+                    if (op == "sync.fast") {
+                        reply(Result.success("""{"op":"$op"}"""))
+                    } else {
+                        pendingReplies += reply
+                    }
+                },
+                resolveInvoke = { callId, result ->
+                    settled += (callId to result)
+                },
+            )
+
+            // Reject blank callId, blank op, and > 32 KB UTF-8 payload
+            bridge.invoke("", "models.list", "{}")
+            bridge.invoke("c1", "   ", "{}")
+            bridge.invoke("c2", "models.list", "\"${"中".repeat(12_000)}\"")
+
+            val validationDeadline = System.currentTimeMillis() + 2_000
+            while (settled.size < 3 && System.currentTimeMillis() < validationDeadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(3, settled.size)
+            assertTrue(settled.all { it.second.isFailure })
+            settled.clear()
+
+            // Fill 16 in-flight slots; 17th must be rejected immediately
+            for (i in 1..16) {
+                bridge.invoke("hold_$i", "logs.query", "{}")
+            }
+            val waitDispatched = System.currentTimeMillis() + 2_000
+            while (pendingReplies.size < 16 && System.currentTimeMillis() < waitDispatched) {
+                Thread.sleep(10)
+            }
+            assertEquals(16, pendingReplies.size)
+
+            bridge.invoke("overflow_17", "logs.query", "{}")
+            val waitOverflow = System.currentTimeMillis() + 2_000
+            while (settled.isEmpty() && System.currentTimeMillis() < waitOverflow) {
+                Thread.sleep(10)
+            }
+            assertEquals("overflow_17", settled.single().first)
+            assertTrue(settled.single().second.isFailure)
+            settled.clear()
+
+            // Settle one slot and verify new invoke succeeds
+            pendingReplies.removeAt(0)(Result.success("""{"entries":[]}"""))
+            bridge.invoke("fast_after_free", "sync.fast", "{}")
+            val waitFast = System.currentTimeMillis() + 2_000
+            while (settled.size < 2 && System.currentTimeMillis() < waitFast) {
+                Thread.sleep(10)
+            }
+            assertTrue(settled.any { it.first == "hold_1" && it.second.isSuccess })
+            assertTrue(settled.any { it.first == "fast_after_free" && it.second.getOrNull() == """{"op":"sync.fast"}""" })
+
+            // Clean up remaining pending replies
+            pendingReplies.forEach { it(Result.success("{}")) }
+        } finally {
+            worker.shutdownNow()
         }
     }
 }

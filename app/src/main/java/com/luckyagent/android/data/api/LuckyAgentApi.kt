@@ -173,14 +173,20 @@ class LuckyAgentApi(
         .callTimeout(110, TimeUnit.SECONDS)
         .build()
 
-    suspend fun listPlugins(): Result<PluginListResponse> =
-        pluginRequest("/api/v1/plugins", "GET")
+    suspend fun listPlugins(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<PluginListResponse> =
+        pluginRequest("/api/v1/plugins", "GET", origin = origin)
 
     suspend fun installPlugin(request: PluginInstallRequest): Result<PluginChangeResponse> =
         pluginRequest("/api/v1/plugins", "POST", json.encodeToString(request))
 
-    suspend fun setPluginEnabled(name: String, enabled: Boolean): Result<PluginChangeResponse> =
-        pluginRequest(pluginPath(name) + if (enabled) "/enable" else "/disable", "POST", "{}")
+    suspend fun setPluginEnabled(
+        name: String,
+        enabled: Boolean,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<PluginChangeResponse> =
+        pluginRequest(pluginPath(name) + if (enabled) "/enable" else "/disable", "POST", "{}", origin = origin)
 
     suspend fun updatePlugin(name: String, trust: Boolean): Result<PluginChangeResponse> =
         pluginRequest(pluginPath(name) + "/update", "POST", json.encodeToString(PluginUpdateRequest(trust)))
@@ -201,8 +207,13 @@ class LuckyAgentApi(
         return withContext(Dispatchers.IO) { block(connection) }
     }
 
-    private suspend inline fun <reified T> pluginRequest(path: String, method: String, payload: String? = null): Result<T> =
-        withManagementConnection { connection ->
+    private suspend inline fun <reified T> pluginRequest(
+        path: String,
+        method: String,
+        payload: String? = null,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<T> =
+        withManagementConnection(origin) { connection ->
             try {
                 val request = connection.managementRequest(path)
                     .method(method, payload?.toRequestBody(jsonMedia))
@@ -675,7 +686,9 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun getRuntimeConfig(): Result<RuntimeConfigSnapshot> = withManagementConnection { connection ->
+    suspend fun getRuntimeConfig(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<RuntimeConfigSnapshot> = withManagementConnection(origin) { connection ->
         runCatching {
             val request = connection.managementRequest("/api/v1/config").get().build()
             managementClient.newCall(request).execute().use { resp ->
@@ -702,7 +715,8 @@ class LuckyAgentApi(
         clearSecrets: List<String> = emptyList(),
         ifMatch: String? = null,
         dryRun: Boolean = false,
-    ): Result<RuntimeConfigPatchResponse> = withManagementConnection { connection ->
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<RuntimeConfigPatchResponse> = withManagementConnection(origin) { connection ->
         runCatching {
             val payload = json.encodeToString(RuntimeConfigPatchEnvelope(patch, clearSecrets, ifMatch, dryRun))
             val request = connection.managementRequest("/api/v1/config")
@@ -928,19 +942,21 @@ class LuckyAgentApi(
         sessionId: String,
         dryRun: Boolean = false,
         forceLocal: Boolean = false,
+        origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<CompactSessionResult> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection(origin) { connection ->
             runCatching {
+                val id = sessionId.trim()
+                require(id.isNotEmpty()) { "session id required" }
                 val payload = json.encodeToString(
                     CompactSessionRequest.serializer(),
                     CompactSessionRequest(dryRun = dryRun, forceLocal = forceLocal),
                 )
-                val request = Request.Builder()
-                    .url(url("/api/v1/sessions/$sessionId/compact"))
+                val request = connection.managementRequest("/api/v1/sessions", id, "compact")
                     .post(payload.toRequestBody(jsonMedia))
                     .header("Content-Type", "application/json")
                     .build()
-                client.newCall(request).execute().use { resp ->
+                managementClient.newCall(request).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("compact session ${resp.code}: $body")
                     json.decodeFromString(CompactSessionResult.serializer(), body)
@@ -993,16 +1009,20 @@ class LuckyAgentApi(
             }
         }
 
-    suspend fun memoryGraph(limit: Int = 300, includeIsolated: Boolean = false): Result<MemoryGraphResponse> = withContext(Dispatchers.IO) {
+    suspend fun memoryGraph(
+        limit: Int = 300,
+        includeIsolated: Boolean = false,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<MemoryGraphResponse> = withManagementConnection(origin) { connection ->
         runCatching {
-            val request = Request.Builder()
-                .url(url("/api/v1/memory/graph", buildMap {
-                    put("limit", limit.toString())
-                    if (includeIsolated) put("isolated", "1")
-                }))
+            val query = buildMap {
+                put("limit", limit.toString())
+                if (includeIsolated) put("isolated", "1")
+            }
+            val request = connection.managementQueryRequest("/api/v1/memory/graph", query)
                 .get()
                 .build()
-            client.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("memory graph ${resp.code}: $body")
                 json.decodeFromString(MemoryGraphResponse.serializer(), body)
@@ -1051,7 +1071,9 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun listGateways(): Result<List<GatewayStatus>> = withManagementConnection { connection ->
+    suspend fun listGateways(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<List<GatewayStatus>> = withManagementConnection(origin) { connection ->
         runCatching {
             val request = connection.managementRequest("/api/v1/gateways").get().build()
             managementClient.newCall(request).execute().use { resp ->
@@ -1068,7 +1090,11 @@ class LuckyAgentApi(
     }
 
     /** Starts a gateway in the host `lh serve` process. Other settings are read from host config. */
-    suspend fun startGateway(platform: String, token: String? = null): Result<Unit> = withManagementConnection { connection ->
+    suspend fun startGateway(
+        platform: String,
+        token: String? = null,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
         runCatching {
             val name = normalizeGatewayName(platform)
             val payload = json.encodeToString(
@@ -1087,7 +1113,10 @@ class LuckyAgentApi(
     }
 
     /** Stops a gateway that is registered in the host `lh serve` process. */
-    suspend fun stopGateway(platform: String): Result<Unit> = withManagementConnection { connection ->
+    suspend fun stopGateway(
+        platform: String,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
         runCatching {
             val name = normalizeGatewayName(platform)
             val request = connection.managementRequest("/api/v1/gateways/$name/stop")
@@ -1116,7 +1145,9 @@ class LuckyAgentApi(
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: body.take(500)
     }
 
-    suspend fun listSkills(): Result<SkillsResponse> = withManagementConnection { connection ->
+    suspend fun listSkills(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<SkillsResponse> = withManagementConnection(origin) { connection ->
         runCatching {
             val request = connection.managementRequest("/api/v1/skills").get().build()
             managementClient.newCall(request).execute().use { resp ->
@@ -1580,4 +1611,551 @@ class LuckyAgentApi(
                 }
             }
         }
+
+    suspend fun setSkillEnabled(
+        name: String,
+        enabled: Boolean,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val trimmed = name.trim()
+            require(trimmed.isNotEmpty() && !trimmed.contains('/') && !trimmed.contains('\\')) { "skill name invalid" }
+            managementVoidCall(
+                connection = connection,
+                method = "POST",
+                path = "/api/v1/skills",
+                trimmed,
+                if (enabled) "enable" else "disable",
+                payload = "{}",
+                label = "skill lifecycle",
+            )
+        }
+    }
+
+    suspend fun listTerminalTasks(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<TerminalTasksResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            managementGetJson(
+                connection = connection,
+                path = "/api/v1/terminal/tasks",
+                label = "terminal tasks",
+            )
+        }
+    }
+
+    suspend fun getTerminalTaskOutput(
+        taskId: String,
+        offset: Long = 0L,
+        limit: Int = 65_536,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<TerminalTaskOutputResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val id = taskId.trim()
+            require(id.isNotEmpty()) { "terminal task id required" }
+            val query = mapOf(
+                "offset" to offset.coerceAtLeast(0L).toString(),
+                "limit" to limit.coerceIn(1, 262_144).toString(),
+            )
+            val request = connection.managementSegmentsQueryRequest(
+                "/api/v1/terminal/tasks",
+                arrayOf(id, "output"),
+                query,
+            ).get().build()
+            managementClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("terminal output ${resp.code}: ${gatewayError(body)}")
+                json.decodeFromString(TerminalTaskOutputResponse.serializer(), body)
+            }
+        }
+    }
+
+    suspend fun sendTerminalInput(
+        taskId: String,
+        input: String,
+        eof: Boolean = false,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val id = taskId.trim()
+            require(id.isNotEmpty()) { "terminal task id required" }
+            val payload = json.encodeToString(TerminalInputRequest.serializer(), TerminalInputRequest(input = input, eof = eof))
+            managementVoidCall(
+                connection = connection,
+                method = "POST",
+                path = "/api/v1/terminal/tasks",
+                id,
+                "input",
+                payload = payload,
+                label = "terminal input",
+            )
+        }
+    }
+
+    suspend fun killTerminalTask(
+        taskId: String,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val id = taskId.trim()
+            require(id.isNotEmpty()) { "terminal task id required" }
+            managementVoidCall(
+                connection = connection,
+                method = "POST",
+                path = "/api/v1/terminal/tasks",
+                id,
+                "kill",
+                payload = "{}",
+                label = "terminal kill",
+            )
+        }
+    }
+
+    suspend fun queryRuntimeLogs(
+        level: String? = null,
+        component: String? = null,
+        q: String? = null,
+        afterSeq: Long = 0L,
+        limit: Int = 200,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<RuntimeLogsResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val query = buildMap {
+                level?.trim()?.takeIf { it.isNotEmpty() }?.let { put("level", it) }
+                component?.trim()?.takeIf { it.isNotEmpty() }?.let { put("component", it) }
+                q?.trim()?.takeIf { it.isNotEmpty() }?.let { put("q", it) }
+                if (afterSeq > 0L) put("after_seq", afterSeq.toString())
+                put("limit", limit.coerceIn(1, 2000).toString())
+            }
+            managementGetJson(
+                connection = connection,
+                path = "/api/v1/logs",
+                query = query,
+                label = "runtime logs",
+            )
+        }
+    }
+
+    suspend fun exportRuntimeLogs(
+        format: String = "ndjson",
+        level: String? = null,
+        component: String? = null,
+        q: String? = null,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<String> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val fmt = format.trim().lowercase().ifEmpty { "ndjson" }
+            require(fmt == "ndjson" || fmt == "json") { "unsupported log export format" }
+            val query = buildMap {
+                put("format", fmt)
+                level?.trim()?.takeIf { it.isNotEmpty() }?.let { put("level", it) }
+                component?.trim()?.takeIf { it.isNotEmpty() }?.let { put("component", it) }
+                q?.trim()?.takeIf { it.isNotEmpty() }?.let { put("q", it) }
+            }
+            val request = connection.managementQueryRequest("/api/v1/logs/export", query).get().build()
+            managementClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("export logs ${resp.code}: ${gatewayError(body)}")
+                body
+            }
+        }
+    }
+
+    suspend fun getUsageInsights(
+        window: String? = null,
+        sessionId: String? = null,
+        groupBy: String? = null,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<UsageInsightsResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val query = buildMap {
+                window?.trim()?.takeIf { it.isNotEmpty() }?.let { put("window", it) }
+                sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
+                groupBy?.trim()?.takeIf { it.isNotEmpty() }?.let { put("group_by", it) }
+            }
+            managementGetJson(
+                connection = connection,
+                path = "/api/v1/usage/insights",
+                query = query,
+                label = "usage insights",
+            )
+        }
+    }
+
+    suspend fun listWorkspaceFiles(
+        path: String = "",
+        recursive: Boolean = false,
+        limit: Int = 200,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<WorkspaceFilesResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val query = buildMap {
+                path.trim().takeIf { it.isNotEmpty() }?.let { put("path", it) }
+                if (recursive) put("recursive", "true")
+                put("limit", limit.coerceIn(1, 1000).toString())
+            }
+            managementGetJson(
+                connection = connection,
+                path = "/api/v1/workspace/files",
+                query = query,
+                label = "workspace files",
+            )
+        }
+    }
+
+    suspend fun previewWorkspaceFile(
+        path: String,
+        startLine: Int = 1,
+        maxLines: Int = 200,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<WorkspaceFilePreviewResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val targetPath = path.trim()
+            require(targetPath.isNotEmpty()) { "workspace file path required" }
+            val query = mapOf(
+                "path" to targetPath,
+                "start_line" to startLine.coerceAtLeast(1).toString(),
+                "max_lines" to maxLines.coerceIn(1, 500).toString(),
+            )
+            managementGetJson(
+                connection = connection,
+                path = "/api/v1/workspace/file",
+                query = query,
+                label = "workspace file",
+            )
+        }
+    }
+
+    suspend fun listWorkspaceLocks(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<WorkspaceLocksResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            managementGetJson(
+                connection = connection,
+                path = "/api/v1/workspace/locks",
+                label = "workspace locks",
+            )
+        }
+    }
+
+    suspend fun addWorkspaceLock(
+        path: String,
+        reason: String = "",
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<WorkspaceLock> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val targetPath = path.trim()
+            require(targetPath.isNotEmpty()) { "workspace lock path required" }
+            val payload = json.encodeToString(
+                WorkspaceLockRequest.serializer(),
+                WorkspaceLockRequest(path = targetPath, reason = reason.trim()),
+            )
+            managementSendJson(
+                connection = connection,
+                method = "POST",
+                path = "/api/v1/workspace/locks",
+                payload = payload,
+                label = "add workspace lock",
+            )
+        }
+    }
+
+    suspend fun removeWorkspaceLock(
+        path: String,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val targetPath = path.trim()
+            require(targetPath.isNotEmpty()) { "workspace lock path required" }
+            managementVoidCall(
+                connection = connection,
+                method = "DELETE",
+                path = "/api/v1/workspace/locks",
+                query = mapOf("path" to targetPath),
+                label = "remove workspace lock",
+            )
+        }
+    }
+
+    suspend fun listDeliverables(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<DeliverablesResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            managementGetJson(
+                connection = connection,
+                path = "/api/v1/deliverables",
+                label = "deliverables",
+            )
+        }
+    }
+
+    suspend fun stageDeliverable(
+        path: String,
+        name: String = "",
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<DeliverableEntry> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val targetPath = path.trim()
+            require(targetPath.isNotEmpty()) { "deliverable path required" }
+            val payload = json.encodeToString(
+                DeliverableStageRequest.serializer(),
+                DeliverableStageRequest(path = targetPath, name = name.trim()),
+            )
+            val request = connection.managementRequest("/api/v1/deliverables/stage")
+                .post(payload.toRequestBody(jsonMedia))
+                .header("Content-Type", "application/json")
+                .build()
+            managementClient.newCall(request).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("stage deliverable ${resp.code}: ${gatewayError(raw)}")
+                val wrapped = json.decodeFromString(DeliverableStageResponse.serializer(), raw)
+                wrapped.deliverable ?: json.decodeFromString(DeliverableEntry.serializer(), raw)
+            }
+        }
+    }
+
+    suspend fun createDeliverableLink(
+        deliverable: String,
+        ttlSeconds: Long? = null,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<DeliverableLinkResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val target = deliverable.trim()
+            require(target.isNotEmpty()) { "deliverable required" }
+            val payload = json.encodeToString(
+                DeliverableLinkRequest.serializer(),
+                DeliverableLinkRequest(deliverable = target, ttlSeconds = ttlSeconds?.takeIf { it > 0L }),
+            )
+            managementSendJson(
+                connection = connection,
+                method = "POST",
+                path = "/api/v1/deliverables/links",
+                payload = payload,
+                label = "create deliverable link",
+            )
+        }
+    }
+
+    suspend fun revokeDeliverableLink(
+        token: String,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val trimmed = token.trim()
+            require(trimmed.isNotEmpty()) { "deliverable link token required" }
+            managementVoidCall(
+                connection = connection,
+                method = "DELETE",
+                path = "/api/v1/deliverables/links",
+                trimmed,
+                label = "revoke deliverable link",
+            )
+        }
+    }
+
+    suspend fun fetchDeliverableBundle(
+        deliverables: List<String>,
+        bundleName: String = "",
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<ByteArray> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val clean = deliverables.map { it.trim() }.filter { it.isNotEmpty() }
+            require(clean.isNotEmpty()) { "deliverables required" }
+            val payload = json.encodeToString(
+                DeliverableBundleRequest.serializer(),
+                DeliverableBundleRequest(deliverables = clean, bundleName = bundleName.trim()),
+            )
+            val request = connection.managementRequest("/api/v1/deliverables/bundle")
+                .post(payload.toRequestBody(jsonMedia))
+                .header("Content-Type", "application/json")
+                .build()
+            managementClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val snippet = resp.body?.string().orEmpty().take(300)
+                    error("deliverable bundle ${resp.code}: ${gatewayError(snippet)}")
+                }
+                val body = resp.body ?: error("服务器返回了空文件")
+                val contentLength = body.contentLength().takeIf { it >= 0L }
+                if (contentLength != null && contentLength > MaxDownloadBytes) {
+                    error("文件不能超过 31 MB")
+                }
+                body.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MaxDownloadBytes) error("文件不能超过 31 MB")
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                }
+            }
+        }
+    }
+
+    suspend fun downloadDeliverableBundle(
+        deliverables: List<String>,
+        bundleName: String = "",
+        context: Context,
+        origin: ClientSettings = settingsRepository.snapshot(),
+        onProgress: (bytesCopied: Long, contentLength: Long?) -> Unit = { _, _ -> },
+    ): Result<AttachmentDownload> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val clean = deliverables.map { it.trim() }.filter { it.isNotEmpty() }
+            require(clean.isNotEmpty()) { "deliverables required" }
+            val safeName = bundleName.trim()
+                .replace('/', '_')
+                .replace('\\', '_')
+                .replace("..", "_")
+                .takeIf { it.isNotBlank() }
+                ?.let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
+                ?: "deliverables-bundle.zip"
+            val destinationName = uniqueDownloadName(context, safeName)
+            val payload = json.encodeToString(
+                DeliverableBundleRequest.serializer(),
+                DeliverableBundleRequest(deliverables = clean, bundleName = bundleName.trim()),
+            )
+            val request = connection.managementRequest("/api/v1/deliverables/bundle")
+                .post(payload.toRequestBody(jsonMedia))
+                .header("Content-Type", "application/json")
+                .build()
+            managementClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val snippet = resp.body?.string().orEmpty().take(300)
+                    error("deliverable bundle ${resp.code}: ${gatewayError(snippet)}")
+                }
+                val body = resp.body ?: error("服务器返回了空文件")
+                val contentLength = body.contentLength().takeIf { it >= 0L }
+                if (contentLength != null && contentLength > MaxDownloadBytes) {
+                    error("文件不能超过 31 MB")
+                }
+                body.byteStream().use { source ->
+                    streamAttachmentBody(context, source, destinationName, "application/zip", contentLength, onProgress)
+                }
+            }
+        }
+    }
+
+    suspend fun listToolDownloads(
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<ToolDownloadsResponse> = withManagementConnection(origin) { connection ->
+        runCatching {
+            managementGetJson(
+                connection = connection,
+                path = "/api/v1/tools/downloads",
+                label = "tool downloads",
+            )
+        }
+    }
+
+    suspend fun installToolDownload(
+        name: String,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<ToolDownloadEntry> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val trimmed = name.trim()
+            require(trimmed.isNotEmpty()) { "tool name required" }
+            val payload = json.encodeToString(
+                ToolDownloadInstallRequest.serializer(),
+                ToolDownloadInstallRequest(name = trimmed),
+            )
+            val request = connection.managementRequest("/api/v1/tools/downloads/install")
+                .post(payload.toRequestBody(jsonMedia))
+                .header("Content-Type", "application/json")
+                .build()
+            managementClient.newCall(request).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("install tool download ${resp.code}: ${gatewayError(raw)}")
+                val wrapped = json.decodeFromString(ToolDownloadInstallResponse.serializer(), raw)
+                wrapped.tool ?: json.decodeFromString(ToolDownloadEntry.serializer(), raw)
+            }
+        }
+    }
+
+    suspend fun deleteToolDownload(
+        name: String,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
+        runCatching {
+            val trimmed = name.trim()
+            require(trimmed.isNotEmpty()) { "tool name required" }
+            managementVoidCall(
+                connection = connection,
+                method = "DELETE",
+                path = "/api/v1/tools/downloads",
+                trimmed,
+                label = "delete tool download",
+            )
+        }
+    }
+
+    private fun ClientSettings.managementSegmentsQueryRequest(
+        path: String,
+        segments: Array<out String>,
+        query: Map<String, String>,
+    ): Request.Builder {
+        val request = managementRequest(path, *segments)
+        if (query.isNotEmpty()) {
+            val target = request.build().url.newBuilder()
+            query.forEach { (name, value) -> target.addQueryParameter(name, value) }
+            request.url(target.build())
+        }
+        return request
+    }
+
+    private inline fun <reified T> managementGetJson(
+        connection: ClientSettings,
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        label: String,
+    ): T {
+        val request = (if (query.isEmpty()) connection.managementRequest(path) else connection.managementQueryRequest(path, query))
+            .get()
+            .build()
+        managementClient.newCall(request).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("$label ${resp.code}: ${gatewayError(body)}")
+            return json.decodeFromString(body)
+        }
+    }
+
+    private inline fun <reified T> managementSendJson(
+        connection: ClientSettings,
+        method: String,
+        path: String,
+        vararg segments: String,
+        payload: String? = null,
+        label: String,
+    ): T {
+        val body = payload?.toRequestBody(jsonMedia)
+        val builder = connection.managementRequest(path, *segments).method(method, body)
+        if (payload != null) builder.header("Content-Type", "application/json")
+        managementClient.newCall(builder.build()).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("$label ${resp.code}: ${gatewayError(raw)}")
+            return json.decodeFromString(raw)
+        }
+    }
+
+    private fun managementVoidCall(
+        connection: ClientSettings,
+        method: String,
+        path: String,
+        vararg segments: String,
+        query: Map<String, String> = emptyMap(),
+        payload: String? = null,
+        label: String,
+    ) {
+        val body = payload?.toRequestBody(jsonMedia)
+        val builder = connection.managementSegmentsQueryRequest(path, segments, query).method(method, body)
+        if (payload != null) builder.header("Content-Type", "application/json")
+        managementClient.newCall(builder.build()).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("$label ${resp.code}: ${gatewayError(raw)}")
+        }
+    }
 }

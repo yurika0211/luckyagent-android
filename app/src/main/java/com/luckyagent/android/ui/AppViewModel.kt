@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import com.luckyagent.android.data.AppContainer
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiDelta
+import com.luckyagent.android.data.openui.OpenUiHostBackend
+import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
 import com.luckyagent.android.data.openui.asOpenUiDelta
 import com.luckyagent.android.data.openui.chartApplyErrorFor
 import com.luckyagent.android.data.openui.mergePatch
@@ -39,6 +41,11 @@ import com.luckyagent.android.data.cache.olderHistoryOffset
 import com.luckyagent.android.data.cache.olderPageEnd
 import com.luckyagent.android.data.cache.prependOlderPage
 import com.luckyagent.android.data.cache.withContentTruncation
+import com.luckyagent.android.data.api.AttachmentDownload
+import com.luckyagent.android.data.api.CompactSessionResult
+import com.luckyagent.android.data.api.DeliverableEntry
+import com.luckyagent.android.data.api.DeliverableLinkResponse
+import com.luckyagent.android.data.api.LuckyAgentApi
 import com.luckyagent.android.data.api.MediaAttachment
 import com.luckyagent.android.data.media.ChatImageUpload
 import com.luckyagent.android.data.api.ModelRef
@@ -145,6 +152,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 import com.luckyagent.android.ui.util.artifactDownloadUrl
@@ -154,6 +162,7 @@ import com.luckyagent.android.ui.util.chatMediaFromAttachmentJson
 import com.luckyagent.android.ui.util.downloadPercent
 import com.luckyagent.android.ui.util.downloadProgressLabel
 import com.luckyagent.android.ui.util.downloadSpeedBytesPerSecond
+import com.luckyagent.android.ui.util.sanitizeFileName
 import java.io.File
 import java.util.UUID
 
@@ -2558,8 +2567,11 @@ class AppViewModel(
             media.copy(descriptor = media.descriptor.copy(type = normalizeMediaType(media.descriptor.type)))
         }
 
-    private fun artifactDescriptor(path: String): MediaAttachment? {
-        val downloadUrl = artifactDownloadUrl(path, container.settingsRepository.snapshot().apiBase) ?: return null
+    private fun artifactDescriptor(
+        path: String,
+        apiBase: String = container.settingsRepository.snapshot().apiBase,
+    ): MediaAttachment? {
+        val downloadUrl = artifactDownloadUrl(path, apiBase) ?: return null
         val fileName = path.replace('\\', '/').substringAfterLast('/').takeIf { it.isNotBlank() } ?: return null
         val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
             fileName.substringAfterLast('.', "").lowercase(),
@@ -3427,6 +3439,28 @@ class AppViewModel(
     }
 
     fun sendOpenUiStructuredAction(action: OpenUiAction): Boolean {
+        if (classifyOpenUiStructuredAction(action) == OpenUiStructuredActionRoute.DeterministicHost) {
+            val origin = _ui.value
+            if (isStandaloneConnection()) {
+                showSnackbar("独立模式不支持宿主机操作")
+                return false
+            }
+            if (!taskConnectionMatches(origin)) return false
+            val backend = openUiHostBackendFor(origin)
+            viewModelScope.launch {
+                val res = OpenUiHostRpcDispatcher.dispatchAction(
+                    action = action,
+                    isInteractive = true,
+                    backend = backend,
+                )
+                if (!taskConnectionMatches(origin)) return@launch
+                res.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    showSnackbar("操作失败 · ${error.message ?: "请重试"}")
+                }
+            }
+            return true
+        }
         if (action.treeId.isBlank() || action.widgetId.isBlank()) return false
         if (action.treeId in _ui.value.openUiInFlightTreeIds) return false
         val sessionId = currentSessionId()
@@ -3451,6 +3485,222 @@ class AppViewModel(
             ),
         )
         return true
+    }
+
+    internal fun openUiHostBackendFor(origin: AppUiState): OpenUiHostBackend = createOpenUiHostBackend(
+        api = container.api,
+        origin = origin,
+        artifactDescriptorFor = { path, apiBase -> artifactDescriptor(path, apiBase) },
+        downloadAttachment = { descriptor, settings ->
+            container.api.downloadAttachment(container.appContext, descriptor, settings)
+        },
+        downloadDeliverableBundle = { deliverables, bundleName, settings ->
+            container.api.downloadDeliverableBundle(
+                deliverables = deliverables,
+                bundleName = bundleName,
+                context = container.appContext,
+                origin = settings,
+            )
+        },
+        isTaskCurrent = { taskConnectionMatches(origin) },
+        isApprovalCurrent = { approvalConnectionMatches(origin) },
+        currentSessionIdProvider = { origin.settings.sessionId.ifBlank { currentSessionId() } },
+        onSwitchModelSuccess = { kind, model ->
+            showSnackbar("${modelKindLabel(kind)}模型已切换：$model")
+            loadModels(force = true)
+        },
+        onSetModelEffortSuccess = { next ->
+            _ui.update {
+                it.copy(
+                    modelEffort = next,
+                    modelEffortError = null,
+                    snackbarMessage = "思维强度已更新",
+                )
+            }
+        },
+        onPatchRuntimeConfigSuccess = { result ->
+            _ui.update { current ->
+                current.copy(
+                    runtimeConfig = result.config?.let { RuntimeConfigSnapshot(it, result.version) } ?: current.runtimeConfig,
+                    runtimeConfigEtag = result.version.ifBlank { current.runtimeConfigEtag },
+                    runtimeConfigDraft = result.config ?: current.runtimeConfigDraft,
+                    runtimeConfigPreview = result,
+                    configRevision = current.configRevision + 1,
+                    snackbarMessage = "配置已保存",
+                )
+            }
+            if (result.config == null) loadRuntimeConfig(force = true)
+        },
+        onSetPluginEnabledSuccess = { name, enabled ->
+            val label = if (enabled) "已设为启用" else "已设为停用"
+            showSnackbar("$label $name")
+            refreshPlugins()
+        },
+        onSetSkillEnabledSuccess = { name, enabled ->
+            val label = if (enabled) "已启用技能" else "已停用技能"
+            showSnackbar("$label $name")
+            refreshSkills()
+        },
+        onStartGatewaySuccess = { platform ->
+            showSnackbar("$platform 已启动")
+            refreshGateways()
+        },
+        onStopGatewaySuccess = { platform ->
+            showSnackbar("$platform 已停止")
+            refreshGateways()
+        },
+        onResolveApprovalSuccess = { approvalId ->
+            _ui.update { state ->
+                state.copy(pendingApprovals = state.pendingApprovals.filterNot { it.id == approvalId })
+            }
+            viewModelScope.launch { refreshApprovalsInternal() }
+        },
+        onCompactSessionSuccess = { targetId, result ->
+            val title = origin.sessions.firstOrNull { it.id == targetId }?.title?.takeIf { it.isNotBlank() } ?: targetId
+            showSnackbar(compactResultLine(title, result))
+            if (targetId == currentSessionId()) {
+                loadHistory(targetId, reset = true)
+                refreshContextInspect(targetId)
+            }
+            refreshSessions()
+        },
+        onAttachmentDownloaded = { saved, mimeType ->
+            val prefix = if (mimeType == "application/zip") "打包下载完成" else "下载完成"
+            publishAttachmentNotice(
+                text = "$prefix · ${saved.displayName} · ${attachmentDownloadLocation(container.appContext, saved.displayName)}",
+                isComplete = true,
+                openUri = saved.uri.toString(),
+                mimeType = mimeType,
+            )
+        },
+    )
+
+    fun invokeOpenUiRpc(
+        op: String,
+        paramsJson: String,
+        isInteractive: Boolean,
+        callback: (Result<String>) -> Unit,
+    ) {
+        val origin = _ui.value
+        val blocked = openUiRpcBlockReason(
+            isStandalone = isStandaloneConnection(),
+            apiBaseBlank = origin.settings.apiBase.isBlank(),
+            connectionMatches = taskConnectionMatches(origin),
+            op = op,
+            isInteractive = isInteractive,
+        )
+        if (blocked != null) {
+            callback(Result.failure(blocked))
+            return
+        }
+        val backend = openUiHostBackendFor(origin)
+        viewModelScope.launch {
+            val result = OpenUiHostRpcDispatcher.dispatch(
+                op = op,
+                paramsJson = paramsJson,
+                isInteractive = isInteractive,
+                backend = backend,
+            )
+            if (!taskConnectionMatches(origin)) {
+                callback(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            callback(result)
+        }
+    }
+
+    fun createDeliverableShareLink(
+        deliverable: String,
+        ttlSeconds: Long? = null,
+        onResult: (Result<DeliverableLinkResponse>) -> Unit,
+    ) {
+        val origin = _ui.value
+        if (isStandaloneConnection()) {
+            onResult(Result.failure(IllegalStateException("独立模式不支持创建分享链接")))
+            return
+        }
+        if (!taskConnectionMatches(origin)) {
+            onResult(Result.failure(IllegalStateException("连接已切换")))
+            return
+        }
+        viewModelScope.launch {
+            val result = container.api.createDeliverableLink(deliverable, ttlSeconds, origin.settings)
+            if (!taskConnectionMatches(origin)) {
+                onResult(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            onResult(result)
+        }
+    }
+
+    fun revokeDeliverableShareLink(
+        token: String,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        val origin = _ui.value
+        if (isStandaloneConnection()) {
+            onResult(Result.failure(IllegalStateException("独立模式不支持撤销分享链接")))
+            return
+        }
+        if (!taskConnectionMatches(origin)) {
+            onResult(Result.failure(IllegalStateException("连接已切换")))
+            return
+        }
+        viewModelScope.launch {
+            val result = container.api.revokeDeliverableLink(token, origin.settings)
+            if (!taskConnectionMatches(origin)) {
+                onResult(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            if (result.isSuccess) {
+                showSnackbar("分享链接已撤销")
+            }
+            onResult(result)
+        }
+    }
+
+    fun downloadDeliverablesZip(
+        context: Context,
+        deliverables: List<String>,
+        bundleName: String = "",
+        onResult: (Result<AttachmentDownload>) -> Unit = {},
+    ) {
+        val origin = _ui.value
+        if (isStandaloneConnection()) {
+            val err = IllegalStateException("独立模式不支持打包下载")
+            publishAttachmentNotice(err.message ?: "打包下载失败", isError = true)
+            onResult(Result.failure(err))
+            return
+        }
+        if (!taskConnectionMatches(origin)) {
+            onResult(Result.failure(IllegalStateException("连接已切换")))
+            return
+        }
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val result = container.api.downloadDeliverableBundle(
+                deliverables = deliverables,
+                bundleName = bundleName,
+                context = appContext,
+                origin = origin.settings,
+            )
+            if (!taskConnectionMatches(origin)) {
+                onResult(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            result.onSuccess { saved ->
+                publishAttachmentNotice(
+                    text = "打包下载完成 · ${saved.displayName} · ${attachmentDownloadLocation(appContext, saved.displayName)}",
+                    isComplete = true,
+                    openUri = saved.uri.toString(),
+                    mimeType = "application/zip",
+                )
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                publishAttachmentNotice("打包下载失败 · ${error.message ?: "未知错误"}", isError = true)
+            }
+            onResult(result)
+        }
     }
 
     /** Chart apply may be sent again. It does not lock Actions selection. */
@@ -5521,7 +5771,7 @@ class AppViewModel(
         if (_ui.value.attachmentDownload.phase == AttachmentDownloadPhase.Running) return
         val descriptor = media.descriptor
         val downloadUrl = descriptor.fileUrl?.takeIf { it.isNotBlank() }
-            ?: descriptor.filePath?.let(::artifactDescriptor)?.fileUrl
+            ?: descriptor.filePath?.let { artifactDescriptor(it, origin.settings.apiBase)?.fileUrl }
         if (downloadUrl.isNullOrBlank()) {
             publishAttachmentNotice("附件没有可下载的地址", isError = true)
             return
@@ -8013,3 +8263,344 @@ internal fun applySocketStateToUi(
         openUiInFlightTreeIds = if (disconnected) emptySet() else state.openUiInFlightTreeIds,
     )
 }
+
+internal enum class OpenUiStructuredActionRoute { DeterministicHost, WebSocketTurn }
+
+internal fun classifyOpenUiStructuredAction(action: OpenUiAction): OpenUiStructuredActionRoute =
+    if (OpenUiHostRpcDispatcher.isDeterministicAction(action)) {
+        OpenUiStructuredActionRoute.DeterministicHost
+    } else {
+        OpenUiStructuredActionRoute.WebSocketTurn
+    }
+
+internal fun openUiRpcBlockReason(
+    isStandalone: Boolean,
+    apiBaseBlank: Boolean,
+    connectionMatches: Boolean = true,
+    op: String,
+    isInteractive: Boolean,
+): Throwable? {
+    if (isStandalone) return IllegalStateException("独立模式不支持宿主机调用")
+    if (apiBaseBlank) return IllegalStateException("未配置服务器地址")
+    if (!connectionMatches) return IllegalStateException("连接已切换")
+    val trimmed = op.trim()
+    if (OpenUiHostRpcDispatcher.isMutationOperation(trimmed) && !isInteractive) {
+        return IllegalArgumentException("非交互状态下禁止执行变更操作: $trimmed")
+    }
+    return null
+}
+
+private val OpenUiRpcJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+internal fun createOpenUiHostBackend(
+    api: LuckyAgentApi,
+    origin: AppUiState,
+    artifactDescriptorFor: (path: String, apiBase: String) -> MediaAttachment? = { path, apiBase ->
+        artifactDownloadUrl(path, apiBase)?.let { url ->
+            MediaAttachment(
+                fileUrl = url,
+                filePath = path,
+                fileName = sanitizeFileName(path.replace('\\', '/').substringAfterLast('/')),
+            )
+        }
+    },
+    downloadAttachment: suspend (MediaAttachment, ClientSettings) -> Result<AttachmentDownload>,
+    downloadDeliverableBundle: suspend (List<String>, String, ClientSettings) -> Result<AttachmentDownload>,
+    isTaskCurrent: () -> Boolean = { true },
+    isApprovalCurrent: () -> Boolean = isTaskCurrent,
+    currentSessionIdProvider: () -> String = { origin.settings.sessionId.ifBlank { "android-main" } },
+    onSwitchModelSuccess: (kind: String, model: String) -> Unit = { _, _ -> },
+    onSetModelEffortSuccess: (ModelEffortResponse) -> Unit = {},
+    onPatchRuntimeConfigSuccess: (RuntimeConfigPatchResponse) -> Unit = {},
+    onSetPluginEnabledSuccess: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onSetSkillEnabledSuccess: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onStartGatewaySuccess: (platform: String) -> Unit = {},
+    onStopGatewaySuccess: (platform: String) -> Unit = {},
+    onResolveApprovalSuccess: (approvalId: String) -> Unit = {},
+    onCompactSessionSuccess: (targetId: String, CompactSessionResult) -> Unit = { _, _ -> },
+    onAttachmentDownloaded: (AttachmentDownload, mimeType: String?) -> Unit = { _, _ -> },
+): OpenUiHostBackend = object : OpenUiHostBackend {
+    private val settings = origin.settings
+
+    override suspend fun listTerminalTasks(): Result<JsonElement> =
+        api.listTerminalTasks(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun getTerminalTaskOutput(taskId: String, offset: Long, limit: Int): Result<JsonElement> =
+        api.getTerminalTaskOutput(taskId, offset, limit, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun queryRuntimeLogs(
+        level: String?,
+        component: String?,
+        q: String?,
+        afterSeq: Long,
+        limit: Int,
+    ): Result<JsonElement> =
+        api.queryRuntimeLogs(level, component, q, afterSeq, limit, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun getUsageInsights(window: String?, sessionId: String?, groupBy: String?): Result<JsonElement> =
+        api.getUsageInsights(window, sessionId, groupBy, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listWorkspaceFiles(path: String, recursive: Boolean, limit: Int): Result<JsonElement> =
+        api.listWorkspaceFiles(path, recursive, limit, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun previewWorkspaceFile(path: String, startLine: Int, maxLines: Int): Result<JsonElement> =
+        api.previewWorkspaceFile(path, startLine, maxLines, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listWorkspaceLocks(): Result<JsonElement> =
+        api.listWorkspaceLocks(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listDeliverables(): Result<JsonElement> =
+        api.listDeliverables(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listToolDownloads(): Result<JsonElement> =
+        api.listToolDownloads(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listModels(kind: String?, refresh: Boolean): Result<JsonElement> =
+        api.listModels(kind, refresh, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun getConfig(): Result<JsonElement> =
+        api.getRuntimeConfig(settings).map { snapshot ->
+            buildJsonObject {
+                put("config", snapshot.config)
+                snapshot.etag?.takeIf { it.isNotBlank() }?.let { put("etag", it) }
+            }
+        }
+
+    override suspend fun listSkills(): Result<JsonElement> =
+        api.listSkills(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listPlugins(): Result<JsonElement> =
+        api.listPlugins(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listGateways(): Result<JsonElement> =
+        api.listGateways(settings).map { list ->
+            buildJsonObject {
+                put("gateways", OpenUiRpcJson.encodeToJsonElement(list))
+                put("count", list.size)
+            }
+        }
+
+    override suspend fun listApprovals(): Result<JsonElement> =
+        api.listApprovals(settings).map { list ->
+            buildJsonObject {
+                put("approvals", OpenUiRpcJson.encodeToJsonElement(list))
+                put("count", list.size)
+            }
+        }
+
+    override suspend fun getMemoryGraph(limit: Int, includeIsolated: Boolean): Result<JsonElement> =
+        api.memoryGraph(limit, includeIsolated, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listSessions(query: String): Result<JsonElement> =
+        api.listSessions(query, settings).map { list ->
+            buildJsonObject {
+                put("sessions", OpenUiRpcJson.encodeToJsonElement(list))
+                put("count", list.size)
+            }
+        }
+
+    override suspend fun switchModel(kind: String, model: String, provider: String?): Result<JsonElement> =
+        api.switchModel(kind, model, provider, settings).map {
+            if (isTaskCurrent()) onSwitchModelSuccess(kind, model)
+            buildJsonObject {
+                put("ok", true)
+                put("kind", kind)
+                put("model", model)
+                provider?.takeIf { it.isNotBlank() }?.let { put("provider", it) }
+            }
+        }
+
+    override suspend fun setModelEffort(effort: String): Result<JsonElement> =
+        api.setModelEffort(effort, settings).map { next ->
+            if (isTaskCurrent()) onSetModelEffortSuccess(next)
+            OpenUiRpcJson.encodeToJsonElement(next)
+        }
+
+    override suspend fun patchRuntimeConfig(
+        patch: JsonObject,
+        clearSecrets: List<String>,
+        ifMatch: String?,
+        dryRun: Boolean,
+    ): Result<JsonElement> {
+        val effectiveIfMatch = ifMatch?.takeIf { it.isNotBlank() } ?: origin.runtimeConfigEtag
+        return api.patchRuntimeConfig(patch, clearSecrets, effectiveIfMatch, dryRun, settings).map { result ->
+            if (!dryRun && !result.dryRun && isTaskCurrent()) {
+                onPatchRuntimeConfigSuccess(result)
+            }
+            OpenUiRpcJson.encodeToJsonElement(result)
+        }
+    }
+
+    override suspend fun setPluginEnabled(name: String, enabled: Boolean): Result<JsonElement> =
+        api.setPluginEnabled(name, enabled, settings).map { changed ->
+            if (isTaskCurrent()) onSetPluginEnabledSuccess(name, enabled)
+            OpenUiRpcJson.encodeToJsonElement(changed)
+        }
+
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean): Result<JsonElement> =
+        api.setSkillEnabled(name, enabled, settings).map {
+            if (isTaskCurrent()) onSetSkillEnabledSuccess(name, enabled)
+            buildJsonObject {
+                put("ok", true)
+                put("name", name)
+                put("enabled", enabled)
+            }
+        }
+
+    override suspend fun startGateway(platform: String, token: String?): Result<JsonElement> =
+        api.startGateway(platform, token, settings).map {
+            if (isTaskCurrent()) onStartGatewaySuccess(platform)
+            buildJsonObject {
+                put("ok", true)
+                put("platform", platform)
+                put("running", true)
+            }
+        }
+
+    override suspend fun stopGateway(platform: String): Result<JsonElement> =
+        api.stopGateway(platform, settings).map {
+            if (isTaskCurrent()) onStopGatewaySuccess(platform)
+            buildJsonObject {
+                put("ok", true)
+                put("platform", platform)
+                put("running", false)
+            }
+        }
+
+    override suspend fun resolveApproval(
+        provider: String,
+        approvalId: String,
+        decision: String,
+        input: String,
+    ): Result<JsonElement> {
+        val approval = origin.pendingApprovals.firstOrNull { it.id == approvalId }
+            ?: PendingApproval(provider = provider, id = approvalId)
+        return api.resolveApproval(approval, decision, input, settings).map {
+            if (isApprovalCurrent()) onResolveApprovalSuccess(approvalId)
+            buildJsonObject {
+                put("ok", true)
+                put("provider", approval.provider)
+                put("approval_id", approvalId)
+                put("decision", decision)
+            }
+        }
+    }
+
+    override suspend fun compactSession(sessionId: String?, forceLocal: Boolean): Result<JsonElement> {
+        val targetId = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: currentSessionIdProvider()
+        return api.compactSession(targetId, dryRun = false, forceLocal = forceLocal, origin = settings).map { result ->
+            if (isTaskCurrent()) onCompactSessionSuccess(targetId, result)
+            OpenUiRpcJson.encodeToJsonElement(result)
+        }
+    }
+
+    override suspend fun downloadDeliverable(
+        deliverable: String,
+        fileUrl: String?,
+        fileName: String?,
+        mimeType: String?,
+    ): Result<JsonElement> {
+        var matchedEntry: DeliverableEntry? = null
+        val resolvedUrl = fileUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: artifactDescriptorFor(deliverable, settings.apiBase)?.fileUrl
+            ?: deliverable.trim().takeIf {
+                it.startsWith("/api/") || it.startsWith("http://") || it.startsWith("https://")
+            }
+            ?: api.listDeliverables(settings).getOrNull()?.let { resp ->
+                val items = resp.deliverables.ifEmpty { resp.entries }
+                matchedEntry = items.firstOrNull {
+                    it.id == deliverable || it.filePath == deliverable || it.fileName == deliverable
+                }
+                matchedEntry?.fileUrl?.takeIf { it.isNotBlank() }
+                    ?: matchedEntry?.filePath?.let { artifactDescriptorFor(it, settings.apiBase)?.fileUrl }
+            }
+        if (resolvedUrl.isNullOrBlank()) {
+            return Result.failure(IllegalArgumentException("未找到可下载的交付物地址"))
+        }
+        val resolvedFileName = fileName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedEntry?.fileName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: deliverable.substringAfterLast('/')
+        val resolvedMimeType = mimeType?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedEntry?.mimeType?.trim()?.takeIf { it.isNotEmpty() }
+        val descriptor = MediaAttachment(
+            fileId = deliverable,
+            fileUrl = resolvedUrl,
+            filePath = matchedEntry?.filePath?.takeIf { it.isNotBlank() } ?: deliverable,
+            fileName = sanitizeFileName(resolvedFileName),
+            mimeType = resolvedMimeType,
+        )
+        return downloadAttachment(descriptor, settings).map { saved ->
+            if (isTaskCurrent()) onAttachmentDownloaded(saved, descriptor.mimeType)
+            encodeAttachmentDownloadResult(saved.displayName, saved.uri.toString())
+        }
+    }
+
+    override suspend fun createDeliverableLink(deliverable: String, ttlSeconds: Long?): Result<JsonElement> =
+        api.createDeliverableLink(deliverable, ttlSeconds, settings)
+            .map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun revokeDeliverableLink(token: String): Result<JsonElement> =
+        api.revokeDeliverableLink(token, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("token", token)
+                put("revoked", true)
+            }
+        }
+
+    override suspend fun downloadDeliverableBundle(deliverables: List<String>, bundleName: String): Result<JsonElement> =
+        downloadDeliverableBundle(deliverables, bundleName, settings).map { saved ->
+            if (isTaskCurrent()) onAttachmentDownloaded(saved, "application/zip")
+            encodeAttachmentDownloadResult(saved.displayName, saved.uri.toString())
+        }
+
+    override suspend fun sendTerminalInput(taskId: String, input: String, eof: Boolean): Result<JsonElement> =
+        api.sendTerminalInput(taskId, input, eof, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("task_id", taskId)
+            }
+        }
+
+    override suspend fun killTerminalTask(taskId: String): Result<JsonElement> =
+        api.killTerminalTask(taskId, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("task_id", taskId)
+            }
+        }
+
+    override suspend fun lockWorkspacePath(path: String, reason: String): Result<JsonElement> =
+        api.addWorkspaceLock(path, reason, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun unlockWorkspacePath(path: String): Result<JsonElement> =
+        api.removeWorkspaceLock(path, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("path", path)
+                put("unlocked", true)
+            }
+        }
+
+    override suspend fun installToolDownload(name: String): Result<JsonElement> =
+        api.installToolDownload(name, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun deleteToolDownload(name: String): Result<JsonElement> =
+        api.deleteToolDownload(name, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("name", name)
+                put("deleted", true)
+            }
+        }
+}
+
+internal fun encodeAttachmentDownloadResult(displayName: String, uriString: String): JsonObject =
+    buildJsonObject {
+        put("ok", true)
+        put("display_name", displayName)
+        put("uri", uriString)
+    }

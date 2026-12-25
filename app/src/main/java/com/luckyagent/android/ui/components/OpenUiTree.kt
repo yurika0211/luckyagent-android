@@ -210,6 +210,7 @@ fun OpenUiTree(
     readWidgetState: (widgetId: String) -> String? = { null },
     writeWidgetState: (widgetId: String, stateJson: String) -> Boolean = { _, _ -> true },
     onStructuredAction: (OpenUiAction) -> Boolean = { false },
+    onOpenUiInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
 ) {
     if (tree.nodes.isEmpty()) return
     val ion = ionPalette(CloverTheme.isDark)
@@ -271,6 +272,7 @@ fun OpenUiTree(
                             readWidgetState = readWidgetState,
                             writeWidgetState = writeWidgetState,
                             onStructuredAction = onStructuredAction,
+                            onOpenUiInvoke = onOpenUiInvoke,
                         )
                     }
                     if (actionsWaiting) {
@@ -331,6 +333,7 @@ private fun OpenUiNodeView(
     readWidgetState: (widgetId: String) -> String? = { null },
     writeWidgetState: (widgetId: String, stateJson: String) -> Boolean = { _, _ -> true },
     onStructuredAction: (OpenUiAction) -> Boolean = { false },
+    onOpenUiInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
 ) {
     when (node.type) {
         "Table" -> OpenUiTable(node, ion)
@@ -417,6 +420,7 @@ private fun OpenUiNodeView(
                     onStructuredAction(action.copy(treeId = treeId.ifBlank { action.treeId }))
                 },
                 onNotice = onNotice,
+                onOpenUiInvoke = onOpenUiInvoke,
             )
         }
         else -> {}

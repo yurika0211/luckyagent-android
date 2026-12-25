@@ -278,7 +278,12 @@ private val sandboxBlockedPolicies = setOf("readonly", "read_only", "static", "n
 
 fun OpenUiNode.isHtmlSandbox(): Boolean = type == "Html" || type == "WebWidget"
 
-fun OpenUiNode.htmlSource(): String = props.string("html") ?: props.string("markup") ?: ""
+fun OpenUiNode.htmlSource(): String =
+    props.string("html")
+        ?: props.string("markup")
+        ?: props.string("source")
+        ?: props.string("content")
+        ?: ""
 
 fun OpenUiNode.htmlBaseUrl(): String = props.string("base_url") ?: props.string("baseUrl") ?: ""
 
@@ -289,15 +294,18 @@ fun OpenUiNode.htmlDataPatch(): JsonElement? =
     props.firstNonNull("data_patch", "dataPatch", "data")
 
 fun OpenUiNode.htmlInitialState(): JsonElement? =
-    props.firstNonNull("initial_state", "initialState")
+    props.firstNonNull("initial_state", "initialState", "state")
 
 fun OpenUiNode.htmlAllowExternalImages(): Boolean =
     props.bool("allow_external_images") ?: props.bool("allowExternalImages") ?: false
 
+fun OpenUiNode.htmlAllowActions(): Boolean =
+    props.bool("allow_actions") ?: props.bool("allowActions") ?: true
+
 fun OpenUiNode.canSendSandboxAction(): Boolean =
     isHtmlSandbox() &&
         policy.trim().lowercase() !in sandboxBlockedPolicies &&
-        props.bool("allow_actions") != false
+        htmlAllowActions()
 
 fun OpenUiNode.actionsVariant(): String =
     (props.string("variant") ?: props.string("style")).orEmpty().trim().lowercase()
