@@ -50,7 +50,11 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
         text: code ?? match[2],
         style: code == null
             ? const TextStyle(fontWeight: FontWeight.w700)
-            : prose.code.copyWith(fontSize: 16, backgroundColor: tones.codeBg),
+            : prose.code.copyWith(
+                fontSize: 16,
+                color: tones.onUserBubble,
+                backgroundColor: tones.userBubble.withValues(alpha: .75),
+              ),
       ));
       previous = match.end;
     }

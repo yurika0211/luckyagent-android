@@ -112,7 +112,18 @@ void main() {
           'markdown': true,
           'actions': true,
         };
-    await tester.pumpWidget(page(rows: [message('## 标题')]));
+    await tester.pumpWidget(page(rows: [message('## 标题\n\n`prose-42`')]));
+    final rich = tester.widgetList<Text>(find.descendant(
+        of: find.byType(ChatMarkdown), matching: find.byType(Text)));
+    final code = rich
+        .map((text) => text.textSpan as TextSpan)
+        .expand((root) => root.children ?? const <InlineSpan>[])
+        .whereType<TextSpan>()
+        .singleWhere((span) => span.text == 'prose-42')
+        .style!;
+    final fill = Color.alphaBlend(code.backgroundColor!, Colors.white);
+    expect(fill.computeLuminance() - code.color!.computeLuminance(),
+        greaterThan(.5));
     expect(find.text('查看格式化消息'), findsNothing);
     await tester.longPress(find.byType(ChatMarkdown));
     await tester.pumpAndSettle();

@@ -625,7 +625,7 @@ class _ChatHistoryState extends State<ChatHistory> {
         if ((row['date'] as String?)?.isNotEmpty == true)
           Center(
             child: Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 18),
+              padding: const EdgeInsets.only(top: 2, bottom: 14.5),
               child: Text(
                 row['date'],
                 style: cloverNumeric(theme.textTheme.labelMedium
@@ -812,7 +812,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                           expandedUsage.add(row['key']);
                       }),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
                 child: Align(
                   alignment: Alignment.centerRight,
                   child: Text(
