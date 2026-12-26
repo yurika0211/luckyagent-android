@@ -87,6 +87,7 @@ private fun AppUiState.writeDetails(op: String, params: JsonObject): String {
 /** Both WebView entry points use the same main-thread guard, including across remounts. */
 internal class OpenUiHostCalls {
     private val pendingWrites = mutableSetOf<Pair<Long, String>>()
+    private val uncertainWrites = mutableSetOf<Triple<Long, String, String>>()
 
     suspend fun execute(
         origin: AppUiState,
@@ -101,6 +102,10 @@ internal class OpenUiHostCalls {
         val key = origin.taskConnection to treeId
         fun valid() = current()?.validCard(bubble, call.node, write) == true
         if (!valid()) return Result.failure(IllegalStateException("当前卡片不可操作"))
+        val operationKey = Triple(origin.taskConnection, treeId, op)
+        if (operationKey in uncertainWrites) {
+            return Result.failure(IllegalStateException("上次操作结果未知，请在电脑上核实，勿重复提交"))
+        }
         if (write && !pendingWrites.add(key)) return Result.failure(IllegalStateException("已有操作正在处理"))
         return try {
             if (write) {
@@ -110,7 +115,13 @@ internal class OpenUiHostCalls {
                 if (!valid()) error("卡片已失效")
             }
             val result = OpenUiHostRpcDispatcher.dispatch(op, call.paramsJson, isInteractive = write, backend = backend())
-            if (current() == null) error("连接或会话已切换")
+            if (write && result.exceptionOrNull() is java.io.IOException) {
+                // Link creation has a persistent server-side idempotency key. Other writes
+                // cannot safely be replayed from this card after an ambiguous transport error.
+                if (op != "createDeliverableLink") uncertainWrites.add(operationKey)
+                error("操作结果未知，请先在电脑上核实")
+            }
+            if (current()?.validCard(bubble, call.node, write = false) != true) error("连接、会话或卡片已切换")
             result
         } catch (cancelled: CancellationException) {
             throw cancelled

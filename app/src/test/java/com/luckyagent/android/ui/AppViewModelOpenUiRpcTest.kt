@@ -327,6 +327,27 @@ class AppViewModelOpenUiRpcTest {
             assertEquals("/api/v1/artifacts?path=workspace%2Fdeliverables%2Freport.pdf", capturedAttachment?.fileUrl)
             server.takeRequest()
 
+            // The WebWidget in agent/openui_tool.go submits these fields, without an "id" alias.
+            val template = """{"deliverable_id":"deliv-42","file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2Freport.pdf","file_name":"report.pdf"}"""
+            val linkPath = "/api/v1/deliverables/links/test-token"
+            server.enqueue(MockResponse().setResponseCode(503).setBody("{}"))
+            assertTrue(OpenUiHostRpcDispatcher.dispatch("createDeliverableLink", template, true, backend).isFailure)
+            val first = server.takeRequest()
+            val key = first.getHeader("Idempotency-Key")
+            assertNotNull(key)
+            server.enqueue(MockResponse().setResponseCode(201).setBody(
+                """{"id":"link-1","token":"test-token","url":"$linkPath","expires_at":"2026-12-30T00:00:00Z"}""",
+            ))
+            val link = OpenUiHostRpcDispatcher.dispatch("createDeliverableLink", template, true, backend).getOrThrow()
+            assertEquals(server.url(linkPath).toString(), Json.parseToJsonElement(link).jsonObject["url"]?.jsonPrimitive?.content)
+            val retry = server.takeRequest()
+            assertEquals(key, retry.getHeader("Idempotency-Key"))
+            assertEquals("deliv-42", Json.parseToJsonElement(retry.body.readUtf8()).jsonObject["deliverable"]?.jsonPrimitive?.content)
+            server.enqueue(MockResponse().setResponseCode(409).setBody("{}"))
+            val conflict = OpenUiHostRpcDispatcher.dispatch("createDeliverableLink", template, true, backend)
+            assertTrue(conflict.exceptionOrNull()?.message.orEmpty().contains("核实"))
+            assertTrue(key != server.takeRequest().getHeader("Idempotency-Key"))
+
             // 4) AttachmentDownload JSON round-trip payload
             val downloadResult = encodeAttachmentDownloadResult(
                 displayName = "report.pdf",

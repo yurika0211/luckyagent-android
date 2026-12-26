@@ -1947,13 +1947,26 @@ class LuckyAgentApi(
                 DeliverableLinkRequest.serializer(),
                 DeliverableLinkRequest(deliverable = target, ttlSeconds = ttlSeconds?.takeIf { it > 0L }),
             )
-            managementSendJson(
-                connection = connection,
-                method = "POST",
-                path = "/api/v1/deliverables/links",
-                payload = payload,
-                label = "create deliverable link",
-            )
+            val pending = settingsRepository.beginShareRequest(connection.apiBase, target)
+            val request = connection.managementRequest("/api/v1/deliverables/links")
+                .header("Idempotency-Key", pending.second)
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+            managementClient.newCall(request).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.code == 409) {
+                    settingsRepository.finishShareRequest(pending)
+                    error("上次请求已创建分享链接，请在附件列表中核实或撤销")
+                }
+                if (!resp.isSuccessful) {
+                    if (resp.code in 400..499 && resp.code != 408) settingsRepository.finishShareRequest(pending)
+                    error("create deliverable link ${resp.code}: ${gatewayError(raw)}")
+                }
+                json.decodeFromString<DeliverableLinkResponse>(raw).also {
+                    check(it.url.isNotBlank() || !it.link?.url.isNullOrBlank()) { "分享结果未知，请在附件列表中核实" }
+                    settingsRepository.finishShareRequest(pending)
+                }
+            }
         }
     }
 

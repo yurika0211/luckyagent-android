@@ -13,7 +13,7 @@ import org.junit.Test
 
 class OpenUiHostRpcDispatcherTest {
 
-    private class RecordingHostBackend : OpenUiHostBackend {
+    internal class RecordingHostBackend : OpenUiHostBackend {
         val calls = mutableListOf<Pair<String, Map<String, Any?>>>()
 
         private fun ok(op: String, args: Map<String, Any?> = emptyMap()): Result<JsonElement> {

@@ -638,6 +638,29 @@ class HtmlPreviewTest {
         assertTrue(errScript.contains("bad \\\"op\\\""))
     }
 
+    @Test fun writesCheckCurrentPolicyAndIgnoreRepliesForReplacedDocuments() {
+        var allowed = false
+        var pending: ((Result<String>) -> Unit)? = null
+        val results = mutableListOf<Result<String>>()
+        val bridge = LuckyOpenUiBridge(
+            treeId = "tree", nodeId = "widget", readState = { null }, writeState = { true },
+            canSendActionCheck = { allowed }, onAction = { true }, isMainThread = { true },
+            onInvoke = { _, _, reply -> pending = reply },
+            resolveInvoke = { _, value -> results += value },
+        )
+        bridge.invoke("1", "createDeliverableLink", "{}")
+        assertTrue(results.single().isFailure)
+        assertTrue(pending == null)
+        allowed = true
+        bridge.invoke("2", "createDeliverableLink", "{}")
+        bridge.invalidateDocument()
+        checkNotNull(pending)(Result.success("old"))
+        assertEquals(1, results.size)
+        bridge.invoke("3", "createDeliverableLink", "{}")
+        checkNotNull(pending)(Result.success("current"))
+        assertEquals("current", results.last().getOrThrow())
+    }
+
     @Test fun luckyOpenUiBridgeInvokeValidatesLimitsEnforcesConcurrencyAndDeliversAsync() {
         val settled = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Result<String>>>()
         val pendingReplies = java.util.concurrent.CopyOnWriteArrayList<(Result<String>) -> Unit>()

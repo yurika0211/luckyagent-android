@@ -548,22 +548,27 @@ internal class LuckyOpenUiBridge(
 ) {
     private val dispatching = AtomicBoolean(false)
     private val inFlightInvokes = AtomicInteger(0)
+    private val documentGeneration = AtomicInteger(0)
+
+    fun invalidateDocument() {
+        documentGeneration.incrementAndGet()
+    }
 
     private companion object {
         const val MAX_INVOKE_PARAMS_BYTES = 32_768
         const val MAX_IN_FLIGHT_INVOKES = 16
     }
 
-    private fun deliverInvokeResult(callId: String, result: Result<String>) {
-        if (isMainThread()) {
-            resolveInvoke(callId, result)
-        } else {
-            postToMain { resolveInvoke(callId, result) }
+    private fun deliverInvokeResult(callId: String, result: Result<String>, generation: Int = documentGeneration.get()) {
+        val deliver = Runnable {
+            if (documentGeneration.get() == generation) resolveInvoke(callId, result)
         }
+        if (isMainThread()) deliver.run() else postToMain(deliver)
     }
 
     @JavascriptInterface
     fun invoke(callId: String?, op: String?, paramsJson: String?) {
+        val generation = documentGeneration.get()
         val cid = callId?.trim().orEmpty()
         if (cid.isEmpty()) {
             deliverInvokeResult("", Result.failure(IllegalArgumentException("callId 不能为空")))
@@ -596,11 +601,15 @@ internal class LuckyOpenUiBridge(
         val reply: (Result<String>) -> Unit = { result ->
             if (settled.compareAndSet(false, true)) {
                 inFlightInvokes.decrementAndGet()
-                deliverInvokeResult(cid, result)
+                deliverInvokeResult(cid, result, generation)
             }
         }
         val dispatch = Runnable {
             try {
+                if (generation != documentGeneration.get()) {
+                    reply(Result.failure(IllegalStateException("卡片已关闭")))
+                    return@Runnable
+                }
                 if (OpenUiHostRpcDispatcher.isMutationOperation(operation) && !canSendActionCheck()) {
                     reply(Result.failure(IllegalStateException(blockReason() ?: "当前卡片不可操作")))
                     return@Runnable
@@ -1013,6 +1022,7 @@ internal fun OpenUiHtmlSandbox(
                     val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
                     val pendingPatch = currentPatchJson
                     if (tag.document != document) {
+                        openUiBridge.invalidateDocument()
                         tag.document = document
                         tag.pageLoaded = false
                         tag.lastDispatchedPatch = null
@@ -1022,7 +1032,10 @@ internal fun OpenUiHtmlSandbox(
                     }
                 },
                 onRelease = { view ->
-                    if (webViewRef === view) webViewRef = null
+                    if (webViewRef === view) {
+                        openUiBridge.invalidateDocument()
+                        webViewRef = null
+                    }
                     view.stopLoading()
                     view.onPause()
                     view.destroy()
@@ -1481,6 +1494,7 @@ private fun HtmlPageView(
         if (currentSandbox != null) {
             val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
             if (tag.document != document) {
+                openUiBridge?.invalidateDocument()
                 tag.document = document
                 tag.pageLoaded = false
                 tag.lastDispatchedPatch = null
@@ -1496,7 +1510,10 @@ private fun HtmlPageView(
             }
         }
     }, onRelease = { view ->
-        if (webViewRef === view) webViewRef = null
+        if (webViewRef === view) {
+            openUiBridge?.invalidateDocument()
+            webViewRef = null
+        }
         onWebViewReady(null)
         view.stopLoading()
         view.onPause()
