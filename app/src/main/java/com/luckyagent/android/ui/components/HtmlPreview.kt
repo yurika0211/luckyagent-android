@@ -32,7 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -51,6 +53,7 @@ import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
 import com.luckyagent.android.ui.theme.ionPalette
 import com.luckyagent.android.ui.theme.normalizeFontFamily
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -72,6 +75,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 
 internal data class HtmlThemeTokens(
     val isDark: Boolean,
@@ -437,6 +441,9 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
             if(typeof MutationObserver!=='undefined'){
               try{new MutationObserver(scheduleHeight).observe(document.body,{childList:true,subtree:true});}catch(e){}
             }
+            try{
+              if(document.fonts&&document.fonts.ready){document.fonts.ready.then(scheduleHeight);}
+            }catch(e){}
             scheduleHeight();
           }
           if(document.readyState==='loading'){
@@ -590,6 +597,7 @@ internal class LuckyOpenUiBridge(
     private val postToMain: (Runnable) -> Boolean = { task -> Handler(Looper.getMainLooper()).post(task) },
     private val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
     private val resolveInvoke: (callId: String, result: Result<String>) -> Unit = { _, _ -> },
+    private val onInFlightCountChanged: (Int) -> Unit = {},
 ) {
     private val dispatching = AtomicBoolean(false)
     private val inFlightInvokes = AtomicInteger(0)
@@ -609,6 +617,14 @@ internal class LuckyOpenUiBridge(
             if (!retired.get()) resolveInvoke(callId, result)
         }
         if (isMainThread()) deliver.run() else postToMain(deliver)
+    }
+
+    private fun notifyInFlightCount() {
+        if (retired.get()) return
+        val notify = Runnable {
+            if (!retired.get()) onInFlightCountChanged(inFlightInvokes.get().coerceAtLeast(0))
+        }
+        if (isMainThread()) notify.run() else postToMain(notify)
     }
 
     @JavascriptInterface
@@ -642,11 +658,16 @@ internal class LuckyOpenUiBridge(
             }
             if (inFlightInvokes.compareAndSet(current, current + 1)) break
         }
+        notifyInFlightCount()
         val settled = AtomicBoolean(false)
         val reply: (Result<String>) -> Unit = { result ->
             if (settled.compareAndSet(false, true)) {
-                inFlightInvokes.decrementAndGet()
-                deliverInvokeResult(cid, result)
+                inFlightInvokes.updateAndGet { (it - 1).coerceAtLeast(0) }
+                try {
+                    deliverInvokeResult(cid, result)
+                } finally {
+                    notifyInFlightCount()
+                }
             }
         }
         val dispatch = Runnable {
@@ -940,14 +961,39 @@ internal fun OpenUiHtmlSandbox(
         return
     }
     val appContext = LocalContext.current.applicationContext
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val themeTokens = rememberHtmlThemeTokens()
+    val cacheKey = remember(
+        treeId,
+        nodeId,
+        source,
+        baseUrl,
+        themeTokens.normalizedFontFamily(),
+        configuration.screenWidthDp,
+        density.fontScale,
+    ) {
+        LazyUiHeightCache.openUiHtmlKey(
+            treeId = treeId,
+            nodeId = nodeId,
+            source = source,
+            baseUrl = baseUrl,
+            fontFamily = themeTokens.normalizedFontFamily(),
+            screenWidthDp = configuration.screenWidthDp,
+            fontScale = density.fontScale,
+        )
+    }
     var showFull by remember(treeId, nodeId) { mutableStateOf(false) }
     var crashed by remember(treeId, nodeId) { mutableStateOf(false) }
-    var contentHeight by remember(treeId, nodeId) { mutableIntStateOf(0) }
+    var heightState by remember(cacheKey) {
+        mutableStateOf(SandboxHeightState.initial(LazyUiHeightCache.get(cacheKey)?.roundToInt() ?: 0))
+    }
+    var settleEpoch by remember(cacheKey) { mutableIntStateOf(0) }
+    var inFlightInvokes by remember(cacheKey) { mutableIntStateOf(0) }
     val render = inlineHtmlShouldRender(source) && !crashed
-    val viewport = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
-    val height = if (!render) 56.dp else inlineHtmlCardHeight(contentHeight, viewport).dp
-    val themeTokens = rememberHtmlThemeTokens()
+    val viewport = configuration.screenHeightDp.toFloat()
+    val height = if (!render) 56.dp else inlineHtmlCardHeight(heightState.heightDp, viewport).dp
     val document = remember(source, baseUrl, themeTokens, allowExternalImages) {
         htmlPreviewDocument(
             source = source,
@@ -975,7 +1021,17 @@ internal fun OpenUiHtmlSandbox(
     val currentOnAction by rememberUpdatedState(onStructuredAction)
     val currentOnNotice by rememberUpdatedState(onNotice)
     val currentOnInvoke by rememberUpdatedState(onOpenUiInvoke)
-    val currentOnHeight by rememberUpdatedState<(Int) -> Unit> { measured -> contentHeight = measured }
+    val currentOnHeight by rememberUpdatedState<(Int) -> Unit> { measured ->
+        val transition = heightState.onMeasured(measured)
+        heightState = transition.state
+        transition.persistHeightDp?.let { LazyUiHeightCache.put(cacheKey, it.toFloat()) }
+    }
+    val currentOnPageFinished by rememberUpdatedState {
+        heightState = heightState.onPageFinished()
+    }
+    val currentOnInFlightChanged by rememberUpdatedState<(Int) -> Unit> { count ->
+        inFlightInvokes = count.coerceAtLeast(0)
+    }
     val currentOnCrash by rememberUpdatedState { crashed = true }
 
     val touchCaptured = remember(treeId, nodeId) { AtomicBoolean(false) }
@@ -1009,6 +1065,7 @@ internal fun OpenUiHtmlSandbox(
             resolveInvoke = { cid, result ->
                 view.evaluateJavascript(buildResolveInvokeJs(cid, result), null)
             },
+            onInFlightCountChanged = { count -> currentOnInFlightChanged(count) },
         )
     }
 
@@ -1020,6 +1077,40 @@ internal fun OpenUiHtmlSandbox(
         } else if (webViewMounted) {
             flushOpenUiWebViewState(webViewRef)
             webViewMounted = false
+        }
+    }
+    LaunchedEffect(
+        cacheKey,
+        settleEpoch,
+        webViewMounted,
+        heightState.pageLoaded,
+        heightState.settled,
+        heightState.lockedFloorUntilSettled,
+        inFlightInvokes,
+    ) {
+        if (webViewMounted && heightState.lockedFloorUntilSettled && heightState.pageLoaded && !heightState.settled && inFlightInvokes == 0) {
+            delay(SANDBOX_SETTLE_GRACE_MS)
+            if (heightState.lockedFloorUntilSettled && !heightState.settled) {
+                val transition = heightState.onSettled()
+                heightState = transition.state
+                transition.persistHeightDp?.let { LazyUiHeightCache.put(cacheKey, it.toFloat()) }
+            }
+        }
+    }
+    LaunchedEffect(
+        cacheKey,
+        settleEpoch,
+        webViewMounted,
+        heightState.pageLoaded,
+        heightState.lockedFloorUntilSettled,
+    ) {
+        if (webViewMounted && heightState.lockedFloorUntilSettled && heightState.pageLoaded && !heightState.settled) {
+            delay(SANDBOX_SETTLE_MAX_WAIT_MS)
+            if (heightState.lockedFloorUntilSettled && !heightState.settled) {
+                val transition = heightState.onSettled()
+                heightState = transition.state
+                transition.persistHeightDp?.let { LazyUiHeightCache.put(cacheKey, it.toFloat()) }
+            }
         }
     }
 
@@ -1080,6 +1171,7 @@ internal fun OpenUiHtmlSandbox(
                                 if (tag != null) {
                                     tag.pageLoaded = true
                                     dispatchOpenUiPatch(view, tag, currentPatchJson)
+                                    currentOnPageFinished()
                                 }
                             }
 
@@ -1104,6 +1196,9 @@ internal fun OpenUiHtmlSandbox(
                         tag.document = document
                         tag.pageLoaded = false
                         tag.lastDispatchedPatch = null
+                        heightState = heightState.onDocumentLoadStart()
+                        inFlightInvokes = 0
+                        settleEpoch += 1
                         view.loadDataWithBaseURL(HTML_PREVIEW_ORIGIN, document, "text/html", null, null)
                     } else {
                         dispatchOpenUiPatch(view, tag, pendingPatch)
@@ -1111,6 +1206,7 @@ internal fun OpenUiHtmlSandbox(
                 },
                 onRelease = { view ->
                     (view.tag as? SandboxWebTag)?.bridge?.invalidateDocument()
+                    currentOnInFlightChanged(0)
                     if (webViewRef === view) webViewRef = null
                     view.stopLoading()
                     view.onPause()
@@ -1190,11 +1286,23 @@ internal const val HTML_RENDER_CRASH_MESSAGE = "这段 HTML 把预览进程打�
  */
 @Composable
 internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<String, String>) {
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val cacheKey = remember(source, baseUrl, configuration.screenWidthDp, density.fontScale) {
+        LazyUiHeightCache.inlineHtmlKey(
+            source = source,
+            baseUrl = baseUrl,
+            screenWidthDp = configuration.screenWidthDp,
+            fontScale = density.fontScale,
+        )
+    }
     var show by remember(source) { mutableStateOf(false) }
     var crashed by remember(source) { mutableStateOf(false) }
-    var contentHeight by remember(source) { mutableIntStateOf(0) }
+    var contentHeight by remember(cacheKey) {
+        mutableIntStateOf(LazyUiHeightCache.get(cacheKey)?.roundToInt() ?: 0)
+    }
     val render = inlineHtmlShouldRender(source) && !crashed
-    val viewport = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
+    val viewport = configuration.screenHeightDp.toFloat()
     // JS offsetHeight is a CSS pixel. With width=device-width that matches 1 dp, so do not divide by density again.
     val height = if (!render) {
         96.dp
@@ -1224,7 +1332,12 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
                 modifier = Modifier.fillMaxSize(),
                 visible = true,
                 zoomable = false,
-                onContentHeight = { contentHeight = it },
+                onContentHeight = { measured ->
+                    contentHeight = measured
+                    if (measured > 0) {
+                        LazyUiHeightCache.put(cacheKey, measured.toFloat())
+                    }
+                },
                 onRenderCrashed = { crashed = true },
             )
         } else {

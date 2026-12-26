@@ -30,7 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -75,8 +76,13 @@ private data class MermaidRenderSpec(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun MermaidView(source: String) {
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val mermaidKey = remember(source, configuration.screenWidthDp, density.fontScale) {
+        LazyUiHeightCache.mermaidKey(source, configuration.screenWidthDp, density.fontScale)
+    }
     var failed by remember(source) { mutableStateOf(false) }
-    var heightPx by remember(source) { mutableIntStateOf(0) }
+    var heightDp by remember(mermaidKey) { mutableFloatStateOf(LazyUiHeightCache.get(mermaidKey) ?: 0f) }
     var expanded by remember(source) { mutableStateOf(false) }
     if (failed || source.isBlank()) {
         SourceBlock(source)
@@ -89,10 +95,8 @@ internal fun MermaidView(source: String) {
     val accentSoft = colors.accentSoft.toArgb()
     val foreground = colors.text.toArgb()
     val line = colors.borderStrong.toArgb()
-    val density = LocalDensity.current
-    val heightModifier = if (heightPx > 0) {
-        val dp = with(density) { heightPx.toDp() }.coerceAtMost(480.dp)
-        Modifier.height(dp)
+    val heightModifier = if (heightDp > 0f) {
+        Modifier.height(heightDp.coerceAtMost(480f).dp)
     } else {
         Modifier.heightIn(min = 48.dp, max = 480.dp)
     }
@@ -118,7 +122,13 @@ internal fun MermaidView(source: String) {
             zoomable = false,
             fit = true,
             modifier = Modifier.fillMaxWidth(),
-            onRendered = { heightPx = it },
+            onRendered = { px ->
+                val dp = with(density) { px.toDp().value }.coerceAtMost(480f)
+                if (dp > 0f) {
+                    heightDp = dp
+                    LazyUiHeightCache.put(mermaidKey, dp)
+                }
+            },
             onFailed = { failed = true },
             onClick = { expanded = true },
         )

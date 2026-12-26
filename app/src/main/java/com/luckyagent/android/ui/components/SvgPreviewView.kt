@@ -13,6 +13,7 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,8 +35,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -46,9 +47,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -63,63 +62,80 @@ import java.io.ByteArrayInputStream
  * created only while the card is on screen, and destroyed when it leaves.
  */
 @Composable
-internal fun InlineSvgPreview(source: String, svg: SvgDocument) {
+internal fun InlineSvgPreview(source: String, svg: SvgDocument, cacheScope: String = "md") {
     var show by remember(source) { mutableStateOf(false) }
     var crashed by remember(source) { mutableStateOf(false) }
-    var widthPx by remember(source) { mutableIntStateOf(0) }
     var measured by remember(source) { mutableStateOf<SvgFrame?>(null) }
     // A declared frame is exact. Without one the square card holds the drawing
     // until the laid-out size comes back from the WebView.
     val frame = svg.frame ?: measured
-    val density = LocalDensity.current
-    val viewport = LocalConfiguration.current.screenHeightDp.toFloat()
-    val widthDp = with(density) { widthPx.toDp().value }.takeIf { it > 0f } ?: 320f
-    val height = svgCardHeight(frame, widthDp, viewport).dp
+    val configuration = LocalConfiguration.current
+    val viewport = configuration.screenHeightDp.toFloat()
+    val svgKey = remember(source, configuration.screenWidthDp, configuration.screenHeightDp, cacheScope) {
+        LazyUiHeightCache.svgKey(
+            source = source,
+            screenWidthDp = configuration.screenWidthDp,
+            viewportDp = configuration.screenHeightDp,
+            scope = cacheScope,
+        )
+    }
+    val cachedHeightDp = remember(svgKey) { LazyUiHeightCache.get(svgKey) }
     val colors = CloverTheme.colors
     val shape = RoundedCornerShape(10.dp)
     val paperColor = CloverLightColors.surface
-    Box(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .height(height)
-            .clip(shape)
-            .background(if (!crashed) paperColor else colors.surfaceAlt)
-            .border(1.dp, colors.border, shape)
-            .onSizeChanged { widthPx = it.width },
+            .padding(vertical = 4.dp),
     ) {
-        if (crashed) {
-            Text(
-                HTML_RENDER_CRASH_MESSAGE,
-                modifier = Modifier.padding(8.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.danger,
-            )
-        } else if (!show) {
-            SvgPage(
-                svg = svg,
-                fit = !svgCardScrolls(frame, widthDp, viewport),
-                modifier = Modifier.fillMaxSize(),
-                zoomable = false,
-                onSize = { w, h ->
-                    if (svg.frame == null && w > 0 && h > 0) measured = SvgFrame(w.toFloat(), h.toFloat())
-                },
-                onCrashed = { crashed = true },
-            )
+        val widthDp = maxWidth.value.takeIf { it.isFinite() && it > 0f } ?: 320f
+        val heightDp = if (frame != null) {
+            svgCardHeight(frame, widthDp, viewport)
+        } else {
+            cachedHeightDp ?: svgCardHeight(null, widthDp, viewport)
         }
-        IconButton(
-            onClick = { show = true },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(4.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background((if (!crashed) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
+        SideEffect { LazyUiHeightCache.put(svgKey, heightDp) }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(heightDp.dp)
+                .clip(shape)
+                .background(if (!crashed) paperColor else colors.surfaceAlt)
+                .border(1.dp, colors.border, shape),
         ) {
-            Icon(
-                Icons.Outlined.OpenInFull,
-                contentDescription = "全屏查看 SVG",
-                tint = if (!crashed) CloverLightColors.text else colors.text,
-            )
+            if (crashed) {
+                Text(
+                    HTML_RENDER_CRASH_MESSAGE,
+                    modifier = Modifier.padding(8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.danger,
+                )
+            } else if (!show) {
+                SvgPage(
+                    svg = svg,
+                    fit = !svgCardScrolls(frame, widthDp, viewport),
+                    modifier = Modifier.fillMaxSize(),
+                    zoomable = false,
+                    onSize = { w, h ->
+                        if (svg.frame == null && w > 0 && h > 0) measured = SvgFrame(w.toFloat(), h.toFloat())
+                    },
+                    onCrashed = { crashed = true },
+                )
+            }
+            IconButton(
+                onClick = { show = true },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background((if (!crashed) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
+            ) {
+                Icon(
+                    Icons.Outlined.OpenInFull,
+                    contentDescription = "全屏查看 SVG",
+                    tint = if (!crashed) CloverLightColors.text else colors.text,
+                )
+            }
         }
     }
     if (show) {

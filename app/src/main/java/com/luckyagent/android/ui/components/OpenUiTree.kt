@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -420,6 +422,17 @@ private fun OpenUiNodeView(
         }
         "Svg" -> {
             val markup = node.props.string("markup").orEmpty()
+            val configuration = LocalConfiguration.current
+            val viewport = configuration.screenHeightDp.toFloat()
+            val svgKey = remember(markup, configuration.screenWidthDp, configuration.screenHeightDp) {
+                LazyUiHeightCache.svgKey(
+                    source = markup,
+                    screenWidthDp = configuration.screenWidthDp,
+                    viewportDp = configuration.screenHeightDp,
+                    scope = "openui",
+                )
+            }
+            val cachedHeightDp = remember(svgKey, active) { LazyUiHeightCache.get(svgKey) }
             var parsed by remember(markup) { mutableStateOf(false) }
             var document by remember(markup) { mutableStateOf<SvgDocument?>(null) }
             LaunchedEffect(markup, active) {
@@ -429,7 +442,7 @@ private fun OpenUiNodeView(
                 }
             }
             val svg = document
-            if (svg != null) {
+            if (svg != null || (!parsed && cachedHeightDp != null)) {
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -437,10 +450,26 @@ private fun OpenUiNodeView(
                         .background(ion.header)
                         .padding(8.dp),
                 ) {
-                    if (active) {
-                        InlineSvgPreview(source = markup, svg = svg)
+                    if (svg != null && active) {
+                        InlineSvgPreview(source = markup, svg = svg, cacheScope = "openui")
+                    } else if (svg != null) {
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val widthDp = maxWidth.value.takeIf { it > 0f } ?: 320f
+                            val reservedDp = if (svg.frame != null) {
+                                svgCardHeight(svg.frame, widthDp, viewport)
+                            } else {
+                                cachedHeightDp
+                            }
+                            HeavyBlockPlaceholder(
+                                label = "示意图离屏，滚回来再画",
+                                reservedHeight = reservedDp?.dp,
+                            )
+                        }
                     } else {
-                        Text("示意图离屏，滚回来再画", color = ion.text2, style = MaterialTheme.typography.bodySmall)
+                        HeavyBlockPlaceholder(
+                            label = if (active) "示意图加载中…" else "示意图离屏，滚回来再画",
+                            reservedHeight = cachedHeightDp?.dp,
+                        )
                     }
                 }
             } else {
