@@ -1,12 +1,24 @@
 package com.luckyagent.android.data.settings
 
 import android.content.SharedPreferences
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsRepositoryThemeTest {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @After
+    fun stopSettingsWriter() {
+        scope.cancel()
+    }
 
     private class InMemorySharedPreferences : SharedPreferences {
         private val data = linkedMapOf<String, Any?>()
@@ -99,11 +111,6 @@ class SettingsRepositoryThemeTest {
         }
     }
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-
     @Test
     fun themeModeHelpersNormalizeAndRoundTrip() {
         val prefs = InMemorySharedPreferences()
@@ -117,9 +124,9 @@ class SettingsRepositoryThemeTest {
     }
 
     @Test
-    fun settingsRepositoryPersistsThemeModeAndClearsHiddenSessionCards() {
+    fun settingsRepositoryPersistsThemeModeAndClearsHiddenSessionCards() = runBlocking {
         val prefs = InMemorySharedPreferences()
-        val repo = SettingsRepository(prefs, json)
+        val repo = openSettings(prefs)
         assertEquals("system", repo.snapshot().themeMode)
 
         repo.update { it.copy(themeMode = "light") }
@@ -129,11 +136,11 @@ class SettingsRepositoryThemeTest {
         repo.update { it.copy(themeMode = "invalid-mode") }
         assertEquals("system", repo.snapshot().themeMode)
 
-        val reloaded = SettingsRepository(prefs, json)
+        val reloaded = openSettings(prefs)
         assertEquals("system", reloaded.snapshot().themeMode)
 
         reloaded.update { it.copy(themeMode = "dark") }
-        val reloadedDark = SettingsRepository(prefs, json)
+        val reloadedDark = openSettings(prefs)
         assertEquals("dark", reloadedDark.snapshot().themeMode)
 
         reloadedDark.hideSessionCard("card-1")
@@ -150,7 +157,7 @@ class SettingsRepositoryThemeTest {
                 fontFamily = "SERIF",
             )
         }
-        val reloadedMedia = SettingsRepository(prefs, json)
+        val reloadedMedia = openSettings(prefs)
         assertEquals(42L, reloadedMedia.snapshot().avatarVersion)
         assertEquals(99L, reloadedMedia.snapshot().chatBackgroundVersion)
         assertEquals("serif", reloadedMedia.snapshot().fontFamily)
@@ -158,4 +165,8 @@ class SettingsRepositoryThemeTest {
         reloadedMedia.update { it.copy(fontFamily = "comic-sans") }
         assertEquals("sans", reloadedMedia.snapshot().fontFamily)
     }
+
+    private suspend fun openSettings(prefs: SharedPreferences): SettingsRepository =
+        SettingsRepository({ prefs }, scope, writeDelayMs = 0).also { it.awaitReady() }
+
 }

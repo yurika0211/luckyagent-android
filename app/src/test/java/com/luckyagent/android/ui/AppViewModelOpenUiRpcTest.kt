@@ -7,6 +7,9 @@ import com.luckyagent.android.data.api.MediaAttachment
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
 import com.luckyagent.android.data.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -192,6 +195,7 @@ class AppViewModelOpenUiRpcTest {
     @Test
     fun hostBackendPinsOriginAndRoundTripsRuntimeConfigModelsDeliverablesAndDownloadResult() = runBlocking {
         val server = MockWebServer().apply { start() }
+        val settingsJob = Job()
         try {
             val prefs = InMemorySharedPreferences().apply {
                 edit()
@@ -200,7 +204,8 @@ class AppViewModelOpenUiRpcTest {
                     .putBoolean("use_bearer", true)
                     .commit()
             }
-            val repo = SettingsRepository(prefs)
+            val repo = SettingsRepository({ prefs }, CoroutineScope(Dispatchers.Unconfined + settingsJob))
+            repo.awaitReady()
             val pinnedSettings = repo.snapshot()
             val api = LuckyAgentApi(repo)
 
@@ -357,6 +362,7 @@ class AppViewModelOpenUiRpcTest {
             assertEquals("report.pdf", downloadResult["display_name"]?.jsonPrimitive?.content)
             assertEquals("content://media/external/downloads/42", downloadResult["uri"]?.jsonPrimitive?.content)
         } finally {
+            settingsJob.cancel()
             server.shutdown()
         }
     }

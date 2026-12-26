@@ -1,8 +1,10 @@
 package com.luckyagent.android.ui.components
 
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -12,10 +14,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -23,7 +27,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.ui.theme.CloverTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** How long a startup wait may stay on the clover before the caller should offer a retry. */
 const val StartupWaitLimitMs = 8_000L
@@ -54,6 +60,19 @@ fun startupMotionReduced(animatorScale: Float): Boolean = animatorScale == 0f
 /** The visible sentence after the wait limit. Timed-out copy replaces the phase, it does not stack on it. */
 fun startupSpokenPhase(phase: String, timedOut: Boolean): String =
     if (timedOut) startupTimedOutCopy(phase) else phase
+
+@Composable
+internal fun rememberSystemReducedMotion(): Boolean? {
+    val context = LocalContext.current
+    return produceState<Boolean?>(initialValue = null, context) {
+        value = withContext(Dispatchers.IO) {
+            val scale = runCatching {
+                Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            }.getOrDefault(1f)
+            startupMotionReduced(scale)
+        }
+    }.value
+}
 
 /**
  * Four-leaf heart clover mark. Delegates rendering and breathing animation

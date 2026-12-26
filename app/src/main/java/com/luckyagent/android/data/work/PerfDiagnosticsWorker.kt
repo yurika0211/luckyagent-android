@@ -6,13 +6,14 @@ import androidx.work.WorkerParameters
 import com.luckyagent.android.LuckyAgentApp
 import com.luckyagent.android.data.api.PerfDiagnosticsHttpException
 import com.luckyagent.android.data.api.PerfDiagnosticsUploadRequest
-import com.luckyagent.android.perf.PerfCaptureManifest
-import com.luckyagent.android.perf.PerfDiagnosticsManager
+import com.luckyagent.android.perf.PendingPerfCapture
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val MAX_BATCH_BYTES = 3 * 1024 * 1024
 
@@ -20,30 +21,37 @@ class PerfDiagnosticsWorker(
     appContext: Context,
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
-    override suspend fun doWork(): Result {
-        val app = applicationContext as? LuckyAgentApp ?: return Result.failure()
-        val settings = app.container.settingsRepository.snapshot()
-        if (!settings.performanceDiagnosticsEnabled || settings.connectionMode == "standalone") return Result.success()
-        if (settings.apiBase.isBlank()) return Result.success()
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val app = applicationContext as? LuckyAgentApp ?: return@withContext Result.failure()
+        val settings = app.container.settingsRepository.awaitSettingsOrNull() ?: return@withContext Result.failure()
+        if (!settings.performanceDiagnosticsEnabled || settings.connectionMode == "standalone") return@withContext Result.success()
+        if (settings.apiBase.isBlank()) return@withContext Result.success()
 
         val captures = app.container.perfDiagnostics.pendingCaptures()
         for (capture in captures) {
-            val upload = uploadCapture(app, capture)
+            val upload = try {
+                capture.eventsFile.bufferedReader().use { reader ->
+                    uploadCapture(app, capture, gzipPerfBatches(reader.lineSequence()))
+                }
+            } catch (_: java.io.IOException) {
+                // Turning diagnostics off can remove a queued file while this worker is stopping.
+                if (!capture.eventsFile.exists()) continue
+                return@withContext Result.retry()
+            }
             when (upload) {
-                UploadCaptureResult.Success -> app.container.perfDiagnostics.deleteCapture(capture.directory)
-                UploadCaptureResult.Discard -> app.container.perfDiagnostics.deleteCapture(capture.directory)
-                UploadCaptureResult.Retry -> return Result.retry()
+                UploadCaptureResult.Success, UploadCaptureResult.Discard ->
+                    app.container.perfDiagnostics.deleteCapture(capture.directory)
+                UploadCaptureResult.Retry -> return@withContext Result.retry()
             }
         }
-        return Result.success()
+        Result.success()
     }
 
     private suspend fun uploadCapture(
         app: LuckyAgentApp,
-        capture: com.luckyagent.android.perf.PendingPerfCapture,
+        capture: PendingPerfCapture,
+        batches: Sequence<ByteArray>,
     ): UploadCaptureResult {
-        val batches = gzipBatches(capture.lines)
-        if (batches.isEmpty()) return UploadCaptureResult.Success
         for ((sequence, payload) in batches.withIndex()) {
             val request = PerfDiagnosticsUploadRequest(
                 captureId = capture.manifest.captureId,
@@ -87,31 +95,6 @@ class PerfDiagnosticsWorker(
         return UploadCaptureResult.Success
     }
 
-    private fun gzipBatches(lines: List<String>): List<ByteArray> {
-        if (lines.isEmpty()) return emptyList()
-        val batches = mutableListOf<ByteArray>()
-        val current = ByteArrayOutputStream()
-        fun flush() {
-            if (current.size() > 0) {
-                batches += gzip(current.toByteArray())
-                current.reset()
-            }
-        }
-        for (line in lines) {
-            val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
-            if (current.size() > 0 && current.size() + bytes.size > MAX_BATCH_BYTES) flush()
-            current.write(bytes)
-        }
-        flush()
-        return batches
-    }
-
-    private fun gzip(payload: ByteArray): ByteArray {
-        val output = ByteArrayOutputStream()
-        GZIPOutputStream(output).use { it.write(payload) }
-        return output.toByteArray()
-    }
-
     private fun sha256(payload: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
 
@@ -120,4 +103,23 @@ class PerfDiagnosticsWorker(
         data object Retry : UploadCaptureResult
         data object Discard : UploadCaptureResult
     }
+}
+
+
+// A capture stays on disk. Hold one batch at a time and keep the existing
+// newline and compressed-byte boundaries for a retried (captureId, sequence).
+internal fun gzipPerfBatches(lines: Sequence<String>, maxBytes: Int = MAX_BATCH_BYTES): Sequence<ByteArray> = sequence {
+    val raw = ByteArrayOutputStream()
+    fun compressBatch(): ByteArray {
+        val compressed = ByteArrayOutputStream()
+        GZIPOutputStream(compressed).use { raw.writeTo(it) }
+        raw.reset()
+        return compressed.toByteArray()
+    }
+    for (line in lines) {
+        val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
+        if (raw.size() > 0 && raw.size() + bytes.size > maxBytes) yield(compressBatch())
+        raw.write(bytes)
+    }
+    if (raw.size() > 0) yield(compressBatch())
 }

@@ -24,24 +24,42 @@ data class CachedOutboundMessage(
     val updatedAt: Long,
 )
 
-class SessionCacheRepository internal constructor(
-    private val dao: SessionCacheDao,
+class SessionCacheRepository private constructor(
+    openDao: () -> SessionCacheDao,
     private val json: Json,
 ) {
+    internal constructor(dao: SessionCacheDao, json: Json) : this({ dao }, json)
+
     constructor(
         context: Context,
-        database: SessionCacheDatabase = Room.databaseBuilder(
-            context.applicationContext,
-            SessionCacheDatabase::class.java,
-            "luckyagent_session_cache.db",
-        ).addMigrations(SessionCacheDatabase.MIGRATION_2_3, SessionCacheDatabase.MIGRATION_3_4)
-            .fallbackToDestructiveMigration()
-            .build(),
+        database: SessionCacheDatabase? = null,
         json: Json = Json {
             ignoreUnknownKeys = true
             explicitNulls = false
         },
-    ) : this(database.dao(), json)
+    ) : this(
+        openDao = {
+            val room = database ?: Room.databaseBuilder(
+                context.applicationContext,
+                SessionCacheDatabase::class.java,
+                "luckyagent_session_cache.db",
+            ).addMigrations(SessionCacheDatabase.MIGRATION_2_3, SessionCacheDatabase.MIGRATION_3_4)
+                .fallbackToDestructiveMigration()
+                .build()
+            room.dao()
+        },
+        json = json,
+    )
+
+    private val daoHolder = lazy(openDao)
+
+    private suspend fun dao(): SessionCacheDao =
+        if (daoHolder.isInitialized()) daoHolder.value else withContext(Dispatchers.IO) { daoHolder.value }
+
+    // Connection settings normally remain stable. Retain one memoized key when
+    // switching accounts instead of keeping every credential seen by the app.
+    @Volatile
+    private var recentCacheKey: EndpointCacheKey? = null
 
     /**
      * Isolate cached data by both runtime URL and credential. The same runtime
@@ -51,14 +69,24 @@ class SessionCacheRepository internal constructor(
 
     private fun cacheKey(apiBase: String, apiKey: String): String {
         val normalizedBase = endpointKey(apiBase)
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(apiKey.trim().toByteArray(Charsets.UTF_8))
-            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
-        return "$normalizedBase#key:$digest"
+        val trimmedKey = apiKey.trim()
+        recentCacheKey?.let {
+            if (it.base == normalizedBase && it.credential == trimmedKey) return it.value
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(trimmedKey.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(digest.size * 2)
+        for (index in digest.indices) {
+            val value = digest[index].toInt() and 0xff
+            hex[index * 2] = HEX_DIGITS[value ushr 4]
+            hex[index * 2 + 1] = HEX_DIGITS[value and 0xf]
+        }
+        val key = "$normalizedBase#key:${hex.concatToString()}"
+        recentCacheKey = EndpointCacheKey(normalizedBase, trimmedKey, key)
+        return key
     }
 
     suspend fun listSessions(apiBase: String, apiKey: String = ""): List<RuntimeSession> =
-        dao.listSessions(cacheKey(apiBase, apiKey)).map { row ->
+        dao().listSessions(cacheKey(apiBase, apiKey)).map { row ->
             RuntimeSession(
                 id = row.sessionId,
                 title = row.title,
@@ -71,7 +99,7 @@ class SessionCacheRepository internal constructor(
         }
 
     suspend fun sessionMeta(apiBase: String, sessionId: String, apiKey: String = ""): CachedSessionMeta? {
-        val row = dao.session(cacheKey(apiBase, apiKey), sessionId) ?: return null
+        val row = dao().session(cacheKey(apiBase, apiKey), sessionId) ?: return null
         if (row.startIndex < 0) return null
         val historyCount = row.historyMessageCount ?: return null
         return CachedSessionMeta(
@@ -83,11 +111,11 @@ class SessionCacheRepository internal constructor(
 
     suspend fun loadPage(apiBase: String, sessionId: String, apiKey: String = ""): MessagePage? {
         val endpoint = cacheKey(apiBase, apiKey)
-        return readPage(endpoint, dao.session(endpoint, sessionId))
+        return readPage(endpoint, dao().session(endpoint, sessionId))
     }
 
     suspend fun listOutbound(apiBase: String, apiKey: String = ""): List<CachedOutboundMessage> =
-        dao.outbound(cacheKey(apiBase, apiKey)).mapNotNull { entity ->
+        dao().outbound(cacheKey(apiBase, apiKey)).mapNotNull { entity ->
             val attachments = runCatching {
                 json.decodeFromString<List<MediaAttachment>>(entity.attachmentsJson)
             }.getOrNull() ?: return@mapNotNull null
@@ -110,7 +138,7 @@ class SessionCacheRepository internal constructor(
         item: CachedOutboundMessage,
         apiKey: String = "",
     ) {
-        dao.upsertOutbound(
+        dao().upsertOutbound(
             CachedOutboundEntity(
                 endpoint = cacheKey(apiBase, apiKey),
                 sessionId = item.sessionId,
@@ -133,7 +161,7 @@ class SessionCacheRepository internal constructor(
         clientMessageId: String,
         apiKey: String = "",
     ) {
-        dao.deleteOutbound(cacheKey(apiBase, apiKey), sessionId, clientMessageId)
+        dao().deleteOutbound(cacheKey(apiBase, apiKey), sessionId, clientMessageId)
     }
 
     /**
@@ -143,7 +171,7 @@ class SessionCacheRepository internal constructor(
      */
     private suspend fun readPage(endpoint: String, session: CachedSessionEntity?): MessagePage? {
         if (session == null || session.startIndex < 0) return null
-        val stored = dao.messages(endpoint, session.sessionId)
+        val stored = dao().messages(endpoint, session.sessionId)
         if (stored.isEmpty() && session.messageCount > 0) return null
         val messages = withContext(Dispatchers.Default) {
             stored.map { entity -> messageFromCache(entity) ?: return@withContext null }
@@ -161,12 +189,18 @@ class SessionCacheRepository internal constructor(
     }
 
     suspend fun touchOpened(apiBase: String, sessionId: String, openedAt: Long = System.currentTimeMillis(), apiKey: String = "") {
-        dao.touchOpened(cacheKey(apiBase, apiKey), sessionId, openedAt)
+        dao().touchOpened(cacheKey(apiBase, apiKey), sessionId, openedAt)
     }
 
-    suspend fun saveSessionList(apiBase: String, sessions: List<RuntimeSession>, now: Long = System.currentTimeMillis(), apiKey: String = "") {
+    suspend fun saveSessionList(
+        apiBase: String,
+        sessions: List<RuntimeSession>,
+        now: Long = System.currentTimeMillis(),
+        apiKey: String = "",
+        pruneMissing: Boolean = true,
+    ) {
         val endpoint = cacheKey(apiBase, apiKey)
-        dao.saveSessionList(
+        dao().saveSessionList(
             endpoint,
             sessions.map { remote ->
                 CachedSessionListing(
@@ -180,6 +214,7 @@ class SessionCacheRepository internal constructor(
                 )
             },
             now,
+            pruneMissing = pruneMissing,
         )
     }
 
@@ -197,10 +232,20 @@ class SessionCacheRepository internal constructor(
         stored: MessagePage? = null,
     ) {
         val endpoint = cacheKey(apiBase, apiKey)
+        val dao = dao()
         val existing = dao.session(endpoint, sessionId)
-        val storedPage = stored ?: readPage(endpoint, existing)
-        val session = sessionEntity(endpoint, sessionId, title, updatedAt, createdAt, page, existing, opened, now)
-        when (val write = historyCacheWrite(storedPage, page)) {
+        val storedPage = stored?.takeIf {
+            existing != null && existing.startIndex == it.startIndex &&
+                existing.historyMessageCount == it.messageCount && existing.reachedOldest == it.reachedOldest
+        } ?: readPage(endpoint, existing)
+        val clippedCount = (page.messages.size - MAX_CACHED_MESSAGES_PER_SESSION).coerceAtLeast(0)
+        val retained = if (clippedCount == 0) page else page.copy(
+            messages = page.messages.subList(clippedCount, page.messages.size),
+            startIndex = page.startIndex + clippedCount,
+            reachedOldest = false,
+        )
+        val session = sessionEntity(endpoint, sessionId, title, updatedAt, createdAt, retained, existing, opened, now)
+        when (val write = historyCacheWrite(storedPage, retained, allowDropPrefix = clippedCount > 0)) {
             HistoryCacheWrite.Unchanged -> {
                 if (existing == null || sessionRowChanged(existing, session)) dao.upsertSession(session)
             }
@@ -219,16 +264,19 @@ class SessionCacheRepository internal constructor(
             }
             HistoryCacheWrite.Replace -> {
                 val messages = withContext(Dispatchers.Default) {
-                    page.messages.mapIndexed { index, message ->
-                        messageEntity(endpoint, sessionId, page.startIndex + index, message)
+                    retained.messages.mapIndexed { index, message ->
+                        messageEntity(endpoint, sessionId, retained.startIndex + index, message)
                     }
                 }
                 dao.replaceMessages(
                     session = session,
                     messages = messages,
-                    minOrdinal = page.startIndex,
+                    minOrdinal = retained.startIndex,
                 )
             }
+        }
+        if (existing == null || existing.startIndex < 0) {
+            dao.pruneHistory(endpoint, sessionId, keepOthers = MAX_CACHED_HISTORY_SESSIONS - 1)
         }
     }
 
@@ -298,6 +346,7 @@ class SessionCacheRepository internal constructor(
 
     suspend fun removeSession(apiBase: String, sessionId: String, apiKey: String = "") {
         val endpoint = cacheKey(apiBase, apiKey)
+        val dao = dao()
         dao.deleteMessages(endpoint, sessionId)
         dao.deleteSession(endpoint, sessionId)
         dao.deleteOutboundSession(endpoint, sessionId)
@@ -305,6 +354,7 @@ class SessionCacheRepository internal constructor(
 
     suspend fun invalidate(apiBase: String, sessionId: String, apiKey: String = "") {
         val endpoint = cacheKey(apiBase, apiKey)
+        val dao = dao()
         val existing = dao.session(endpoint, sessionId) ?: return
         dao.deleteMessages(endpoint, sessionId)
         dao.upsertSession(
@@ -368,8 +418,11 @@ class SessionCacheRepository internal constructor(
     private fun decodeMessage(raw: String): ProviderMessage? =
         runCatching { json.decodeFromString(ProviderMessage.serializer(), raw) }.getOrNull()
 
+    private data class EndpointCacheKey(val base: String, val credential: String, val value: String)
+
     private companion object {
         /** Not a server hash. Marks a preview row whose capped body was not stored. */
         const val PREVIEW_BLOB = "preview"
+        const val HEX_DIGITS = "0123456789abcdef"
     }
 }

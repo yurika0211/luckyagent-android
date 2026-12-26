@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -262,7 +263,7 @@ class OpenUiSandboxE2ETest {
             }
             // Give the WebView a brief tick for any blocked async probe requests to settle, then assert 0 hits.
             compose.waitForIdle()
-            assertEquals("null", javascript("String(window.__pwned || null)"))
+            assertEquals("true", javascript("window.__pwned == null"))
             assertEquals(0, probe.requestCount)
             assertTrue(
                 javascript("document.getElementById('diagram')?.getAttribute('src')")?.contains("ext-img?url=") == true,
@@ -401,9 +402,11 @@ class OpenUiSandboxE2ETest {
         assertEquals("true", javascript("window.LuckyOpenUi.sendAction({operation:'ping'})"))
         assertFalse(actions.isEmpty())
 
-        // Open fullscreen dialog from normal inline sandbox card and verify state continuity across inline -> fullscreen -> inline
+        // Opening fullscreen waits for the inline WebView to flush its state.
         compose.onNodeWithContentDescription("全屏查看").performClick()
-        compose.onNodeWithContentDescription("关闭 HTML 预览").assertIsDisplayed()
+        val closePreview = compose.onNodeWithContentDescription("关闭 HTML 预览")
+        compose.waitUntil(5_000) { closePreview.isDisplayed() }
+        closePreview.assertIsDisplayed()
         compose.waitUntil(15_000) {
             webView() != null && javascript("window.LuckyOpenUi && window.LuckyOpenUi.restoreState()?.count") == "1"
         }

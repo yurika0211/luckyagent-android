@@ -47,6 +47,9 @@ import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.tabularDigits
 import kotlinx.coroutines.delay
 
+private val isolatedSummaryRegex = Regex("isolated=(\\d+)")
+private val unresolvedSummaryRegex = Regex("unresolved=(\\d+)")
+
 @Composable
 fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
     var graphSearch by remember { mutableStateOf("") }
@@ -88,7 +91,7 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
     }
 
     val nodes = state.memoryGraphNodes
-    val selectedNode = nodes.firstOrNull { it.id == selectedId }
+    val selectedNode = remember(nodes, selectedId) { nodes.firstOrNull { it.id == selectedId } }
     val neighbors = remember(selectedNode, state.memoryGraphEdges, nodes) {
         if (selectedNode == null) emptyList() else state.memoryGraphEdges.mapNotNull { edge ->
             when (selectedNode.id) { edge.source -> edge.target; edge.target -> edge.source; else -> null }
@@ -109,11 +112,17 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
         item(key = "stats") {
+            val isolatedCount = remember(state.memoryGraphSummary) {
+                state.memoryGraphSummary?.let { isolatedSummaryRegex.find(it)?.groupValues?.get(1) } ?: "—"
+            }
+            val unresolvedCount = remember(state.memoryGraphSummary) {
+                state.memoryGraphSummary?.let { unresolvedSummaryRegex.find(it)?.groupValues?.get(1) } ?: "—"
+            }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatPill("展示节点", nodes.size.toString())
                 StatPill("关联边", state.memoryGraphEdges.size.toString())
-                StatPill("孤立节点", state.memoryGraphSummary?.let { Regex("isolated=(\\d+)").find(it)?.groupValues?.get(1) } ?: "—")
-                StatPill("未解析", state.memoryGraphSummary?.let { Regex("unresolved=(\\d+)").find(it)?.groupValues?.get(1) } ?: "—")
+                StatPill("孤立节点", isolatedCount)
+                StatPill("未解析", unresolvedCount)
                 StatPill("记忆总量", state.memoryStats?.total?.toString() ?: "—")
             }
         }
@@ -135,7 +144,9 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     (1..3).forEach { depth -> FilterChip(selected = state.memoryTraceDepth == depth, onClick = { vm.setMemoryTraceDepth(depth) }, label = { Text("${depth} 跳") }) }
                     OutlinedButton(onClick = { seenLiveAt = System.currentTimeMillis(); liveDialog = true }) {
-                        val unseen = state.memoryLiveTraces.count { it.receivedAt > seenLiveAt }
+                        val unseen = remember(state.memoryLiveTraces, seenLiveAt) {
+                            state.memoryLiveTraces.count { it.receivedAt > seenLiveAt }
+                        }
                         Text("实时轨迹 ${state.memoryLiveTraces.size}" + if (unseen > 0) " · 新增 $unseen" else "")
                     }
                     if (trace != null) TextButton(onClick = { vm.selectMemoryTrace(null); selectedId = null }) { Text("清除") }

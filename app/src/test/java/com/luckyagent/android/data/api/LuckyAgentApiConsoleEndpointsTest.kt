@@ -3,6 +3,9 @@ package com.luckyagent.android.data.api
 import android.content.SharedPreferences
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.data.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -49,6 +52,7 @@ class LuckyAgentApiConsoleEndpointsTest {
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
     }
 
+    private val settingsJob = Job()
     private lateinit var server: MockWebServer
     private lateinit var api: LuckyAgentApi
     private lateinit var origin: ClientSettings
@@ -63,13 +67,15 @@ class LuckyAgentApiConsoleEndpointsTest {
                 .putBoolean("use_bearer", true)
                 .commit()
         }
-        val repo = SettingsRepository(prefs)
+        val repo = SettingsRepository({ prefs }, CoroutineScope(Dispatchers.Unconfined + settingsJob))
+        runBlocking { repo.awaitReady() }
         api = LuckyAgentApi(repo)
         origin = repo.snapshot()
     }
 
     @After
     fun tearDown() {
+        settingsJob.cancel()
         server.shutdown()
     }
 

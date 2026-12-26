@@ -1,11 +1,23 @@
 package com.luckyagent.android.data.settings
 
 import android.content.SharedPreferences
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SettingsFontFamilyTest {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @After
+    fun stopSettingsWriter() {
+        scope.cancel()
+    }
 
     private class InMemoryPrefs : SharedPreferences {
         private val data = linkedMapOf<String, Any?>()
@@ -52,19 +64,22 @@ class SettingsFontFamilyTest {
     }
 
     @Test
-    fun settingsRepositoryPersistsAndReloadsMonoFontFamily() {
+    fun settingsRepositoryPersistsAndReloadsMonoFontFamily() = runBlocking {
         val prefs = InMemoryPrefs()
-        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-        val repo = SettingsRepository(prefs, json)
+        val repo = openSettings(prefs)
         assertEquals("sans", repo.snapshot().fontFamily)
 
         repo.update { it.copy(fontFamily = " MONO ") }
         assertEquals("mono", repo.snapshot().fontFamily)
 
-        val reloaded = SettingsRepository(prefs, json)
+        val reloaded = openSettings(prefs)
         assertEquals("mono", reloaded.snapshot().fontFamily)
 
         reloaded.update { it.copy(fontFamily = "invalid-font") }
         assertEquals("sans", reloaded.snapshot().fontFamily)
     }
+
+    private suspend fun openSettings(prefs: SharedPreferences): SettingsRepository =
+        SettingsRepository({ prefs }, scope, writeDelayMs = 0).also { it.awaitReady() }
+
 }

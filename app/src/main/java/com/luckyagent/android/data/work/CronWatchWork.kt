@@ -33,5 +33,9 @@ object CronWatchWork {
         )
     }
 
+    fun cancel(context: Context) {
+        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_NAME)
+    }
+
     private const val CRON_WATCH_MIN_MS = 15_000L
 }

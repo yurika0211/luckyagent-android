@@ -1,17 +1,22 @@
 package com.luckyagent.android.ui.components
 
+import com.luckyagent.android.data.api.SharedHttpClient
 import com.luckyagent.android.ui.util.validatedArtifactPath
+import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
@@ -261,25 +266,10 @@ internal class HtmlResourceLoader(
     private val dns: Dns = Dns.SYSTEM,
     externalImageClient: OkHttpClient? = null,
 ) : AutoCloseable {
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
-    private val ownsExternalClient = externalImageClient == null
-    private val externalClient = externalImageClient ?: OkHttpClient.Builder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .cookieJar(CookieJar.NO_COOKIES)
-        .dns(object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val addresses = dns.lookup(hostname)
-                if (addresses.isEmpty() || addresses.any { !isPublicIpAddress(it) }) {
-                    throw UnknownHostException("Blocked non-public IP for $hostname")
-                }
-                return addresses
-            }
-        })
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val client = sharedClient
+    private val externalClient = externalImageClient
+        ?: if (dns === Dns.SYSTEM) sharedExternalClient else createExternalClient(dns)
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     private val imageCacheLock = Any()
     private val imageCache = LinkedHashMap<String, Resource>(16, 0.75f, true)
     private var imageCacheBytes = 0
@@ -288,6 +278,7 @@ internal class HtmlResourceLoader(
     data class Resource(val bytes: ByteArray, val mimeType: String, val charset: String, val url: String)
 
     fun fetchExternalImage(source: String, limit: Int = HTML_EXTERNAL_IMAGE_LIMIT): Resource {
+        if (closed) throw IOException("预览已关闭")
         val initialUrl = source.trim().toHttpUrlOrNull()?.toString()
             ?: throw IOException("外部图片地址无效")
         if (!isPublicExternalImageUrl(initialUrl)) {
@@ -308,7 +299,7 @@ internal class HtmlResourceLoader(
                     .url(url)
                     .get()
                     .build()
-                externalClient.newCall(request).execute().use { response ->
+                withResponse(externalClient, request) { response ->
                     if (response.code in setOf(301, 302, 303, 307, 308)) {
                         val location = response.header("Location") ?: throw IOException("重定向地址无效")
                         val nextUrl = url.toHttpUrlOrNull()?.resolve(location)?.toString()
@@ -343,6 +334,7 @@ internal class HtmlResourceLoader(
         val size = resource.bytes.size
         if (size > HTML_EXTERNAL_IMAGE_CACHE_LIMIT) return
         synchronized(imageCacheLock) {
+            if (closed) return
             imageCache.remove(key)?.let { previous ->
                 imageCacheBytes -= previous.bytes.size
             }
@@ -371,7 +363,7 @@ internal class HtmlResourceLoader(
                         headers.forEach { (name, value) -> header(name, value) }
                     }
                 }.build()
-                client.newCall(request).execute().use { response ->
+                withResponse(client, request) { response ->
                     if (response.code in setOf(301, 302, 303, 307, 308)) {
                         url = response.header("Location")?.let { resolveHtmlUrl(it, url) }
                             ?: throw IOException("重定向地址无效")
@@ -390,14 +382,56 @@ internal class HtmlResourceLoader(
         } finally { budget.release() }
     }
 
+    private inline fun <T> withResponse(client: OkHttpClient, request: Request, read: (Response) -> T): T {
+        val call = client.newCall(request)
+        activeCalls.add(call)
+        try {
+            if (closed) {
+                call.cancel()
+                throw IOException("预览已关闭")
+            }
+            return call.execute().use(read)
+        } finally {
+            activeCalls.remove(call)
+        }
+    }
+
     override fun close() {
         closed = true
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
-        if (ownsExternalClient) {
-            externalClient.dispatcher.cancelAll()
-            externalClient.connectionPool.evictAll()
+        activeCalls.forEach { it.cancel() }
+        activeCalls.clear()
+        synchronized(imageCacheLock) {
+            imageCache.clear()
+            imageCacheBytes = 0
         }
+    }
+
+    private companion object {
+        val sharedClient: OkHttpClient by lazy {
+            SharedHttpClient.base.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+
+        val sharedExternalClient: OkHttpClient by lazy { createExternalClient(Dns.SYSTEM) }
+
+        private fun createExternalClient(dns: Dns): OkHttpClient = sharedClient.newBuilder()
+            // Public image traffic uses its own pool and DNS policy, separate from authenticated artifacts.
+            .connectionPool(ConnectionPool())
+            .cookieJar(CookieJar.NO_COOKIES)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val addresses = dns.lookup(hostname)
+                    if (addresses.isEmpty() || addresses.any { !isPublicIpAddress(it) }) {
+                        throw UnknownHostException("Blocked non-public IP for $hostname")
+                    }
+                    return addresses
+                }
+            })
+            .build()
     }
 }
 

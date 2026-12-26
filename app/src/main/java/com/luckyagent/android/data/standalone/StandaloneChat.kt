@@ -132,10 +132,10 @@ internal fun buildStandaloneMessages(session: StandaloneSession, userText: Strin
 }
 
 class StandaloneChatClient(
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    private val http: OkHttpClient = com.luckyagent.android.data.api.SharedHttpClient.base.newBuilder()
         .callTimeout(60, TimeUnit.SECONDS)
         .build(),
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val json: Json = standaloneJson,
 ) {
     private val activeCall = AtomicReference<Call?>(null)
 
@@ -273,11 +273,13 @@ private const val MODELS_SUFFIX = "/models"
  * on `reasoning_content` first, so a tiny budget yields an empty message even
  * when the endpoint is healthy.
  */
+private val standaloneJson = Json { ignoreUnknownKeys = true }
+
 private const val PROBE_MAX_TOKENS = 64
 
 /** A 2xx body with a `choices` array proves the endpoint speaks chat completions. */
 internal fun requireChatAnswer(body: String) {
-    val root = runCatching { Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject }
+    val root = runCatching { standaloneJson.parseToJsonElement(body).jsonObject }
         .getOrElse { error("模型返回的不是对话响应") }
     val choices = runCatching { root["choices"]?.jsonArray }.getOrNull()
     if (choices.isNullOrEmpty()) error("模型返回的不是对话响应")
@@ -322,8 +324,7 @@ private fun normalizedApiBasePath(url: HttpUrl): String {
 }
 
 internal fun extractCompletion(body: String): String {
-    val json = Json { ignoreUnknownKeys = true }
-    val root = json.parseToJsonElement(body)
+    val root = standaloneJson.parseToJsonElement(body)
     val content = root.jsonObject["choices"]
         ?.jsonArray
         ?.firstOrNull()
@@ -340,7 +341,7 @@ internal fun extractCompletion(body: String): String {
 }
 
 internal fun extractFirstModel(body: String): String {
-    val root = runCatching { Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject }
+    val root = runCatching { standaloneJson.parseToJsonElement(body).jsonObject }
         .getOrElse { error("模型列表响应无效") }
     val model = root["data"]
         ?.jsonArray
@@ -353,7 +354,7 @@ internal fun extractFirstModel(body: String): String {
 }
 
 internal fun formatSearch(query: String, body: String): String {
-    val root = runCatching { Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject }.getOrNull()
+    val root = runCatching { standaloneJson.parseToJsonElement(body).jsonObject }.getOrNull()
         ?: return ""
     val lines = mutableListOf<String>()
     root["AbstractText"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { lines += it }
@@ -370,7 +371,7 @@ internal fun formatSearch(query: String, body: String): String {
 
 internal fun readableModelError(code: Int, body: String): String {
     val message = runCatching {
-        Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject["error"]
+        standaloneJson.parseToJsonElement(body).jsonObject["error"]
             ?.jsonObject?.get("message")?.jsonPrimitive?.content
     }.getOrNull()?.takeIf { it.isNotBlank() }
     return message ?: "模型请求失败：$code"

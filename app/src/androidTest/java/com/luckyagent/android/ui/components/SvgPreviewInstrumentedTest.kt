@@ -332,8 +332,19 @@ class SvgPreviewInstrumentedTest {
         var result: String? = null
         val view = webView()
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            view?.evaluateJavascript(script) { value -> result = value; latch.countDown() }
-                ?: latch.countDown()
+            if (view == null) {
+                latch.countDown()
+            } else {
+                // WebView disables programmatic evaluation as well as page scripts.
+                // Enable it only for the test's DOM probe.
+                val wasEnabled = view.settings.javaScriptEnabled
+                view.settings.javaScriptEnabled = true
+                view.evaluateJavascript(script) { value ->
+                    view.settings.javaScriptEnabled = wasEnabled
+                    result = value
+                    latch.countDown()
+                }
+            }
         }
         assertTrue("WebView callback timeout", latch.await(5, TimeUnit.SECONDS))
         return result

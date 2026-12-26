@@ -6,19 +6,27 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.luckyagent.android.BuildConfig
 import com.luckyagent.android.ui.theme.normalizeThemeMode
-import com.luckyagent.android.ui.util.DraftMedia
 import com.luckyagent.android.ui.util.ReadCursor
 import com.luckyagent.android.ui.util.ScrollAnchor
 import com.luckyagent.android.ui.util.SessionDraft
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.logging.Logger
 
 @Serializable
 data class RuntimeEndpoint(
@@ -66,7 +74,7 @@ data class ClientSettings(
     val fontScale: Float = 1.0f,
     /** `serif` uses Noto Serif CJK, `mono` uses Monospace, `sans` uses Noto Sans CJK. */
     val fontFamily: String = "sans",
-    /** `system`, `light`, or `dark`. */
+    /** "system", "light", or "dark". */
     val themeMode: String = "system",
     /** `runtime` keeps the computer connection. `standalone` talks to a model URL on the phone. */
     val connectionMode: String = "runtime",
@@ -100,75 +108,155 @@ internal fun sessionDraftStorageKey(settings: ClientSettings, trial: Boolean): S
 }
 
 /**
- * Persists connection settings. API key goes through EncryptedSharedPreferences.
- * Mirrors GUI localStorage keys conceptually (api base + session), plus mobile auth.
+ * Keeps the current settings and session state in memory. One IO coroutine opens
+ * and updates the existing encrypted preferences in order.
  */
 class SettingsRepository internal constructor(
-    private val prefs: SharedPreferences,
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    openPreferences: () -> SharedPreferences,
+    scope: CoroutineScope,
+    private val writeDelayMs: Long = 150L,
 ) {
-    constructor(context: Context) : this(createEncryptedPrefs(context))
+    constructor(context: Context) : this(
+        openPreferences = { openProtectedPreferences(context.applicationContext) },
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    )
 
-    private val _settings = MutableStateFlow(read())
+    private val json = Json { ignoreUnknownKeys = true }
+    private val stateLock = Any()
+    private val loaded = CompletableDeferred<Unit>()
+    private lateinit var sharePreferences: SharedPreferences
+    private val _ready = MutableStateFlow(false)
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+    private val pendingWrites = Channel<Unit>(Channel.CONFLATED)
+    private val earlySettingsUpdates = mutableListOf<(ClientSettings) -> ClientSettings>()
+    private var initialized = false
+    private var initializationFailed = false
+    private var localState = LocalState()
+    private var unsavedState = LocalState()
+    private val _settings = MutableStateFlow(ClientSettings())
     val settings: StateFlow<ClientSettings> = _settings.asStateFlow()
 
-    private fun read(): ClientSettings {
-        val apiBase = prefs.getString(KEY_API_BASE, BuildConfig.DEFAULT_API_BASE) ?: BuildConfig.DEFAULT_API_BASE
-        val apiKey = prefs.getString(KEY_API_KEY, "") ?: ""
-        val wsUrl = prefs.getString(KEY_WS_URL, "") ?: ""
-        val useBearer = prefs.getBoolean(KEY_USE_BEARER, true)
-        val endpoints = prefs.getString(KEY_ENDPOINTS, null)?.let { raw ->
+    init {
+        scope.launch {
+            try {
+                val prefs = openPreferences()
+                val values = prefs.all
+                val savedSettings = read(values)
+                val savedState = readLocalState(values)
+                val visibleState = LocalState().apply { merge(savedState) }
+                synchronized(stateLock) {
+                    visibleState.applyChanges(unsavedState)
+                    localState = visibleState
+                    _settings.value = earlySettingsUpdates.fold(savedSettings, ::updatedSettings)
+                    earlySettingsUpdates.clear()
+                    initialized = true
+                }
+                _ready.value = true
+                sharePreferences = prefs
+                loaded.complete(Unit)
+                writeChanges(prefs, savedSettings, savedState)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failInitialization(error)
+            }
+        }.invokeOnCompletion { failure ->
+            failInitialization(failure ?: IllegalStateException("Settings initialization stopped"))
+        }
+    }
+
+    /** Wait before starting work that needs the stored connection or session. */
+    suspend fun awaitReady() = loaded.await()
+
+    internal suspend fun awaitSettingsOrNull(): ClientSettings? = try {
+        awaitReady()
+        snapshot()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun failInitialization(error: Throwable) {
+        if (loaded.isCompleted) return
+        synchronized(stateLock) {
+            initializationFailed = true
+            earlySettingsUpdates.clear()
+        }
+        loaded.completeExceptionally(error)
+    }
+
+    private fun read(values: Map<String, *>): ClientSettings {
+        val apiBase = values.string(KEY_API_BASE) ?: BuildConfig.DEFAULT_API_BASE
+        val apiKey = values.string(KEY_API_KEY).orEmpty()
+        val wsUrl = values.string(KEY_WS_URL).orEmpty()
+        val useBearer = values.boolean(KEY_USE_BEARER, true)
+        val endpoints = values.string(KEY_ENDPOINTS)?.let { raw ->
             runCatching { json.decodeFromString<List<RuntimeEndpoint>>(raw) }.getOrDefault(emptyList())
         }.orEmpty().ifEmpty {
             listOf(RuntimeEndpoint("endpoint-default", "Default", apiBase, apiKey, wsUrl, useBearer))
         }
-        val activeId = prefs.getString(KEY_ACTIVE_ENDPOINT, null)
+        val activeId = values.string(KEY_ACTIVE_ENDPOINT)
             ?.takeIf { id -> endpoints.any { it.id == id } }
             ?: endpoints.first().id
         val active = endpoints.first { it.id == activeId }
         return ClientSettings(
             apiBase = active.apiBase,
             apiKey = active.apiKey,
-            sessionId = prefs.getString(KEY_SESSION, "android-main") ?: "android-main",
+            sessionId = values.string(KEY_SESSION) ?: "android-main",
             useBearer = active.useBearer,
             wsUrl = active.wsUrl,
             runtimeEndpoints = endpoints,
             activeRuntimeEndpointId = activeId,
-            notifyOnChatCompleted = prefs.getBoolean(KEY_NOTIFY_ON_CHAT_COMPLETED, true),
-            notifyOnCron = prefs.getBoolean(KEY_NOTIFY_ON_CRON, true),
-            notifyOnSubagent = prefs.getBoolean(KEY_NOTIFY_ON_SUBAGENT, true),
-            notifyOnBackground = prefs.getBoolean(KEY_NOTIFY_ON_BACKGROUND, true),
-            notifyOnProgress = prefs.getBoolean(KEY_NOTIFY_ON_PROGRESS, false),
-            performanceDiagnosticsEnabled = prefs.getBoolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, false),
-            performanceDiagnosticsWifiOnly = prefs.getBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, false),
-            chatBackgroundFile = prefs.getString(KEY_CHAT_BACKGROUND, "") ?: "",
-            chatBackgroundDim = prefs.getInt(KEY_CHAT_BACKGROUND_DIM, 12).coerceIn(0, 70),
-            chatBackgroundVersion = prefs.getLong(KEY_CHAT_BACKGROUND_VERSION, 0L),
-            avatarFile = prefs.getString(KEY_AVATAR, "") ?: "",
-            avatarVersion = prefs.getLong(KEY_AVATAR_VERSION, 0L),
-            composerOpacity = prefs.getInt(KEY_COMPOSER_OPACITY, 78).coerceIn(0, 100),
-            bubbleOpacity = prefs.getInt(KEY_BUBBLE_OPACITY, 92).coerceIn(0, 100),
-            chromeOpacity = prefs.getInt(KEY_CHROME_OPACITY, 62).coerceIn(0, 100),
-            cardOpacity = prefs.getInt(KEY_CARD_OPACITY, 82).coerceIn(0, 100),
-            drawerOpacity = prefs.getInt(KEY_DRAWER_OPACITY, 90).coerceIn(0, 100),
-            recapOpacity = prefs.getInt(KEY_RECAP_OPACITY, 100).coerceIn(0, 100),
-            fontScale = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.85f, 1.35f),
-            fontFamily = normalizeFontFamily(prefs.getString(KEY_FONT_FAMILY, "sans")),
-            themeMode = readThemeModeFromPrefs(prefs),
-            connectionMode = prefs.getString(KEY_CONNECTION_MODE, "runtime")
+            notifyOnChatCompleted = values.boolean(KEY_NOTIFY_ON_CHAT_COMPLETED, true),
+            notifyOnCron = values.boolean(KEY_NOTIFY_ON_CRON, true),
+            notifyOnSubagent = values.boolean(KEY_NOTIFY_ON_SUBAGENT, true),
+            notifyOnBackground = values.boolean(KEY_NOTIFY_ON_BACKGROUND, true),
+            notifyOnProgress = values.boolean(KEY_NOTIFY_ON_PROGRESS, false),
+            performanceDiagnosticsEnabled = values.boolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, false),
+            performanceDiagnosticsWifiOnly = values.boolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, false),
+            chatBackgroundFile = values.string(KEY_CHAT_BACKGROUND).orEmpty(),
+            chatBackgroundDim = values.int(KEY_CHAT_BACKGROUND_DIM, 12).coerceIn(0, 70),
+            chatBackgroundVersion = values[KEY_CHAT_BACKGROUND_VERSION] as? Long ?: 0L,
+            avatarFile = values.string(KEY_AVATAR).orEmpty(),
+            avatarVersion = values[KEY_AVATAR_VERSION] as? Long ?: 0L,
+            composerOpacity = values.int(KEY_COMPOSER_OPACITY, 78).coerceIn(0, 100),
+            bubbleOpacity = values.int(KEY_BUBBLE_OPACITY, 92).coerceIn(0, 100),
+            chromeOpacity = values.int(KEY_CHROME_OPACITY, 62).coerceIn(0, 100),
+            cardOpacity = values.int(KEY_CARD_OPACITY, 82).coerceIn(0, 100),
+            drawerOpacity = values.int(KEY_DRAWER_OPACITY, 90).coerceIn(0, 100),
+            recapOpacity = values.int(KEY_RECAP_OPACITY, 100).coerceIn(0, 100),
+            fontScale = ((values[KEY_FONT_SCALE] as? Float) ?: 1.0f).coerceIn(0.85f, 1.35f),
+            fontFamily = normalizeFontFamily(values.string(KEY_FONT_FAMILY)),
+            themeMode = normalizeThemeMode(values.string(KEY_THEME_MODE) ?: "system"),
+            connectionMode = values.string(KEY_CONNECTION_MODE)
                 ?.takeIf { it == "standalone" } ?: "runtime",
-            standaloneApiBase = prefs.getString(KEY_STANDALONE_BASE, "") ?: "",
-            standaloneApiKey = prefs.getString(KEY_STANDALONE_KEY, "") ?: "",
-            standaloneModel = prefs.getString(KEY_STANDALONE_MODEL, "") ?: "",
-            standaloneSessionId = prefs.getString(KEY_STANDALONE_SESSION, "standalone-main") ?: "standalone-main",
-            showSessionCard = prefs.getBoolean(KEY_SHOW_SESSION_CARD, false),
-            voiceLockHintShown = prefs.getInt(KEY_VOICE_LOCK_HINT, 0).coerceIn(0, 3),
-            voicePauseHintSeen = prefs.getBoolean(KEY_VOICE_PAUSE_HINT, false),
+            standaloneApiBase = values.string(KEY_STANDALONE_BASE).orEmpty(),
+            standaloneApiKey = values.string(KEY_STANDALONE_KEY).orEmpty(),
+            standaloneModel = values.string(KEY_STANDALONE_MODEL).orEmpty(),
+            standaloneSessionId = values.string(KEY_STANDALONE_SESSION) ?: "standalone-main",
+            showSessionCard = values.boolean(KEY_SHOW_SESSION_CARD, false),
+            voiceLockHintShown = values.int(KEY_VOICE_LOCK_HINT, 0).coerceIn(0, 3),
+            voicePauseHintSeen = values.boolean(KEY_VOICE_PAUSE_HINT, false),
         )
     }
 
     fun update(transform: (ClientSettings) -> ClientSettings) {
-        val previous = _settings.value
+        synchronized(stateLock) {
+            if (initializationFailed) return
+            if (!initialized) {
+                earlySettingsUpdates += transform
+            } else {
+                val previous = _settings.value
+                val next = updatedSettings(previous, transform)
+                if (next == previous) return
+                _settings.value = next
+            }
+        }
+        pendingWrites.trySend(Unit)
+    }
+
+    private fun updatedSettings(previous: ClientSettings, transform: (ClientSettings) -> ClientSettings): ClientSettings {
         val transformed = transform(previous)
         var next = transformed.let {
             it.copy(
@@ -209,46 +297,46 @@ class SettingsRepository internal constructor(
                 )
             }
         }
-        if (next == previous) return
-        prefs.edit().apply {
-            if (next.apiBase != previous.apiBase) putString(KEY_API_BASE, next.apiBase)
-            if (next.apiKey != previous.apiKey) putString(KEY_API_KEY, next.apiKey)
-            if (next.sessionId != previous.sessionId) putString(KEY_SESSION, next.sessionId)
-            if (next.useBearer != previous.useBearer) putBoolean(KEY_USE_BEARER, next.useBearer)
-            if (next.wsUrl != previous.wsUrl) putString(KEY_WS_URL, next.wsUrl)
-            if (next.runtimeEndpoints != previous.runtimeEndpoints) putString(KEY_ENDPOINTS, json.encodeToString(next.runtimeEndpoints))
-            if (next.activeRuntimeEndpointId != previous.activeRuntimeEndpointId) putString(KEY_ACTIVE_ENDPOINT, next.activeRuntimeEndpointId)
-            if (next.notifyOnChatCompleted != previous.notifyOnChatCompleted) putBoolean(KEY_NOTIFY_ON_CHAT_COMPLETED, next.notifyOnChatCompleted)
-            if (next.notifyOnCron != previous.notifyOnCron) putBoolean(KEY_NOTIFY_ON_CRON, next.notifyOnCron)
-            if (next.notifyOnSubagent != previous.notifyOnSubagent) putBoolean(KEY_NOTIFY_ON_SUBAGENT, next.notifyOnSubagent)
-            if (next.notifyOnBackground != previous.notifyOnBackground) putBoolean(KEY_NOTIFY_ON_BACKGROUND, next.notifyOnBackground)
-            if (next.notifyOnProgress != previous.notifyOnProgress) putBoolean(KEY_NOTIFY_ON_PROGRESS, next.notifyOnProgress)
-            if (next.performanceDiagnosticsEnabled != previous.performanceDiagnosticsEnabled) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, next.performanceDiagnosticsEnabled)
-            if (next.performanceDiagnosticsWifiOnly != previous.performanceDiagnosticsWifiOnly) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, next.performanceDiagnosticsWifiOnly)
-            if (next.chatBackgroundFile != previous.chatBackgroundFile) putString(KEY_CHAT_BACKGROUND, next.chatBackgroundFile)
-            if (next.chatBackgroundDim != previous.chatBackgroundDim) putInt(KEY_CHAT_BACKGROUND_DIM, next.chatBackgroundDim.coerceIn(0, 70))
-            if (next.chatBackgroundVersion != previous.chatBackgroundVersion) putLong(KEY_CHAT_BACKGROUND_VERSION, next.chatBackgroundVersion)
-            if (next.avatarFile != previous.avatarFile) putString(KEY_AVATAR, next.avatarFile)
-            if (next.avatarVersion != previous.avatarVersion) putLong(KEY_AVATAR_VERSION, next.avatarVersion)
-            if (next.composerOpacity != previous.composerOpacity) putInt(KEY_COMPOSER_OPACITY, next.composerOpacity.coerceIn(0, 100))
-            if (next.bubbleOpacity != previous.bubbleOpacity) putInt(KEY_BUBBLE_OPACITY, next.bubbleOpacity.coerceIn(0, 100))
-            if (next.chromeOpacity != previous.chromeOpacity) putInt(KEY_CHROME_OPACITY, next.chromeOpacity.coerceIn(0, 100))
-            if (next.cardOpacity != previous.cardOpacity) putInt(KEY_CARD_OPACITY, next.cardOpacity.coerceIn(0, 100))
-            if (next.drawerOpacity != previous.drawerOpacity) putInt(KEY_DRAWER_OPACITY, next.drawerOpacity.coerceIn(0, 100))
-            if (next.recapOpacity != previous.recapOpacity) putInt(KEY_RECAP_OPACITY, next.recapOpacity.coerceIn(0, 100))
-            if (next.fontScale != previous.fontScale) putFloat(KEY_FONT_SCALE, next.fontScale.coerceIn(0.85f, 1.35f))
-            if (next.fontFamily != previous.fontFamily) putString(KEY_FONT_FAMILY, next.fontFamily)
-            if (next.themeMode != previous.themeMode) putString(KEY_THEME_MODE, next.themeMode)
-            if (next.connectionMode != previous.connectionMode) putString(KEY_CONNECTION_MODE, next.connectionMode)
-            if (next.standaloneApiBase != previous.standaloneApiBase) putString(KEY_STANDALONE_BASE, next.standaloneApiBase)
-            if (next.standaloneApiKey != previous.standaloneApiKey) putString(KEY_STANDALONE_KEY, next.standaloneApiKey)
-            if (next.standaloneModel != previous.standaloneModel) putString(KEY_STANDALONE_MODEL, next.standaloneModel)
-            if (next.standaloneSessionId != previous.standaloneSessionId) putString(KEY_STANDALONE_SESSION, next.standaloneSessionId)
-            if (next.showSessionCard != previous.showSessionCard) putBoolean(KEY_SHOW_SESSION_CARD, next.showSessionCard)
-            if (next.voiceLockHintShown != previous.voiceLockHintShown) putInt(KEY_VOICE_LOCK_HINT, next.voiceLockHintShown.coerceIn(0, 3))
-            if (next.voicePauseHintSeen != previous.voicePauseHintSeen) putBoolean(KEY_VOICE_PAUSE_HINT, next.voicePauseHintSeen)
-        }.apply()
-        _settings.value = next
+        return next
+    }
+
+    private fun SharedPreferences.Editor.writeSettings(previous: ClientSettings, next: ClientSettings, force: Boolean) {
+        if (force || next.apiBase != previous.apiBase) putString(KEY_API_BASE, next.apiBase)
+        if (force || next.apiKey != previous.apiKey) putString(KEY_API_KEY, next.apiKey)
+        if (force || next.sessionId != previous.sessionId) putString(KEY_SESSION, next.sessionId)
+        if (force || next.useBearer != previous.useBearer) putBoolean(KEY_USE_BEARER, next.useBearer)
+        if (force || next.wsUrl != previous.wsUrl) putString(KEY_WS_URL, next.wsUrl)
+        if (force || next.runtimeEndpoints != previous.runtimeEndpoints) putString(KEY_ENDPOINTS, json.encodeToString(next.runtimeEndpoints))
+        if (force || next.activeRuntimeEndpointId != previous.activeRuntimeEndpointId) putString(KEY_ACTIVE_ENDPOINT, next.activeRuntimeEndpointId)
+        if (force || next.notifyOnChatCompleted != previous.notifyOnChatCompleted) putBoolean(KEY_NOTIFY_ON_CHAT_COMPLETED, next.notifyOnChatCompleted)
+        if (force || next.notifyOnCron != previous.notifyOnCron) putBoolean(KEY_NOTIFY_ON_CRON, next.notifyOnCron)
+        if (force || next.notifyOnSubagent != previous.notifyOnSubagent) putBoolean(KEY_NOTIFY_ON_SUBAGENT, next.notifyOnSubagent)
+        if (force || next.notifyOnBackground != previous.notifyOnBackground) putBoolean(KEY_NOTIFY_ON_BACKGROUND, next.notifyOnBackground)
+        if (force || next.notifyOnProgress != previous.notifyOnProgress) putBoolean(KEY_NOTIFY_ON_PROGRESS, next.notifyOnProgress)
+        if (force || next.performanceDiagnosticsEnabled != previous.performanceDiagnosticsEnabled) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, next.performanceDiagnosticsEnabled)
+        if (force || next.performanceDiagnosticsWifiOnly != previous.performanceDiagnosticsWifiOnly) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, next.performanceDiagnosticsWifiOnly)
+        if (force || next.chatBackgroundFile != previous.chatBackgroundFile) putString(KEY_CHAT_BACKGROUND, next.chatBackgroundFile)
+        if (force || next.chatBackgroundDim != previous.chatBackgroundDim) putInt(KEY_CHAT_BACKGROUND_DIM, next.chatBackgroundDim.coerceIn(0, 70))
+        if (force || next.chatBackgroundVersion != previous.chatBackgroundVersion) putLong(KEY_CHAT_BACKGROUND_VERSION, next.chatBackgroundVersion)
+        if (force || next.avatarFile != previous.avatarFile) putString(KEY_AVATAR, next.avatarFile)
+        if (force || next.avatarVersion != previous.avatarVersion) putLong(KEY_AVATAR_VERSION, next.avatarVersion)
+        if (force || next.composerOpacity != previous.composerOpacity) putInt(KEY_COMPOSER_OPACITY, next.composerOpacity.coerceIn(0, 100))
+        if (force || next.bubbleOpacity != previous.bubbleOpacity) putInt(KEY_BUBBLE_OPACITY, next.bubbleOpacity.coerceIn(0, 100))
+        if (force || next.chromeOpacity != previous.chromeOpacity) putInt(KEY_CHROME_OPACITY, next.chromeOpacity.coerceIn(0, 100))
+        if (force || next.cardOpacity != previous.cardOpacity) putInt(KEY_CARD_OPACITY, next.cardOpacity.coerceIn(0, 100))
+        if (force || next.drawerOpacity != previous.drawerOpacity) putInt(KEY_DRAWER_OPACITY, next.drawerOpacity.coerceIn(0, 100))
+        if (force || next.recapOpacity != previous.recapOpacity) putInt(KEY_RECAP_OPACITY, next.recapOpacity.coerceIn(0, 100))
+        if (force || next.fontScale != previous.fontScale) putFloat(KEY_FONT_SCALE, next.fontScale.coerceIn(0.85f, 1.35f))
+        if (force || next.fontFamily != previous.fontFamily) putString(KEY_FONT_FAMILY, next.fontFamily)
+        if (force || next.themeMode != previous.themeMode) putString(KEY_THEME_MODE, next.themeMode)
+        if (force || next.connectionMode != previous.connectionMode) putString(KEY_CONNECTION_MODE, next.connectionMode)
+        if (force || next.standaloneApiBase != previous.standaloneApiBase) putString(KEY_STANDALONE_BASE, next.standaloneApiBase)
+        if (force || next.standaloneApiKey != previous.standaloneApiKey) putString(KEY_STANDALONE_KEY, next.standaloneApiKey)
+        if (force || next.standaloneModel != previous.standaloneModel) putString(KEY_STANDALONE_MODEL, next.standaloneModel)
+        if (force || next.standaloneSessionId != previous.standaloneSessionId) putString(KEY_STANDALONE_SESSION, next.standaloneSessionId)
+        if (force || next.showSessionCard != previous.showSessionCard) putBoolean(KEY_SHOW_SESSION_CARD, next.showSessionCard)
+        if (force || next.voiceLockHintShown != previous.voiceLockHintShown) putInt(KEY_VOICE_LOCK_HINT, next.voiceLockHintShown.coerceIn(0, 3))
+        if (force || next.voicePauseHintSeen != previous.voicePauseHintSeen) putBoolean(KEY_VOICE_PAUSE_HINT, next.voicePauseHintSeen)
     }
 
     fun snapshot(): ClientSettings = _settings.value
@@ -258,6 +346,7 @@ class SettingsRepository internal constructor(
     internal fun beginShareRequest(endpoint: String, target: String): Pair<String, String> {
         val scope = endpoint.trimEnd('/') + "\u0000" + target
         val slot = "pending_share_" + java.util.UUID.nameUUIDFromBytes(scope.toByteArray())
+        val prefs = sharePreferences
         val id = prefs.getString(slot, null) ?: java.util.UUID.randomUUID().toString().also {
             check(prefs.edit().putString(slot, it).commit()) { "无法保存分享请求标识" }
         }
@@ -266,24 +355,19 @@ class SettingsRepository internal constructor(
 
     @Synchronized
     internal fun finishShareRequest(request: Pair<String, String>) {
+        val prefs = sharePreferences
         val (slot, id) = request
         if (prefs.getString(slot, null) == id) prefs.edit().remove(slot).apply()
     }
 
     /** Cards the user closed from chat. The task itself stays on the computer. */
-    fun dismissedWorkCardIds(): Set<String> = synchronized(prefs) {
-        prefs.getStringSet(KEY_DISMISSED_WORK_CARDS, emptySet()).orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-    }
+    fun dismissedWorkCardIds(): Set<String> = synchronized(stateLock) { localState.dismissedCards.toSet() }
 
     fun dismissWorkCard(id: String) {
         val cardId = id.trim()
         if (cardId.isEmpty()) return
-        synchronized(prefs) {
-            val next = dismissedWorkCardIds() + cardId
-            prefs.edit().putStringSet(KEY_DISMISSED_WORK_CARDS, next).apply()
+        editLocalState { state, changes ->
+            state.dismissedCards.add(cardId) && changes.dismissedCards.add(cardId)
         }
     }
 
@@ -291,25 +375,23 @@ class SettingsRepository internal constructor(
      * Cards hidden from the current session only. The computer still has the
      * task, background item, trace, and memory.
      */
-    fun hiddenSessionCards(): Set<String> = synchronized(prefs) {
-        prefs.getStringSet(KEY_HIDDEN_SESSION_CARDS, emptySet()).orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-    }
+    fun hiddenSessionCards(): Set<String> = synchronized(stateLock) { localState.hiddenCards.toSet() }
 
     fun hideSessionCard(key: String) {
         val cardKey = key.trim()
         if (cardKey.isEmpty()) return
-        synchronized(prefs) {
-            val next = hiddenSessionCards() + cardKey
-            prefs.edit().putStringSet(KEY_HIDDEN_SESSION_CARDS, next).apply()
+        editLocalState { state, changes ->
+            state.hiddenCards.add(cardKey) && changes.hiddenCards.add(cardKey)
         }
     }
 
     fun clearHiddenSessionCards() {
-        synchronized(prefs) {
-            clearHiddenSessionCardsFromPrefs(prefs)
+        editLocalState { state, changes ->
+            if (state.hiddenCards.isEmpty() && initialized) return@editLocalState false
+            state.hiddenCards.clear()
+            changes.hiddenCards.clear()
+            changes.hiddenCardsCleared = true
+            true
         }
     }
 
@@ -317,29 +399,21 @@ class SettingsRepository internal constructor(
      * Messages hidden on this phone. The computer still has the record.
      * Keys are `sessionId\u001f bubbleId` so a refresh of the same chat stays hidden.
      */
-    fun hiddenMessageIds(): Set<String> = synchronized(prefs) {
-        prefs.getStringSet(KEY_HIDDEN_MESSAGES, emptySet()).orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-    }
+    fun hiddenMessageIds(): Set<String> = synchronized(stateLock) { localState.hiddenMessages.toSet() }
 
     fun hideMessage(sessionId: String, bubbleId: String) {
         val key = hiddenMessageKey(sessionId, bubbleId)
         if (key.isEmpty()) return
-        synchronized(prefs) {
-            val next = hiddenMessageIds() + key
-            prefs.edit().putStringSet(KEY_HIDDEN_MESSAGES, next).apply()
+        editLocalState { state, changes ->
+            state.hiddenMessages.add(key) && changes.hiddenMessages.add(key)
         }
     }
 
     /** Last visible chat position, keyed by session so switching chats keeps context. */
     fun scrollAnchor(sessionId: String): Pair<Int, Int>? = scrollAnchorRecord(sessionId)?.let { it.index to it.offset }
 
-    fun scrollAnchorRecord(sessionId: String): ScrollAnchor? = synchronized(prefs) {
-        if (sessionId.isBlank()) return@synchronized null
-        val raw = prefs.getString(KEY_SCROLL_ANCHORS, null) ?: return@synchronized null
-        decodeScrollMap(raw)[sessionId]
+    fun scrollAnchorRecord(sessionId: String): ScrollAnchor? = synchronized(stateLock) {
+        if (sessionId.isBlank()) null else localState.scrollAnchors[sessionId]
     }
 
     fun saveScrollAnchor(sessionId: String, index: Int, offset: Int) {
@@ -348,10 +422,11 @@ class SettingsRepository internal constructor(
 
     fun saveScrollAnchor(sessionId: String, anchor: ScrollAnchor) {
         if (sessionId.isBlank()) return
-        synchronized(prefs) {
-            val current = decodeScrollMap(prefs.getString(KEY_SCROLL_ANCHORS, null)).toMutableMap()
-            current[sessionId] = anchor.copy(index = anchor.index.coerceAtLeast(0), offset = anchor.offset.coerceAtLeast(0))
-            prefs.edit().putString(KEY_SCROLL_ANCHORS, json.encodeToString(current)).apply()
+        val saved = anchor.copy(index = anchor.index.coerceAtLeast(0), offset = anchor.offset.coerceAtLeast(0))
+        editLocalState { state, changes ->
+            if (state.scrollAnchors.put(sessionId, saved) == saved) return@editLocalState false
+            changes.scrollAnchors[sessionId] = saved
+            true
         }
     }
 
@@ -366,48 +441,48 @@ class SettingsRepository internal constructor(
         }
     }
 
-    fun sessionDraft(sessionId: String): SessionDraft? = synchronized(prefs) {
+    fun sessionDraft(sessionId: String): SessionDraft? = synchronized(stateLock) {
         if (sessionId.isBlank()) return@synchronized null
         val storageKey = sessionDraftStorageKey(snapshot(), BuildConfig.FLUTTER_TASK_DETAIL)
-        val raw = prefs.getString(storageKey, null) ?: return@synchronized null
-        runCatching { json.decodeFromString<Map<String, SessionDraft>>(raw)[sessionId] }.getOrNull()
+        localState.drafts[storageKey]?.get(sessionId)
     }
 
     fun saveSessionDraft(draft: SessionDraft, settings: ClientSettings = snapshot()) {
         if (draft.sessionId.isBlank()) return
-        synchronized(prefs) {
-            val storageKey = sessionDraftStorageKey(settings, BuildConfig.FLUTTER_TASK_DETAIL)
-            val current = prefs.getString(storageKey, null)
-                ?.let { runCatching { json.decodeFromString<Map<String, SessionDraft>>(it) }.getOrDefault(emptyMap()) }
-                .orEmpty().toMutableMap()
-            if (draft.isEmpty()) current.remove(draft.sessionId) else current[draft.sessionId] = draft
-            prefs.edit().putString(storageKey, json.encodeToString(current)).apply()
+        val storageKey = sessionDraftStorageKey(settings, BuildConfig.FLUTTER_TASK_DETAIL)
+        editLocalState { state, changes ->
+            val drafts = state.drafts.getOrPut(storageKey) { mutableMapOf() }
+            val changed = if (draft.isEmpty()) {
+                // Keep a removal made before the namespace has been read.
+                drafts.remove(draft.sessionId) != null || !initialized
+            } else {
+                drafts.put(draft.sessionId, draft) != draft
+            }
+            if (!changed) return@editLocalState false
+            changes.drafts.getOrPut(storageKey) { mutableMapOf() }[draft.sessionId] = draft
+            true
         }
     }
 
-    fun readCursor(sessionId: String): ReadCursor? = synchronized(prefs) {
+    fun readCursor(sessionId: String): ReadCursor? = synchronized(stateLock) {
         if (sessionId.isBlank()) return@synchronized null
-        val raw = prefs.getString(KEY_READ_CURSORS, null) ?: return@synchronized null
-        runCatching { json.decodeFromString<Map<String, String>>(raw)[sessionId] }.getOrNull()
+        localState.readCursors[sessionId]
             ?.takeIf { it.isNotBlank() }
             ?.let { ReadCursor(sessionId, it) }
     }
 
     fun saveReadCursor(sessionId: String, messageId: String) {
         if (sessionId.isBlank() || messageId.isBlank()) return
-        synchronized(prefs) {
-            val current = prefs.getString(KEY_READ_CURSORS, null)
-                ?.let { runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrDefault(emptyMap()) }
-                .orEmpty().toMutableMap()
-            current[sessionId] = messageId
-            prefs.edit().putString(KEY_READ_CURSORS, json.encodeToString(current)).apply()
+        editLocalState { state, changes ->
+            if (state.readCursors.put(sessionId, messageId) == messageId) return@editLocalState false
+            changes.readCursors[sessionId] = messageId
+            true
         }
     }
 
     /** Reads the cursor for one hashed runtime/account/session namespace. */
-    fun eventCursor(cursorKey: String): String = synchronized(prefs) {
-        if (cursorKey.isBlank()) return@synchronized ""
-        prefs.getString(KEY_EVENT_CURSOR_PREFIX + cursorKey, "").orEmpty()
+    fun eventCursor(cursorKey: String): String = synchronized(stateLock) {
+        if (cursorKey.isBlank()) "" else localState.eventCursors[cursorKey].orEmpty()
     }
 
     /**
@@ -416,12 +491,158 @@ class SettingsRepository internal constructor(
      */
     fun saveEventCursor(cursorKey: String, cursor: String) {
         if (cursorKey.isBlank() || cursor.isBlank()) return
-        synchronized(prefs) {
-            prefs.edit().putString(KEY_EVENT_CURSOR_PREFIX + cursorKey, cursor).apply()
+        editLocalState { state, changes ->
+            if (state.eventCursors.put(cursorKey, cursor) == cursor) return@editLocalState false
+            changes.eventCursors[cursorKey] = cursor
+            true
         }
     }
 
+    private inline fun editLocalState(edit: (LocalState, LocalState) -> Boolean) {
+        val changed = synchronized(stateLock) {
+            !initializationFailed && edit(localState, unsavedState)
+        }
+        if (changed) pendingWrites.trySend(Unit)
+    }
+
+    private fun readLocalState(values: Map<String, *>): LocalState = LocalState().apply {
+        scrollAnchors.putAll(decodeScrollMap(values.string(KEY_SCROLL_ANCHORS)))
+        values.forEach { (key, value) ->
+            val ownsNamespace = if (BuildConfig.FLUTTER_TASK_DETAIL) key.startsWith(KEY_SESSION_DRAFTS + "_v2_")
+                else key == KEY_SESSION_DRAFTS
+            if (ownsNamespace && value is String) {
+                val decoded = runCatching { json.decodeFromString<Map<String, SessionDraft>>(value) }
+                    .getOrDefault(emptyMap())
+                drafts[key] = decoded.toMutableMap()
+            }
+        }
+        values.string(KEY_READ_CURSORS)?.let { raw ->
+            readCursors.putAll(runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap()))
+        }
+        values.forEach { (key, value) ->
+            if (key.startsWith(KEY_EVENT_CURSOR_PREFIX) && value is String) {
+                eventCursors[key.removePrefix(KEY_EVENT_CURSOR_PREFIX)] = value
+            }
+        }
+        dismissedCards.addAll(readSet(values[KEY_DISMISSED_WORK_CARDS]))
+        hiddenCards.addAll(readSet(values[KEY_HIDDEN_SESSION_CARDS]))
+        hiddenMessages.addAll(readSet(values[KEY_HIDDEN_MESSAGES]))
+    }
+
+    private suspend fun writeChanges(prefs: SharedPreferences, savedSettings: ClientSettings, savedState: LocalState) {
+        var lastSavedSettings = savedSettings
+        var dirtyState = LocalState()
+        var retrySettings = false
+        for (signal in pendingWrites) {
+            delay(writeDelayMs)
+            val (snapshot, edits) = synchronized(stateLock) {
+                val changes = unsavedState
+                unsavedState = LocalState()
+                _settings.value to changes
+            }
+            // The IO coroutine owns these maps. Only the changed entries were
+            // moved across the lock, and encryption/JSON happen after releasing it.
+            savedState.applyChanges(edits)
+            dirtyState.merge(edits)
+            if (!retrySettings && snapshot == lastSavedSettings && dirtyState.isEmpty()) continue
+            val committed = try {
+                prefs.edit().apply {
+                    writeSettings(lastSavedSettings, snapshot, force = retrySettings)
+                    writeLocalState(savedState, dirtyState)
+                }.commit()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            // A failed commit can already have changed the preferences' in-memory values.
+            retrySettings = !committed
+            if (committed) {
+                lastSavedSettings = snapshot
+                dirtyState = LocalState()
+            } else {
+                // Keep the uncommitted entries for the next write. A failed commit
+                // cannot roll back newer edits that are already visible to callers.
+                logger.warning("Could not persist protected settings")
+                delay(2_000L)
+                pendingWrites.trySend(Unit)
+            }
+        }
+    }
+
+    private fun SharedPreferences.Editor.writeLocalState(state: LocalState, dirty: LocalState) {
+        if (dirty.scrollAnchors.isNotEmpty()) putString(KEY_SCROLL_ANCHORS, json.encodeToString(state.scrollAnchors))
+        dirty.drafts.keys.forEach { key -> putString(key, json.encodeToString(state.drafts[key].orEmpty())) }
+        if (dirty.readCursors.isNotEmpty()) putString(KEY_READ_CURSORS, json.encodeToString(state.readCursors))
+        dirty.eventCursors.keys.forEach { key -> putString(KEY_EVENT_CURSOR_PREFIX + key, state.eventCursors.getValue(key)) }
+        if (dirty.dismissedCards.isNotEmpty()) putStringSet(KEY_DISMISSED_WORK_CARDS, state.dismissedCards)
+        if (dirty.hiddenCards.isNotEmpty() || dirty.hiddenCardsCleared) {
+            if (state.hiddenCards.isEmpty()) remove(KEY_HIDDEN_SESSION_CARDS)
+            else putStringSet(KEY_HIDDEN_SESSION_CARDS, state.hiddenCards)
+        }
+        if (dirty.hiddenMessages.isNotEmpty()) putStringSet(KEY_HIDDEN_MESSAGES, state.hiddenMessages)
+    }
+
+    private class LocalState {
+        val scrollAnchors = mutableMapOf<String, ScrollAnchor>()
+        val drafts = mutableMapOf<String, MutableMap<String, SessionDraft>>()
+        val readCursors = mutableMapOf<String, String>()
+        val eventCursors = mutableMapOf<String, String>()
+        val dismissedCards = mutableSetOf<String>()
+        val hiddenCards = mutableSetOf<String>()
+        var hiddenCardsCleared = false
+        val hiddenMessages = mutableSetOf<String>()
+
+        fun merge(other: LocalState) {
+            scrollAnchors.putAll(other.scrollAnchors)
+            other.drafts.forEach { (key, values) -> drafts.getOrPut(key) { mutableMapOf() }.putAll(values) }
+            readCursors.putAll(other.readCursors)
+            eventCursors.putAll(other.eventCursors)
+            dismissedCards.addAll(other.dismissedCards)
+            if (other.hiddenCardsCleared) {
+                hiddenCards.clear()
+                hiddenCardsCleared = true
+            }
+            hiddenCards.addAll(other.hiddenCards)
+            hiddenMessages.addAll(other.hiddenMessages)
+        }
+
+        fun applyChanges(changes: LocalState) {
+            merge(changes)
+            changes.drafts.forEach { (key, edits) ->
+                val persisted = drafts[key] ?: return@forEach
+                edits.forEach { (id, draft) -> if (draft.isEmpty()) persisted.remove(id) }
+            }
+        }
+
+        fun isEmpty() = scrollAnchors.isEmpty() && drafts.isEmpty() && readCursors.isEmpty() &&
+            eventCursors.isEmpty() && dismissedCards.isEmpty() && hiddenCards.isEmpty() &&
+            !hiddenCardsCleared && hiddenMessages.isEmpty()
+    }
+
     companion object {
+        private val logger = Logger.getLogger(SettingsRepository::class.java.name)
+
+        private fun openProtectedPreferences(context: Context): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                "luckyagent_secure_settings",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }
+
+        private fun Map<String, *>.string(key: String): String? = this[key] as? String
+        private fun Map<String, *>.boolean(key: String, default: Boolean): Boolean = this[key] as? Boolean ?: default
+        private fun Map<String, *>.int(key: String, default: Int): Int = this[key] as? Int ?: default
+
+        private fun readSet(value: Any?): List<String> = (value as? Set<*>)
+            .orEmpty().filterIsInstance<String>().map(String::trim).filter(String::isNotEmpty)
+
         private const val KEY_API_BASE = "api_base"
         private const val KEY_API_KEY = "api_key"
         private const val KEY_SESSION = "session_id"
@@ -431,6 +652,7 @@ class SettingsRepository internal constructor(
         private const val KEY_ACTIVE_ENDPOINT = "active_runtime_endpoint"
         private const val KEY_EVENT_CURSOR_PREFIX = "event_cursor_v2_"
         private const val KEY_SCROLL_ANCHORS = "scroll_anchors"
+        private const val KEY_SESSION_DRAFTS = "session_drafts"
         private const val KEY_READ_CURSORS = "read_cursors"
         private const val KEY_NOTIFY_ON_CHAT_COMPLETED = "notify_on_chat_completed"
         private const val KEY_NOTIFY_ON_CRON = "notify_on_cron"
@@ -464,19 +686,6 @@ class SettingsRepository internal constructor(
         private const val KEY_SHOW_SESSION_CARD = "show_session_card"
         private const val KEY_VOICE_LOCK_HINT = "voice_lock_hint_shown"
         private const val KEY_VOICE_PAUSE_HINT = "voice_pause_hint_seen"
-
-        private fun createEncryptedPrefs(context: Context): SharedPreferences {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            return EncryptedSharedPreferences.create(
-                context,
-                "luckyagent_secure_settings",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-        }
     }
 }
 

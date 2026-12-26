@@ -67,6 +67,17 @@ class MarkdownFenceInstrumentedTest {
         compose.onNodeWithText("已完成", useUnmergedTree = true).assertIsDisplayed()
     }
 
+    @Test fun completedBubbleRendersTheReplacementMarkdownForTheSameMessage() {
+        var bubble by mutableStateOf(ChatBubble("fixed-id", "assistant", "## 原先的标题"))
+        showBubble { bubble }
+        awaitCode("原先的标题")
+
+        compose.runOnIdle { bubble = bubble.copy(content = "## 更新后的标题") }
+
+        awaitCode("更新后的标题")
+        compose.onNodeWithText("原先的标题", useUnmergedTree = true).assertDoesNotExist()
+    }
+
     @Test fun consecutiveFencesKeepTheirOwnBlankLinesAndSurroundingParagraphs() {
         val first = "alpha\n\nbeta"
         val second = "{\n\n  \"answer\": 42\n\n}"

@@ -322,6 +322,25 @@ class SessionCacheWriteTest {
     }
 
     @Test
+    fun partialSessionListKeepsExistingHistoryAndOutboundMessages() = kotlinx.coroutines.runBlocking {
+        val dao = FakeDao()
+        val cache = cache(dao)
+        val endpoint = "http://127.0.0.1:9090"
+        cache.savePage(
+            endpoint, "cached", "old", "t1", null,
+            page(start = 0, count = 1, messages = listOf(msg("older"))),
+            opened = true,
+        )
+        cache.saveOutbound(endpoint, outbound("cached", "queued"))
+
+        cache.saveSessionList(endpoint, listOf(RuntimeSession(id = "first-page")), pruneMissing = false)
+
+        assertEquals(listOf("cached", "first-page"), dao.sessions.map { it.sessionId }.sorted())
+        assertEquals(listOf("older"), cache.loadPage(endpoint, "cached")?.messages?.map { it.content })
+        assertEquals(listOf("queued"), cache.listOutbound(endpoint).map { it.clientMessageId })
+    }
+
+    @Test
     fun staleSessionDroppedFromTheRemoteListDeletesItsOutbox() = kotlinx.coroutines.runBlocking {
         val dao = FakeDao()
         val cache = cache(dao)
@@ -655,8 +674,38 @@ private class FakeDao : SessionCacheDao {
         messages.removeAll { it.endpoint == endpoint && it.sessionId == sessionId && it.ordinal >= fromOrdinal }
     }
 
-    override suspend fun sessionIdsByRecentOpen(endpoint: String): List<String> =
-        sessions.filter { it.endpoint == endpoint }.map { it.sessionId }
+    override suspend fun sessions(endpoint: String): List<CachedSessionEntity> =
+        sessions.filter { it.endpoint == endpoint }
+
+    override suspend fun upsertSessions(entities: List<CachedSessionEntity>) {
+        entities.forEach { upsertSession(it) }
+    }
+
+    override suspend fun deleteSessions(endpoint: String, sessionIds: List<String>) {
+        sessions.removeAll { it.endpoint == endpoint && it.sessionId in sessionIds }
+    }
+
+    override suspend fun deleteSessionMessages(endpoint: String, sessionIds: List<String>) {
+        messages.removeAll { it.endpoint == endpoint && it.sessionId in sessionIds }
+    }
+
+    override suspend fun deleteSessionOutbox(endpoint: String, sessionIds: List<String>) {
+        outbound.removeAll { it.endpoint == endpoint && it.sessionId in sessionIds }
+    }
+
+    override suspend fun clearHistorySnapshots(endpoint: String, sessionIds: List<String>) {
+        for (row in sessions.filter { it.endpoint == endpoint && it.sessionId in sessionIds }) {
+            upsertSession(row.copy(startIndex = -1, reachedOldest = false, historyMessageCount = null, historyUpdatedAt = null))
+        }
+    }
+
+    override suspend fun excessHistorySessions(endpoint: String, currentSession: String, keepOthers: Int): List<String> =
+        sessions.filter { row ->
+            row.endpoint == endpoint && row.startIndex >= 0 && row.sessionId != currentSession &&
+                outbound.none { it.endpoint == endpoint && it.sessionId == row.sessionId }
+        }.sortedWith(compareByDescending<CachedSessionEntity> { it.pinned }
+            .thenByDescending { it.lastOpenedAt }.thenByDescending { it.cachedAt }.thenBy { it.sessionId })
+            .drop(keepOthers).map { it.sessionId }
 
     override suspend fun replaceMessages(
         session: CachedSessionEntity,
