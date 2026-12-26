@@ -644,7 +644,7 @@ class HtmlPreviewTest {
         val results = mutableListOf<Result<String>>()
         val bridge = LuckyOpenUiBridge(
             treeId = "tree", nodeId = "widget", readState = { null }, writeState = { true },
-            canSendActionCheck = { allowed }, onAction = { true }, isMainThread = { true },
+            canSendActionCheck = { allowed }, onAction = { true }, isMainThread = { true }, postToMain = { true },
             onInvoke = { _, _, reply -> pending = reply },
             resolveInvoke = { _, value -> results += value },
         )
@@ -656,9 +656,10 @@ class HtmlPreviewTest {
         bridge.invalidateDocument()
         checkNotNull(pending)(Result.success("old"))
         assertEquals(1, results.size)
+        pending = null
         bridge.invoke("3", "createDeliverableLink", "{}")
-        checkNotNull(pending)(Result.success("current"))
-        assertEquals("current", results.last().getOrThrow())
+        assertTrue(pending == null)
+        assertFalse(bridge.sendAction("""{"operation":"createDeliverableLink"}"""))
     }
 
     @Test fun luckyOpenUiBridgeInvokeValidatesLimitsEnforcesConcurrencyAndDeliversAsync() {

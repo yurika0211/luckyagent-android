@@ -548,10 +548,10 @@ internal class LuckyOpenUiBridge(
 ) {
     private val dispatching = AtomicBoolean(false)
     private val inFlightInvokes = AtomicInteger(0)
-    private val documentGeneration = AtomicInteger(0)
+    private val retired = AtomicBoolean(false)
 
     fun invalidateDocument() {
-        documentGeneration.incrementAndGet()
+        retired.set(true)
     }
 
     private companion object {
@@ -559,16 +559,16 @@ internal class LuckyOpenUiBridge(
         const val MAX_IN_FLIGHT_INVOKES = 16
     }
 
-    private fun deliverInvokeResult(callId: String, result: Result<String>, generation: Int = documentGeneration.get()) {
+    private fun deliverInvokeResult(callId: String, result: Result<String>) {
         val deliver = Runnable {
-            if (documentGeneration.get() == generation) resolveInvoke(callId, result)
+            if (!retired.get()) resolveInvoke(callId, result)
         }
         if (isMainThread()) deliver.run() else postToMain(deliver)
     }
 
     @JavascriptInterface
     fun invoke(callId: String?, op: String?, paramsJson: String?) {
-        val generation = documentGeneration.get()
+        if (retired.get()) return
         val cid = callId?.trim().orEmpty()
         if (cid.isEmpty()) {
             deliverInvokeResult("", Result.failure(IllegalArgumentException("callId 不能为空")))
@@ -601,12 +601,12 @@ internal class LuckyOpenUiBridge(
         val reply: (Result<String>) -> Unit = { result ->
             if (settled.compareAndSet(false, true)) {
                 inFlightInvokes.decrementAndGet()
-                deliverInvokeResult(cid, result, generation)
+                deliverInvokeResult(cid, result)
             }
         }
         val dispatch = Runnable {
             try {
-                if (generation != documentGeneration.get()) {
+                if (retired.get()) {
                     reply(Result.failure(IllegalStateException("卡片已关闭")))
                     return@Runnable
                 }
@@ -627,18 +627,19 @@ internal class LuckyOpenUiBridge(
     }
 
     @JavascriptInterface
-    fun canSendAction(): Boolean = canSendActionCheck()
+    fun canSendAction(): Boolean = !retired.get() && canSendActionCheck()
 
     @JavascriptInterface
     fun setTouchCapture(captured: Boolean) {
-        touchCaptured?.set(captured)
+        if (!retired.get()) touchCaptured?.set(captured)
     }
 
     @JavascriptInterface
-    fun restoreState(): String = readState().orEmpty()
+    fun restoreState(): String = if (retired.get()) "" else readState().orEmpty()
 
     @JavascriptInterface
     fun saveState(raw: String?): Boolean {
+        if (retired.get()) return false
         val text = raw?.trim() ?: return false
         if (text.toByteArray(Charsets.UTF_8).size > 64 * 1024) return false
         return writeState(text)
@@ -646,7 +647,7 @@ internal class LuckyOpenUiBridge(
 
     @JavascriptInterface
     fun sendAction(raw: String?): Boolean {
-        if (!canSendActionCheck()) {
+        if (!canSendAction()) {
             val reason = blockReason()?.takeIf { it.isNotBlank() } ?: "当前不可提交"
             postToMain { onNotice(reason) }
             return false
@@ -664,7 +665,7 @@ internal class LuckyOpenUiBridge(
         val result = AtomicBoolean(false)
         val posted = postToMain {
             try {
-                result.set(canSendActionCheck() && onAction(action))
+                result.set(canSendAction() && onAction(action))
             } finally {
                 dispatching.set(false)
                 latch.countDown()
@@ -699,7 +700,16 @@ private data class SandboxWebTag(
     var document: String = "",
     var pageLoaded: Boolean = false,
     var lastDispatchedPatch: String? = null,
-)
+    var bridge: LuckyOpenUiBridge? = null,
+) {
+    // Android attaches a new JS interface on the next navigation. Retire the previous
+    // object first so the unloading document cannot dispatch as its replacement.
+    fun bind(view: WebView, next: LuckyOpenUiBridge) {
+        bridge?.invalidateDocument()
+        bridge = next
+        view.addJavascriptInterface(next, "LuckyOpenUiBridge")
+    }
+}
 
 private fun configureSandboxWebView(
     view: WebView,
@@ -910,8 +920,8 @@ internal fun OpenUiHtmlSandbox(
         HtmlHeightBridge { measured -> currentOnHeight(measured) }
     }
     var webViewRef by remember(treeId, nodeId) { mutableStateOf<WebView?>(null) }
-    val openUiBridge = remember(treeId, nodeId) {
-        LuckyOpenUiBridge(
+    fun newDocumentBridge(view: WebView): LuckyOpenUiBridge {
+        return LuckyOpenUiBridge(
             treeId = treeId,
             nodeId = nodeId,
             readState = { currentReadState(nodeId)?.takeIf { it.isNotBlank() } ?: currentInitialStateJson },
@@ -934,7 +944,7 @@ internal fun OpenUiHtmlSandbox(
                 }
             },
             resolveInvoke = { cid, result ->
-                webViewRef?.evaluateJavascript(buildResolveInvokeJs(cid, result), null)
+                view.evaluateJavascript(buildResolveInvokeJs(cid, result), null)
             },
         )
     }
@@ -989,7 +999,6 @@ internal fun OpenUiHtmlSandbox(
                     WebView(context).apply {
                         configureSandboxWebView(this, zoomable = false, touchCaptured = touchCaptured)
                         addJavascriptInterface(heightBridge, "LuckyHtmlBridge")
-                        addJavascriptInterface(openUiBridge, "LuckyOpenUiBridge")
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                                 interceptSandboxResource(request, currentBase, currentLoader, currentAllowExternalImages)
@@ -1022,7 +1031,7 @@ internal fun OpenUiHtmlSandbox(
                     val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
                     val pendingPatch = currentPatchJson
                     if (tag.document != document) {
-                        openUiBridge.invalidateDocument()
+                        tag.bind(view, newDocumentBridge(view))
                         tag.document = document
                         tag.pageLoaded = false
                         tag.lastDispatchedPatch = null
@@ -1032,10 +1041,8 @@ internal fun OpenUiHtmlSandbox(
                     }
                 },
                 onRelease = { view ->
-                    if (webViewRef === view) {
-                        openUiBridge.invalidateDocument()
-                        webViewRef = null
-                    }
+                    (view.tag as? SandboxWebTag)?.bridge?.invalidateDocument()
+                    if (webViewRef === view) webViewRef = null
                     view.stopLoading()
                     view.onPause()
                     view.destroy()
@@ -1401,8 +1408,8 @@ private fun HtmlPageView(
     val bridge = remember {
         HtmlHeightBridge { height -> reportHeight?.invoke(height) }
     }
-    val openUiBridge = remember(sandboxConfig?.treeId, sandboxConfig?.nodeId) {
-        sandboxConfig?.let { initial ->
+    fun newDocumentBridge(view: WebView): LuckyOpenUiBridge? {
+        return sandboxConfig?.let { initial ->
             LuckyOpenUiBridge(
                 treeId = initial.treeId,
                 nodeId = initial.nodeId,
@@ -1430,7 +1437,7 @@ private fun HtmlPageView(
                     }
                 },
                 resolveInvoke = { cid, result ->
-                    webViewRef?.evaluateJavascript(buildResolveInvokeJs(cid, result), null)
+                    view.evaluateJavascript(buildResolveInvokeJs(cid, result), null)
                 },
             )
         }
@@ -1445,7 +1452,6 @@ private fun HtmlPageView(
     AndroidView(modifier = modifier, factory = { context -> WebView(context).apply {
         configureSandboxWebView(this, zoomable = zoomable, touchCaptured = if (sandboxConfig != null) touchCaptured else null)
         if (measureHeight) addJavascriptInterface(bridge, "LuckyHtmlBridge")
-        if (openUiBridge != null) addJavascriptInterface(openUiBridge, "LuckyOpenUiBridge")
         webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 interceptSandboxResource(
@@ -1498,7 +1504,7 @@ private fun HtmlPageView(
         if (currentSandbox != null) {
             val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
             if (tag.document != document) {
-                openUiBridge?.invalidateDocument()
+                newDocumentBridge(view)?.let { tag.bind(view, it) }
                 tag.document = document
                 tag.pageLoaded = false
                 tag.lastDispatchedPatch = null
@@ -1514,10 +1520,8 @@ private fun HtmlPageView(
             }
         }
     }, onRelease = { view ->
-        if (webViewRef === view) {
-            openUiBridge?.invalidateDocument()
-            webViewRef = null
-        }
+        (view.tag as? SandboxWebTag)?.bridge?.invalidateDocument()
+        if (webViewRef === view) webViewRef = null
         onWebViewReady(null)
         view.stopLoading()
         view.onPause()

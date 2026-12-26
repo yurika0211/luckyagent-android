@@ -13,6 +13,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -35,6 +36,8 @@ import com.luckyagent.android.data.openui.mergePatch
 import com.luckyagent.android.ui.OpenUiWidgetStateStore
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -415,6 +418,62 @@ class OpenUiSandboxE2ETest {
         compose.waitUntil(5_000) {
             webView() != null && javascript("window.LuckyOpenUi && window.LuckyOpenUi.restoreState()?.count") == "7"
         }
+    }
+
+    @Test
+    fun inlineAndFullscreenHonorPolicyAndWaitForConfirmedSlowWrites() {
+        val node = com.luckyagent.android.data.openui.OpenUiNode(
+            id = "w", type = "WebWidget", policy = "mutate",
+            props = buildJsonObject { put("html", "<p>File</p>") },
+        )
+        val tree = OpenUiDelta("host-confirm", "waiting_input", listOf(node))
+        val calls = CopyOnWriteArrayList<String>()
+        var writable by mutableStateOf(false)
+        compose.setContent {
+            SandboxHost {
+                val scope = rememberCoroutineScope()
+                OpenUiTree(
+                    tree = if (writable) tree else tree.copy(nodes = listOf(node.copy(policy = "readonly"))),
+                    interactive = true,
+                    onAction = { _, _ -> },
+                    onOpenUiInvoke = { call ->
+                        calls += call.operation
+                        scope.launch {
+                            if (call.confirm("创建文件分享链接", call.paramsJson)) {
+                                delay(31_000)
+                                call.reply(Result.success("""{"id":"late"}"""))
+                            } else {
+                                call.reply(Result.failure(IllegalStateException("cancelled")))
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        val invoke = """
+            window.testReply = 'pending';
+            window.LuckyOpenUi.invoke('createDeliverableLink',{deliverable_id:'d1'})
+              .then(v=>window.testReply=v.id).catch(()=>window.testReply='rejected');
+            true
+        """.trimIndent()
+        fun checkReadOnly() {
+            compose.waitUntil(15_000) { webView() != null && javascript("!!window.LuckyOpenUi") == "true" }
+            assertEquals("true", javascript(invoke))
+            compose.waitUntil(5_000) { javascript("window.testReply") == "\"rejected\"" }
+            assertEquals("false", javascript("window.LuckyOpenUi.sendAction({operation:'createDeliverableLink'})"))
+            assertTrue(calls.isEmpty())
+        }
+        checkReadOnly()
+        compose.onNodeWithContentDescription("全屏查看").performClick()
+        compose.waitUntil(5_000) { compose.onNodeWithContentDescription("关闭 HTML 预览").isDisplayed() }
+        checkReadOnly()
+        compose.runOnIdle { writable = true }
+        compose.waitUntil(10_000) { javascript("window.LuckyOpenUi && window.LuckyOpenUi.canSendAction()") == "true" }
+        assertEquals("true", javascript(invoke))
+        compose.waitUntil(5_000) { compose.onNodeWithText("确认执行").isDisplayed() }
+        compose.onNodeWithText("确认执行").performClick()
+        compose.waitUntil(40_000) { javascript("window.testReply") == "\"late\"" }
+        assertEquals(listOf("createDeliverableLink"), calls.toList())
     }
 
     @Test

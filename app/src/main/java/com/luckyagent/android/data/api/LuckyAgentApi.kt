@@ -1939,19 +1939,23 @@ class LuckyAgentApi(
                 DeliverableLinkRequest.serializer(),
                 DeliverableLinkRequest(deliverable = target, ttlSeconds = ttlSeconds?.takeIf { it > 0L }),
             )
-            val pending = settingsRepository.beginShareRequest(connection.apiBase, target)
+            // The built-in widget sends the 8-byte hex ID. Native attachments use ID + extension.
+            // Keep the wire value unchanged and share a single retry key across those two paths.
+            val stem = target.substringBeforeLast('.')
+            val requestId = if (stem.matches(Regex("[0-9a-f]{16}"))) stem else target
+            val pending = settingsRepository.beginShareRequest(connection.apiBase, requestId)
             val request = connection.managementRequest("/api/v1/deliverables/links")
                 .header("Idempotency-Key", pending.second)
                 .post(payload.toRequestBody(jsonMedia))
                 .build()
             managementClient.newCall(request).readResponse { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (resp.code == 409) {
+                if (resp.code == 409 && raw.contains("link request already completed")) {
                     settingsRepository.finishShareRequest(pending)
                     error("上次请求已创建分享链接，请在附件列表中核实或撤销")
                 }
                 if (!resp.isSuccessful) {
-                    if (resp.code in 400..499 && resp.code != 408) settingsRepository.finishShareRequest(pending)
+                    // A failed retry (including 401/429) cannot disprove a previous successful POST.
                     error("create deliverable link ${resp.code}: ${gatewayError(raw)}")
                 }
                 json.decodeFromString<DeliverableLinkResponse>(raw).also {

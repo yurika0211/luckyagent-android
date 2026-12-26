@@ -333,13 +333,24 @@ class AppViewModelOpenUiRpcTest {
             server.takeRequest()
 
             // The WebWidget in agent/openui_tool.go submits these fields, without an "id" alias.
-            val template = """{"deliverable_id":"deliv-42","file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2Freport.pdf","file_name":"report.pdf"}"""
+            val id = "6ff88c2187aa1b5f"
+            val template = """{"deliverable_id":"$id","file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2F$id.pdf","file_name":"report.pdf"}"""
             val linkPath = "/api/v1/deliverables/links/test-token"
             server.enqueue(MockResponse().setResponseCode(503).setBody("{}"))
             assertTrue(OpenUiHostRpcDispatcher.dispatch("createDeliverableLink", template, true, backend).isFailure)
             val first = server.takeRequest()
             val key = first.getHeader("Idempotency-Key")
             assertNotNull(key)
+            // Retry the native entry after reopening the settings store. Auth/rate-limit errors
+            // can occur before the handler checks whether the first request was committed.
+            val reopened = SettingsRepository({ prefs }, CoroutineScope(Dispatchers.Unconfined + settingsJob))
+            reopened.awaitReady()
+            val native = LuckyAgentApi(reopened)
+            for (code in listOf(401, 429, 409)) {
+                server.enqueue(MockResponse().setResponseCode(code).setBody("{}"))
+                assertTrue(native.createDeliverableLink("$id.pdf", origin = pinnedSettings).isFailure)
+                assertEquals(key, server.takeRequest().getHeader("Idempotency-Key"))
+            }
             server.enqueue(MockResponse().setResponseCode(201).setBody(
                 """{"id":"link-1","token":"test-token","url":"$linkPath","expires_at":"2026-12-30T00:00:00Z"}""",
             ))
@@ -347,8 +358,8 @@ class AppViewModelOpenUiRpcTest {
             assertEquals(server.url(linkPath).toString(), Json.parseToJsonElement(link).jsonObject["url"]?.jsonPrimitive?.content)
             val retry = server.takeRequest()
             assertEquals(key, retry.getHeader("Idempotency-Key"))
-            assertEquals("deliv-42", Json.parseToJsonElement(retry.body.readUtf8()).jsonObject["deliverable"]?.jsonPrimitive?.content)
-            server.enqueue(MockResponse().setResponseCode(409).setBody("{}"))
+            assertEquals(id, Json.parseToJsonElement(retry.body.readUtf8()).jsonObject["deliverable"]?.jsonPrimitive?.content)
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"link request already completed, check the deliverables list"}"""))
             val conflict = OpenUiHostRpcDispatcher.dispatch("createDeliverableLink", template, true, backend)
             assertTrue(conflict.exceptionOrNull()?.message.orEmpty().contains("核实"))
             assertTrue(key != server.takeRequest().getHeader("Idempotency-Key"))
