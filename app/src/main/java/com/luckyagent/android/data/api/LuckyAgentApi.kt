@@ -768,7 +768,12 @@ class LuckyAgentApi(
     suspend fun listSessions(
         query: String = "",
         origin: ClientSettings = settingsRepository.snapshot(),
-    ): Result<List<RuntimeSession>> = withManagementConnection(origin) { connection ->
+    ): Result<List<RuntimeSession>> = listSessionListing(query, origin).map { it.sessions }
+
+    internal suspend fun listSessionListing(
+        query: String = "",
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<SessionListing> = withManagementConnection(origin) { connection ->
         var status = 0
         var bytes = 0
         PerfProbe.shared.measure(
@@ -783,43 +788,21 @@ class LuckyAgentApi(
             },
         ) {
             runApiCatching {
-                // The server pages sessions (default 50, max 200). Treating the
-                // first page as the whole list made older sessions vanish from
-                // the drawer and from the local cache, so walk every page.
-                val pageSize = 200
-                val all = ArrayList<RuntimeSession>()
-                var offset = 0
-                var pages = 0
-                while (true) {
+                collectSessionPages(unfiltered = query.isBlank()) { offset ->
                     val params = buildMap {
                         if (query.isNotBlank()) put("q", query)
-                        put("limit", pageSize.toString())
+                        put("limit", SessionListPageSize.toString())
                         put("offset", offset.toString())
                     }
                     val request = connection.managementQueryRequest("/api/v1/sessions", params).get().build()
-                    val page = managementClient.newCall(request).readResponse { resp ->
+                    managementClient.newCall(request).readResponse { resp ->
                         status = resp.code
                         val body = resp.body?.string().orEmpty()
                         bytes += body.utf8Size().toInt()
                         if (!resp.isSuccessful) error("sessions ${resp.code}: $body")
                         json.decodeFromString(SessionsResponse.serializer(), body)
                     }
-                    val received = page.sessions
-                    all += received
-                    pages += 1
-                    val total = page.total
-                    val more = when {
-                        received.isEmpty() -> false
-                        page.hasMore == true -> true
-                        page.hasMore == false -> false
-                        total != null -> all.size < total
-                        page.limit != null -> received.size >= page.limit
-                        else -> received.size >= pageSize
-                    }
-                    if (!more || pages >= 500) break
-                    offset += received.size
                 }
-                all
             }
         }
     }
