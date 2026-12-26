@@ -574,8 +574,30 @@ class _ChatHistoryState extends State<ChatHistory> {
     multiLine: true,
   );
 
-  Widget message(List<Map> messages, int index, bool unread, bool latest) {
+  // Keep the cached subtree on its mounted cell, never on the history window.
+  // Every visual input outside the row must participate in invalidation.
+  Widget messageCell(List<Map> messages, int index, bool unread, bool latest) {
     final row = messages[index];
+    final above = index > 0 && messages[index - 1]['role'] == 'user';
+    final below =
+        index + 1 < messages.length && messages[index + 1]['role'] == 'user';
+    return _MessageCell(
+      revision: (
+        row,
+        unread,
+        latest,
+        above,
+        below,
+        widget.data['bubbleOpacity'],
+        expandedUsage.contains(row['key']),
+        widget.thumbnails,
+        Theme.of(context),
+      ),
+      childBuilder: () => message(row, unread, latest, above, below),
+    );
+  }
+
+  Widget message(Map row, bool unread, bool latest, bool above, bool below) {
     final user = row['role'] == 'user';
     final process = row['role'] == 'process';
     final body = row['body'] as String;
@@ -614,9 +636,6 @@ class _ChatHistoryState extends State<ChatHistory> {
             onPressed: () => widget.action(action, row['id']),
           ),
         );
-    final above = index > 0 && messages[index - 1]['role'] == 'user';
-    final below =
-        index + 1 < messages.length && messages[index + 1]['role'] == 'user';
     return Column(
       // Compose lays out message bodies at the leading edge. Only the
       // full-width run summary is end-aligned.
@@ -1026,7 +1045,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                                 top: i == 0 ? 2 : 12,
                                 bottom: 2,
                               ),
-                              child: message(
+                              child: messageCell(
                                 messages,
                                 i,
                                 unread >= 0 && i == unread + 1,
@@ -1115,6 +1134,29 @@ class _ChatHistoryState extends State<ChatHistory> {
       ),
     );
   }
+}
+
+class _MessageCell extends StatefulWidget {
+  const _MessageCell({required this.revision, required this.childBuilder});
+
+  final Record revision;
+  final Widget Function() childBuilder;
+
+  @override
+  State<_MessageCell> createState() => _MessageCellState();
+}
+
+class _MessageCellState extends State<_MessageCell> {
+  Widget? child;
+
+  @override
+  void didUpdateWidget(_MessageCell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.revision != widget.revision) child = null;
+  }
+
+  @override
+  Widget build(BuildContext context) => child ??= widget.childBuilder();
 }
 
 class _InitialHistoryWait extends StatefulWidget {

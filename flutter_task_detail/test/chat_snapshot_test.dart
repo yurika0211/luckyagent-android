@@ -81,6 +81,59 @@ void main() {
     expect(clear['thumbnails'], isEmpty);
   });
 
+  testWidgets('流式更新复用相邻行，主题、缩略图、分组、透明度和用量可刷新', (tester) async {
+    const user = {
+      'key': 'user',
+      'id': 'user',
+      'role': 'user',
+      'body': 'stable',
+      'summary': 'tokens',
+      'usage': 'usage details',
+    };
+    Future<void> update(String text,
+        {int opacity = 92,
+        String role = 'assistant',
+        bool dark = false,
+        Map images = const {}}) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: dark ? ThemeData.dark() : null,
+        home: Scaffold(
+          body: ChatHistory(thumbnails: images, data: {
+            'bubbleOpacity': opacity,
+            'rows': [
+              user,
+              {'key': 'live', 'id': 'live', 'role': role, 'body': text},
+            ],
+          }, action: (_, [value = '']) {}),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    Widget stable() => tester.widget(find.text('stable'));
+    await update('a');
+    final first = stable();
+    await update('ab');
+    expect(stable(), same(first));
+    expect(find.text('ab'), findsOneWidget);
+    await update('abc', opacity: 50);
+    final translucent = stable();
+    expect(translucent, isNot(same(first)));
+    await update('def', opacity: 50, role: 'user');
+    expect(stable(), isNot(same(translucent)));
+    await tester.tap(find.text('运行详情 · tokens'));
+    await tester.pump();
+    expect(find.text('usage details'), findsOneWidget);
+    final expanded = stable();
+    await update('def', opacity: 50, role: 'user', dark: true);
+    expect(stable(), isNot(same(expanded)));
+    final themed = stable();
+    await update('def',
+        opacity: 50, role: 'user', dark: true, images: const {'new': 1});
+    expect(stable(), isNot(same(themed)));
+    expect(find.text('usage details'), findsOneWidget);
+  });
+
   testWidgets('输入回执复用列表，发送仍走最新回调，流式尾行正常刷新', (tester) async {
     final calls = <String>[];
     Widget page(Map data) => MaterialApp(
