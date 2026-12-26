@@ -297,7 +297,57 @@ internal fun OpenUiNode.richDisplay(
     }
 }
 
-private fun richDisplayUnits(value: Any?): Int = when (value) {
+internal fun AppUiState.chatRichNode(
+    bubble: ChatBubble,
+    index: Int,
+    node: OpenUiNode,
+    historical: Boolean,
+): Map<String, Any> {
+    val tree = requireNotNull(bubble.openUi)
+    val connected = socketState == SocketState.Connected || socketState == SocketState.Running
+    return node.richDisplay(
+        index = index,
+        selected = openUiSelection[openUiNodeKey(tree.treeId, node.id)],
+        canAct = !bubble.streaming && tree.state != "streaming" && connected,
+        treeState = tree.state,
+        isHistoricalTurn = historical,
+        inFlight = tree.treeId in openUiInFlightTreeIds,
+    )
+}
+
+internal fun OpenUiNode.chatCitationUrl(): String? =
+    property("source")?.toHttpUrlOrNull()?.takeIf {
+        type == "Citation" && it.username.isEmpty() && it.password.isEmpty()
+    }?.toString()
+
+// Chat accepts events from earlier rendered frames while typing. A card action must
+// additionally belong to the displayed row, an unchanged tree and a still-enabled node.
+internal fun AppUiState.validInlineNode(
+    history: Map<String, Any>,
+    displayed: AppUiState,
+    id: String,
+    guard: String,
+    index: Int,
+    event: String,
+): OpenUiNode? {
+    val row = (history["rows"] as? List<*>)?.filterIsInstance<Map<*, *>>()
+        ?.singleOrNull { it["id"] == id && it["guard"] == guard } ?: return null
+    val card = (row["cards"] as? List<*>)?.filterIsInstance<Map<*, *>>()
+        ?.singleOrNull { it["index"] == index } ?: return null
+    val latest = bubbles.singleOrNull { it.id == id } ?: return null
+    val tree = latest.openUi ?: return null
+    if (displayed.bubbles.singleOrNull { it.id == id }?.openUi != tree) return null
+    val node = tree.nodes.getOrNull(index) ?: return null
+    if (event == "inlineChoice") {
+        if (node.type != "Actions" || card["enabled"] != true) return null
+        val fresh = chatRichNode(latest, index, node, isHistoricalBubbleTurn(bubbles, id))
+        if (fresh["enabled"] != true) return null
+    }
+    return node
+}
+
+internal fun richDisplayUnits(value: Any?): Int = when (value) {
+    null -> 0
     is String -> value.length + 4
     is Map<*, *> -> value.values.sumOf(::richDisplayUnits)
     is List<*> -> value.sumOf(::richDisplayUnits)
@@ -314,6 +364,7 @@ internal fun rememberFlutterRichMessage(
     var selection by remember { mutableStateOf<RichSelection?>(null) }
     var platform by remember { mutableStateOf<RichPlatformView?>(null) }
     var pendingImage by remember { mutableStateOf<String?>(null) }
+    var inlineView by remember { mutableStateOf<Pair<ChatBubble, Int>?>(null) }
     val bundles = remember { RichBundleDownloads() }
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -334,6 +385,13 @@ internal fun rememberFlutterRichMessage(
 
     if (active) {
         pendingImage?.let { id -> FlutterChatMediaViewer(state, vm, "mediaPreview", id) { pendingImage = null } }
+        inlineView?.let { (original, index) ->
+            if (state.bubbles.singleOrNull { it.id == original.id }?.openUi == original.openUi) {
+                FlutterChatMediaViewer(state, vm, "historyMedia", original.id, nodeIndex = index) { inlineView = null }
+            } else {
+                androidx.compose.runtime.LaunchedEffect(original) { inlineView = null }
+            }
+        }
         if (bubble != null && picked != null) platform?.let { view ->
             val dismiss = { platform = null }
             when (view) {
@@ -369,18 +427,9 @@ internal fun rememberFlutterRichMessage(
             bubble.contentTruncated || document?.needsFullReader == true || (streaming && text.length > MaxBody)))
         put("streaming", bubble.streaming)
         var units = MaxCardUnits
-        val wsConnected = state.socketState == SocketState.Connected || state.socketState == SocketState.Running
         val isHistoricalTurn = isHistoricalBubbleTurn(state.bubbles, bubble.id)
-        val inFlight = tree?.treeId != null && tree.treeId in state.openUiInFlightTreeIds
         put("nodes", nodes.mapIndexed { index, node ->
-            val projectedCard = node.richDisplay(
-                index = index,
-                selected = tree?.treeId?.let { tid -> state.openUiSelection[openUiNodeKey(tid, node.id)] },
-                canAct = !bubble.streaming && tree?.state != "streaming" && wsConnected,
-                treeState = tree?.state ?: "complete",
-                isHistoricalTurn = isHistoricalTurn,
-                inFlight = inFlight,
-            )
+            val projectedCard = state.chatRichNode(bubble, index, node, isHistoricalTurn)
             val cost = richDisplayUnits(projectedCard)
             if (cost <= units) {
                 units -= cost
@@ -401,6 +450,8 @@ internal fun rememberFlutterRichMessage(
                 "sizeLabel" to formatDeliveryFileSize(media.descriptor.fileSize),
                 "deliverableId" to deliverableIdentifier(media, base).orEmpty(),
                 "thumb" to chatHistoryThumbnailId(bubble.id, index),
+                "downloadable" to canDownload(media, base),
+                "saved" to (download?.savedUri != null),
                 "phase" to (download?.phase ?: AttachmentDownloadPhase.Idle).name,
                 "progress" to (download?.percent ?: -1),
                 "detail" to (download?.error ?: download?.label).orEmpty().take(240),
@@ -413,6 +464,12 @@ internal fun rememberFlutterRichMessage(
     return FlutterRichMessage(snapshot) action@{ name, value ->
         if (!active || !vm.chatCurrent(state)) return@action
         val current = vm.ui.value
+        if (name.startsWith("inlineNode:")) {
+            val index = name.substringAfter(':').toIntOrNull() ?: return@action
+            val latest = current.bubbles.singleOrNull { it.id == value } ?: return@action
+            if (latest.openUi?.nodes?.getOrNull(index) != null) inlineView = latest to index
+            return@action
+        }
         if (name == "historyMedia") {
             if (current.bubbles.count { it.id == value } == 1) {
                 selection = RichSelection(++serial, value)
@@ -457,11 +514,7 @@ internal fun rememberFlutterRichMessage(
                 when (name) {
                     "richNode" -> platform = RichPlatformView.Card(tree.treeId, node.id, node.type)
                     "richCitation" -> {
-                        if (node.type != "Citation") return@action
-                        val url = node.property("source")?.toHttpUrlOrNull()
-                        if (url != null && url.username.isEmpty() && url.password.isEmpty()) {
-                            runCatching { uriHandler.openUri(url.toString()) }
-                        }
+                        node.chatCitationUrl()?.let { runCatching { uriHandler.openUri(it) } }
                     }
                     "richChoice" -> {
                         val wsConnected = current.socketState == SocketState.Connected || current.socketState == SocketState.Running
@@ -484,7 +537,9 @@ internal fun rememberFlutterRichMessage(
                     ?: return@action
                 when (name) {
                     "richAttachment" -> platform = RichPlatformView.Attachment(index, media)
-                    "richDownload" -> vm.downloadAttachment(context, media)
+                    "richDownload" -> if (canDownload(media, current.settings.apiBase) &&
+                        vm.downloadUiFor(media)?.phase != AttachmentDownloadPhase.Running
+                    ) vm.downloadAttachment(context, media)
                     "richCancelDownload" -> vm.cancelAttachmentDownload(media)
                     "richOpenFile" -> openSavedFile(context, vm, media)
                 }

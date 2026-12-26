@@ -6,8 +6,10 @@ import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.outboundStatusLabel
 import com.luckyagent.android.ui.retrySourceForAssistant
+import com.luckyagent.android.ui.util.TokenFormat
 import com.luckyagent.android.ui.util.dateRows
 import com.luckyagent.android.ui.util.messageDay
+import com.luckyagent.android.ui.util.floatingDateLabel
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
@@ -48,13 +50,14 @@ internal fun chatHistorySnapshot(
         boundary >= 0 -> boundary
         else -> timeline.size
     }
-    val dates = dateRows(
-        timeline.map { it.key },
-        timeline.map { messageDay((it as? ChatTimelineItem.Message)?.bubble?.createdAt) },
-    ).associate { it.beforeMessageId to it.label }
+    val days = timeline.map { messageDay((it as? ChatTimelineItem.Message)?.bubble?.createdAt) }
+    val dates = dateRows(timeline.map { it.key }, days).associate { it.beforeMessageId to it.label }
     val latest = state.bubbles.lastOrNull {
         it.role.equals("assistant", true) && !it.isIntermediate && it.content.isNotBlank()
     }
+    val lastProcess = timeline.lastOrNull { it is ChatTimelineItem.Process } as? ChatTimelineItem.Process
+    val owner = lastProcess?.takeIf { processOwnsTurn(it.steps, timeline) }
+    val historical by lazy(LazyThreadSafetyMode.NONE) { historicalOpenUiBubbleIds(state.bubbles) }
     val rows = mutableListOf<Map<String, Any>>()
     var remaining = 96 * 1024
     for (index in end - 1 downTo 0) {
@@ -62,10 +65,23 @@ internal fun chatHistorySnapshot(
         val item = timeline[index]
         val row = buildMap<String, Any> {
             put("key", item.key)
+            days[index]?.let { put("day", floatingDateLabel(it)) }
             when (item) {
                 is ChatTimelineItem.Process -> {
                     put("role", "process")
-                    put("body", if (item.steps.isEmpty()) "处理过程" else "处理过程 · ${item.steps.size} 步")
+                    val ownsTurn = item === owner
+                    val live = ownsTurn && state.isResponding
+                    val summary = outerProcessLabel(
+                        state.liveSummary, state.processNotice, state.isResponding, item === lastProcess, ownsTurn,
+                    )
+                    val tasks = collabTasksForTurn(item.steps, state.tasks, state.settings.sessionId)
+                    put("body", processTimelineLabel(item.steps, live, summary, collabFoldLabel(tasks, state.isResponding)))
+                    put("working", live)
+                    currentRoundReasoning(item.steps, live)?.let {
+                        // Only send the growing tail. The complete round is available in process detail.
+                        val tail = it.content.takeLast(8192)
+                        put("round", if (tail.first().isLowSurrogate()) tail.drop(1) else tail)
+                    }
                 }
                 is ChatTimelineItem.Message -> {
                     val bubble = item.bubble
@@ -73,8 +89,17 @@ internal fun chatHistorySnapshot(
                     val clipped = bubble.contentTruncated || content.length < bubble.content.length
                     dates[item.key]?.let { put("date", it) }
                     put("summary", messageRunSummary(bubble))
-                    if (bubble === latest && !bubble.streaming) {
-                        put("actions", true)
+                    bubble.usage?.let { usage ->
+                        put("usage", buildString {
+                            appendLine("输入 ${TokenFormat.full(usage.inputTokens)}")
+                            if (usage.cachedInputTokens > 0) appendLine("缓存 ${TokenFormat.full(usage.cachedInputTokens)}")
+                            appendLine("输出 ${TokenFormat.full(usage.outputTokens)}")
+                            append("总计 ${TokenFormat.full(usage.totalTokens)}")
+                            usage.model?.takeIf(String::isNotBlank)?.let { append("\n${it.take(160)}") }
+                        })
+                    }
+                    put("actions", bubble === latest && !bubble.streaming)
+                    if ((bubble === latest || bubble.interrupted) && !bubble.streaming) {
                         put("retry", retrySourceForAssistant(state.bubbles, bubble.id) != null)
                     }
                     put("role", bubble.role)
@@ -88,6 +113,20 @@ internal fun chatHistorySnapshot(
                             (it.props["title"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
                         }
                         put("openUi", title?.take(120) ?: "互动卡片")
+                        // The full reader keeps the rest. Do not let a large tree displace the row.
+                        var budget = 8 * 1024
+                        val cards = tree.nodes.take(6).mapIndexedNotNull { i, node ->
+                            if (budget <= 0) return@mapIndexedNotNull null
+                            val card = state.chatRichNode(bubble, i, node, bubble.id in historical)
+                            val cost = richDisplayUnits(card)
+                            if (cost > budget) return@mapIndexedNotNull null
+                            budget -= cost
+                            card
+                        }
+                        if (cards.isNotEmpty()) {
+                            put("cards", cards)
+                            put("guard", java.util.UUID.randomUUID().toString())
+                        }
                     }
                     if (bubble.attachments.isNotEmpty()) {
                         put("mediaCount", bubble.attachments.size)
@@ -102,17 +141,26 @@ internal fun chatHistorySnapshot(
                     put("live", bubble.streaming)
                     put("interrupted", bubble.interrupted)
                     bubble.quote?.let { put("quote", it.content.take(300)) }
-                    bubble.outboundStatus?.let { put("delivery", outboundStatusLabel(it)) }
+                    bubble.outboundStatus?.let { status ->
+                        val label = outboundStatusLabel(status)
+                        if (label.isNotBlank()) {
+                            put("delivery", bubble.outboundError?.let { "$label · ${it.take(240)}" } ?: label)
+                            if (status == com.luckyagent.android.ui.OutboundQueueStatus.Failed) {
+                                bubble.outboundId?.let { put("failedId", it) }
+                            }
+                        }
+                    }
                 }
             }
         }
         val mediaCost = (row["media"] as? List<*>)?.size?.times(160) ?: 0
-        val cost = row.values.sumOf { (it as? String)?.length ?: 0 } + mediaCost
+        val cost = row.values.sumOf { (it as? String)?.length ?: 0 } + mediaCost + richDisplayUnits(row["cards"])
         if (cost > remaining) break
         remaining -= cost
         rows.add(row)
     }
     put("rows", rows.asReversed())
+    put("bubbleOpacity", state.settings.bubbleOpacity.coerceIn(0, 100))
     put("clipped", rows.size < end)
     put("olderKey", rows.lastOrNull()?.get("key") ?: "")
     put("newer", end < timeline.size)
@@ -120,6 +168,7 @@ internal fun chatHistorySnapshot(
     put("searchHit", anchor.orEmpty())
     put("more", state.historyHasMore)
     put("loading", state.historyLoading || state.historyRefreshing || state.historyLoadingMore)
+    put("initial", state.historyLoading && timeline.isEmpty())
     put("refreshing", state.historyRefreshing)
     put("loadingMore", state.historyLoadingMore)
     put("responding", state.isResponding)

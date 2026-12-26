@@ -72,12 +72,19 @@ class PendingChatMedia extends StatelessWidget {
   Widget build(BuildContext context) {
     final style = Theme.of(context).textTheme.labelSmall;
     final original = items.any((item) => item['original'] == true);
-    final hasImage = items.any((item) => item['image'] == true);
+    final hasImage =
+        items.any((item) => (item['compressible'] ?? item['image']) == true);
+    final failed = items.where((item) => (item['error'] ?? '') != '').length;
+    final uploading = items.where((item) => item['ready'] != true).length;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [
+          Text(
+              '附件 ${items.length} · ${failed > 0 ? '$failed 个失败' : uploading > 0 ? '$uploading 个上传中' : '已就绪'}',
+              style: style),
+          const SizedBox(width: 8),
           for (final item in items)
             Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -138,6 +145,11 @@ class PendingChatMedia extends StatelessWidget {
   }
 }
 
+String recordingTime(Map recording) {
+  final seconds = recording['elapsed'] as int;
+  return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+}
+
 class ChatRecording extends StatelessWidget {
   const ChatRecording({
     super.key,
@@ -150,10 +162,8 @@ class ChatRecording extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final seconds = recording['elapsed'] as int;
     final paused = recording['paused'] == true;
-    final time =
-        '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+    final time = recordingTime(recording);
     final id = recording['id'] as String;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
