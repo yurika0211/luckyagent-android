@@ -533,7 +533,7 @@ private fun AppScaffold(
 private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.ClientSettings) {
     val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile)
     if (model == null) {
-        Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverBg))
+        Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverTheme.colors.bg))
         return
     }
     AsyncImage(

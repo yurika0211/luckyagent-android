@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'appearance.dart';
+import 'clover_mark.dart';
 import 'workspace_ui.dart';
 
 class ChatSessions extends StatefulWidget {
@@ -17,23 +18,12 @@ class ChatSessions extends StatefulWidget {
 
 class _ChatSessionsState extends State<ChatSessions> {
   final expanded = <String>{};
-  static const accent = Color(0xff3f8a37);
-  static const line = Color(0xffe0e5d2);
-  static const secondary = Color(0xff565a4b);
-  static const muted = Color(0xff737866);
-  static const body = TextStyle(
-    fontSize: 14,
-    height: 20 / 14,
-    color: Color(0xff161811),
-    letterSpacing: 0,
-  );
-  static const label = TextStyle(
-    fontSize: 11,
-    height: 14 / 11,
-    fontWeight: FontWeight.w500,
-    letterSpacing: 0.2,
-    color: muted,
-  );
+  ThemeData get theme => Theme.of(context);
+  ColorScheme get colors => theme.colorScheme;
+  TextStyle get body =>
+      theme.textTheme.bodyMedium!.copyWith(color: colors.onSurface);
+  TextStyle get label =>
+      theme.textTheme.labelSmall!.copyWith(color: colors.onSurfaceVariant);
 
   late final controller = TextEditingController(text: widget.data['query']);
   String get query => controller.text;
@@ -148,25 +138,26 @@ class _ChatSessionsState extends State<ChatSessions> {
         constraints: const BoxConstraints(minHeight: 48),
         decoration: BoxDecoration(
           color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(CloverRadii.segmentedInner),
         ),
         foregroundDecoration: BoxDecoration(
-          border: Border.all(color: line),
-          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+              color: colors.outlineVariant, width: CloverRadii.hairline),
+          borderRadius: BorderRadius.circular(CloverRadii.segmentedInner),
         ),
         child: Row(
           children: [
-            const Icon(Icons.search, size: 20, color: secondary),
+            Icon(Icons.search, size: 20, color: colors.onSurfaceVariant),
             const SizedBox(width: 8),
             Expanded(
               child: TextField(
                 controller: controller,
                 textInputAction: TextInputAction.search,
-                cursorColor: accent,
+                cursorColor: colors.primary,
                 style: body,
-                decoration: const InputDecoration.collapsed(
+                decoration: InputDecoration.collapsed(
                   hintText: '搜索会话',
-                  hintStyle: TextStyle(color: muted),
+                  hintStyle: TextStyle(color: colors.onSurfaceVariant),
                 ),
                 onChanged: (text) =>
                     text.isEmpty ? search('') : widget.action('query', text),
@@ -179,7 +170,8 @@ class _ChatSessionsState extends State<ChatSessions> {
                   ? const SizedBox.shrink()
                   : IconButton(
                       tooltip: '清空',
-                      icon: const Icon(Icons.close, size: 18, color: secondary),
+                      icon: Icon(Icons.close,
+                          size: 18, color: colors.onSurfaceVariant),
                       onPressed: clearSearch,
                     ),
             ),
@@ -219,7 +211,17 @@ class _ChatSessionsState extends State<ChatSessions> {
     return Column(
       children: [
         searchBox(loading),
-        if (loading) const LinearProgressIndicator(),
+        if (loading)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Row(
+              children: [
+                CloverMark(size: 18),
+                SizedBox(width: 8),
+                StateNotice('正在读取会话'),
+              ],
+            ),
+          ),
         Expanded(
           child: ListView.builder(
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -274,7 +276,7 @@ class _ChatSessionsState extends State<ChatSessions> {
         children: [
           Expanded(
             child: InkWell(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(CloverRadii.segmentedInner),
               onTap: () => setState(() {
                 if (open) {
                   expanded.remove(key);
@@ -289,11 +291,12 @@ class _ChatSessionsState extends State<ChatSessions> {
                     Icon(
                       open ? Icons.expand_more : Icons.chevron_right,
                       size: 18,
-                      color: secondary,
+                      color: colors.onSurfaceVariant,
                       semanticLabel: open ? '收起分组' : '展开分组',
                     ),
                     const SizedBox(width: 4),
-                    const Icon(Icons.folder_outlined, size: 16, color: accent),
+                    Icon(Icons.folder_outlined,
+                        size: 16, color: colors.primary),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -308,7 +311,7 @@ class _ChatSessionsState extends State<ChatSessions> {
                     ),
                     Text(
                       (group['rows'] as List).length.toString(),
-                      style: label,
+                      style: cloverNumeric(label),
                     ),
                   ],
                 ),
@@ -321,7 +324,7 @@ class _ChatSessionsState extends State<ChatSessions> {
               child: IconButton(
                 padding: EdgeInsets.zero,
                 tooltip: '组内新建会话',
-                icon: const Icon(Icons.add, size: 16, color: secondary),
+                icon: Icon(Icons.add, size: 16, color: colors.onSurfaceVariant),
                 onPressed: () => create(group),
               ),
             ),
@@ -341,8 +344,8 @@ class _ChatSessionsState extends State<ChatSessions> {
         ? colors.primary
         : working
             ? colors.primary.withValues(alpha: .45)
-            : colors.outline;
-    final radius = BorderRadius.circular(8);
+            : colors.outlineVariant;
+    final radius = BorderRadius.circular(CloverRadii.chip);
     return Padding(
       key: ValueKey(('session', id)),
       padding: const EdgeInsets.only(left: 10, bottom: 2),
@@ -351,7 +354,7 @@ class _ChatSessionsState extends State<ChatSessions> {
             alpha: appearance.wallpaper ? appearance.drawerOpacity : 1),
         shape: RoundedRectangleBorder(
           borderRadius: radius,
-          side: BorderSide(color: border),
+          side: BorderSide(color: border, width: CloverRadii.hairline),
         ),
         child: InkWell(
           borderRadius: radius,
@@ -367,10 +370,10 @@ class _ChatSessionsState extends State<ChatSessions> {
                 Row(
                   children: [
                     if (row['pinned'] == true) ...[
-                      const Icon(
+                      Icon(
                         Icons.push_pin_outlined,
                         size: 14,
-                        color: accent,
+                        color: colors.primary,
                         semanticLabel: '已置顶',
                       ),
                       const SizedBox(width: 4),
@@ -388,13 +391,13 @@ class _ChatSessionsState extends State<ChatSessions> {
                       ),
                     ),
                     if (unread)
-                      Text('未读', style: label.copyWith(color: accent)),
+                      Text('未读', style: label.copyWith(color: colors.primary)),
                     if (working) ...[
                       const SizedBox(width: 6),
                       Container(
-                        decoration: const ShapeDecoration(
-                          shape: StadiumBorder(),
-                          color: Color(0x243f8a37),
+                        decoration: ShapeDecoration(
+                          shape: const StadiumBorder(),
+                          color: colors.primaryContainer,
                         ),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 7,
@@ -403,12 +406,12 @@ class _ChatSessionsState extends State<ChatSessions> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const SizedBox.square(
+                            SizedBox.square(
                               dimension: 6,
                               child: DecoratedBox(
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
-                                  color: accent,
+                                  color: colors.primary,
                                 ),
                               ),
                             ),
@@ -416,7 +419,8 @@ class _ChatSessionsState extends State<ChatSessions> {
                             Text(
                               'Working',
                               maxLines: 1,
-                              style: label.copyWith(color: accent),
+                              style: label.copyWith(
+                                  color: colors.onPrimaryContainer),
                             ),
                           ],
                         ),
@@ -429,19 +433,15 @@ class _ChatSessionsState extends State<ChatSessions> {
                     row['summary'],
                     maxLines: 1,
                     overflow: TextOverflow.clip,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      height: 16 / 12,
-                      color: secondary,
-                      letterSpacing: 0,
-                    ),
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: colors.onSurfaceVariant),
                   ),
                 if (row['meta'] != '')
                   Text(
                     row['meta'],
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: label,
+                    style: cloverNumeric(label),
                   ),
               ],
             ),
