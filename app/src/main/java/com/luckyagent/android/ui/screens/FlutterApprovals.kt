@@ -85,6 +85,9 @@ internal class FlutterApprovals(
         )
     }
 
+    fun tokenFor(sessionId: String): String? =
+        entries.entries.firstOrNull { it.value.sessionId == sessionId }?.key
+
     fun current(token: String, approvals: List<PendingApproval>): PendingApproval? {
         val rendered = entries[token] ?: return null
         return approvals.singleOrNull { it.id == rendered.id }?.takeIf { it == rendered }
@@ -107,6 +110,8 @@ internal data class ApprovalDecision(val approval: PendingApproval, val option: 
 
 internal class FlutterApprovalActions(
     val rows: List<Map<String, Any>>,
+    val sessionToken: String?,
+    val dialogVisible: Boolean,
     val handle: (String, String) -> Unit,
 )
 
@@ -142,7 +147,10 @@ internal fun rememberFlutterApprovalActions(
             )
         }
     }
-    return FlutterApprovalActions(bridge.rows) action@{ name, value ->
+    return FlutterApprovalActions(
+        bridge.rows, bridge.tokenFor(state.settings.sessionId.ifBlank { "android-main" }),
+        dialogToken?.let { bridge.current(it, state.pendingApprovals) } != null,
+    ) action@{ name, value ->
         if (!active()) return@action
         val approvals = vm.ui.value.pendingApprovals
         when (name.substringBefore(':')) {

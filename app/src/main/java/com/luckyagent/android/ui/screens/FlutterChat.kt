@@ -128,8 +128,16 @@ internal fun FlutterChat(
             it.sessionId == state.settings.sessionId && it.endpoint == state.settings.apiBase
         }?.text?.take(12 * 1024).orEmpty()
         val thumbnails = flutterChatThumbnails(state, state.flutterMediaHeaders())
+        val pet = rememberPetSnapshot(
+            state, vm,
+            visible = visible && !searching && !showModels && !showContext && dialog == null &&
+                !approvals.dialogVisible && richMedia.snapshot.isEmpty() && recording == null &&
+                processKey == null && fullMessage == null,
+            approvalToken = approvals.sessionToken,
+        )
         val snapshot = mapOf(
             "page" to "chat",
+            "pet" to pet,
             "chrome" to state.chatChromeSnapshot(chrome),
             "banner" to banner?.let { mapOf(
                 "id" to it.recommendationId, "title" to it.safeTitle.take(200), "summary" to it.safeSummary.take(1200),
@@ -193,6 +201,7 @@ internal fun FlutterChat(
                         if (name == "bannerOpen") vm.openProactiveBanner(banner)
                         else vm.dismissProactiveBanner(banner)
                     }
+                    "petOpen" -> if (visible) vm.openPetTarget(pet, value)
                     "modelOpen" -> if (visible) {
                         showModels = true
                         vm.loadModels()

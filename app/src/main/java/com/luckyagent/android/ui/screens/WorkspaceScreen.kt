@@ -118,7 +118,12 @@ internal fun WorkspaceScreen(
             )
         ) rememberManagementControls(state, vm, snapshot) else null
         val inspection = management?.detail ?: config?.detail
-        val view = if (inspection == null) snapshot else snapshot + ("inspection" to inspection)
+        val pet = if (destination == AppDestination.Tasks) rememberPetSnapshot(state, vm, visible) else null
+        val view = when {
+            inspection != null -> snapshot + ("inspection" to inspection)
+            pet != null -> snapshot + ("pet" to pet)
+            else -> snapshot
+        }
         val backgroundOriginal = state.backgroundMetadataDetail().takeIf { backgroundDetail }
         var showMetadata by remember(backgroundOriginal) { mutableStateOf(false) }
         if (showMetadata && backgroundOriginal != null) {
@@ -188,7 +193,9 @@ internal fun WorkspaceScreen(
                     when (destination) {
                         AppDestination.Tasks, AppDestination.Background -> {
                             if (!vm.taskConnectionMatches(state)) return@action
-                            if (backgroundDetail) {
+                            if (name == "petOpen" && pet != null) {
+                                vm.openPetTarget(pet, value)
+                            } else if (backgroundDetail) {
                                 if (value.isEmpty()) {
                                     when (name) {
                                         "backgroundResult" -> {

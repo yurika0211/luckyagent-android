@@ -674,6 +674,16 @@ class LuckyAgentWsClient internal constructor(
         }
     }
 
+    // The public state also reports "error" business frames on a live socket.
+    // Match the selected endpoint and session, and invalidate cached facts on each upgrade.
+    internal fun connectedEpoch(origin: ClientSettings): String? {
+        val current = currentConnectionId.get()?.let(connections::get) ?: return null
+        if (current.userClosed.get() || current.readiness.value != SocketState.Connected ||
+            current.config != snapshotConfig(origin.sessionId, origin)
+        ) return null
+        return "${current.id}/${current.openedAtMs}"
+    }
+
     internal fun matchesApprovalSource(event: WsEvent, origin: ClientSettings): Boolean {
         val connection = connections[event.connectionId] ?: return false
         return !isSupersededConnection(event) && connection.config == snapshotConfig(event.sessionId, origin)

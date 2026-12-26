@@ -110,6 +110,12 @@ import com.luckyagent.android.data.api.WsEvent
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.data.settings.RuntimeEndpoint
 import com.luckyagent.android.ui.screens.ComputerLink
+import com.luckyagent.android.ui.screens.PetEvidence
+import com.luckyagent.android.ui.screens.PetRuntime
+import com.luckyagent.android.ui.screens.PetTurn
+import com.luckyagent.android.ui.screens.WorkCardKind
+import com.luckyagent.android.ui.screens.petTurn
+import com.luckyagent.android.ui.screens.workCardsForSession
 import com.luckyagent.android.ui.screens.connectionFailureMessage
 import com.luckyagent.android.ui.screens.connectionHostLabel
 import com.luckyagent.android.ui.screens.manualConnection
@@ -615,6 +621,21 @@ class AppViewModel(
         .map { it.copy(bubbles = emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ui.value.copy(bubbles = emptyList()))
 
+    // Read-only projection for the embedded Flutter visits; no extra network subscriptions.
+    private val _petEvidence = MutableStateFlow(PetEvidence())
+    internal val petEvidence = _petEvidence.asStateFlow()
+
+    private fun petEpoch(state: AppUiState): String? {
+        if (!BuildConfig.FLUTTER_TASK_DETAIL || state.settings.connectionMode == "standalone") return null
+        return container.wsClient.connectedEpoch(state.settings)
+    }
+
+    internal fun petRuntime(state: AppUiState): PetRuntime {
+        val session = state.settings.sessionId.ifBlank { "android-main" }
+        val epoch = petEpoch(state)?.takeIf { currentSessionId() == session && taskConnectionMatches(state) }
+        return PetRuntime(epoch, foregroundRequestIds[session])
+    }
+
     private var eventsJob: Job? = null
     private var settingsReconnectJob: Job? = null
     private var connectionVerifyJob: Job? = null
@@ -1006,6 +1027,10 @@ class AppViewModel(
             options = options,
         )
         approvalRevision++
+        val epoch = petEpoch(_ui.value)
+        if (epoch != null && event.connectionId == epoch.substringBefore('/')) {
+            _petEvidence.update { it.copy(approvals = epoch) }
+        }
         _ui.update { state ->
             state.copy(
                 pendingApprovals = listOf(approval) + state.pendingApprovals.filterNot { it.id == id },
@@ -1054,6 +1079,7 @@ class AppViewModel(
     private suspend fun refreshApprovalsInternal() {
         val origin = _ui.value
         if (!approvalConnectionMatches(origin)) return
+        val epoch = petEpoch(origin)
         val fetch = ++approvalFetch
         val revision = approvalRevision
         val generation = settlingApprovals.generation
@@ -1063,6 +1089,9 @@ class AppViewModel(
             .onSuccess { approvals ->
                 if (fetch != approvalFetch || generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@onSuccess
                 val current = _ui.value
+                if (epoch != null && revision == approvalRevision && epoch == petEpoch(current)) {
+                    _petEvidence.update { it.copy(approvals = epoch) }
+                }
                 val received = if (revision != approvalRevision) current.pendingApprovals else approvals.filterNot { item ->
                     settlingApprovals.isPending(item.id)
                 }
@@ -1149,6 +1178,16 @@ class AppViewModel(
                     touchRun(event)
                     markOutboundAccepted(event)
                     val foreground = isForegroundEvent(event)
+                    if (BuildConfig.FLUTTER_TASK_DETAIL && foreground) {
+                        val session = currentSessionId()
+                        val epoch = petEpoch(_ui.value)
+                        if (epoch != null && event.connectionId == epoch.substringBefore('/')) {
+                            val turn = petTurn(event, epoch, session, foregroundRequestIds[session])
+                            if (turn != null && turn != _petEvidence.value.turn) {
+                                _petEvidence.update { it.copy(turn = turn) }
+                            }
+                        }
+                    }
                     when (env.type) {
                         "ui_delta" -> {
                             val reqId = eventRequestId(event)
@@ -1783,6 +1822,12 @@ class AppViewModel(
         }
         runs[handle.requestId] = ActiveRun(handle)
         foregroundRequestIds.putIfAbsent(handle.sessionId, handle.requestId)
+        val epoch = petEpoch(_ui.value)
+        if (epoch != null && handle.connectionId == epoch.substringBefore('/') &&
+            handle.requestId == foregroundRequestIds[handle.sessionId]
+        ) {
+            _petEvidence.update { it.copy(turn = PetTurn(epoch, handle.requestId, "running")) }
+        }
         publishWorkingSessions()
         refreshApprovals()
     }
@@ -6983,6 +7028,7 @@ class AppViewModel(
         val start = _ui.value
         // A cold deep link needs the legacy list before falling back to the Unified record endpoint.
         if (!forSelection && start.awaitingTaskListForSelection()) return
+        val epoch = petEpoch(start)
         val request = ++taskListRequest
         _ui.update { it.copy(tasksLoading = true, tasksError = null) }
         val (unified, legacy) = coroutineScope {
@@ -7007,6 +7053,12 @@ class AppViewModel(
         )
         val hasData = unified.isSuccess || legacy.isSuccess
         val selectedId = _ui.value.selectedTaskId
+        if (epoch != null && hasData && epoch == petEpoch(_ui.value) &&
+            (epoch != _petEvidence.value.tasks || merged != _ui.value.tasks)
+        ) {
+            val cards = workCardsForSession(merged, emptyList(), start.settings.sessionId)
+            _petEvidence.update { it.observeWork(epoch, WorkCardKind.Task, cards) }
+        }
         val nextTasks = if (hasData) merged else _ui.value.tasks
         val nextError = errors.takeIf { messages -> messages.isNotEmpty() }?.joinToString(" · ")
         // The 3s list poll already sees in-flight tasks. Do not also start a 5s
@@ -7507,12 +7559,19 @@ class AppViewModel(
 
     private suspend fun refreshBackgroundNow() {
         val start = _ui.value
+        val epoch = petEpoch(start)
         val request = ++dashboardRequest
         _ui.update { it.copy(backgroundLoading = true, backgroundError = null) }
         val result = container.api.getAutonomyDashboard()
         if (request != dashboardRequest || !taskConnectionMatches(start)) return
         val dashboard = result.getOrNull()
         val current = _ui.value
+        if (epoch != null && dashboard != null && epoch == petEpoch(current) &&
+            (epoch != _petEvidence.value.background || dashboard.tasks != current.backgroundTasks)
+        ) {
+            val cards = workCardsForSession(emptyList(), dashboard.tasks, start.settings.sessionId)
+            _petEvidence.update { it.observeWork(epoch, WorkCardKind.Background, cards) }
+        }
         val nextTasks = dashboard?.tasks ?: current.backgroundTasks
         val nextError = result.exceptionOrNull()?.message
         if (!samePolledList(current.backgroundTasks, nextTasks, current.backgroundLoading, false, current.backgroundError, nextError) ||
