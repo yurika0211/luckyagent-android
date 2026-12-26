@@ -184,6 +184,16 @@ class _FlutterChatChromeState extends State<FlutterChatChrome> {
               ] else
                 PopupMenuButton<String>(
                   tooltip: '更多',
+                  position: PopupMenuPosition.under,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .outlineVariant
+                          .withValues(alpha: .65),
+                    ),
+                  ),
                   icon: const Icon(Icons.more_vert),
                   onSelected: (item) {
                     if (item == 'topBrowser') {

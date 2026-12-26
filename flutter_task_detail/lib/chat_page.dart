@@ -494,7 +494,7 @@ class ChatRecap extends StatelessWidget {
     final pages = data['pages'] as int? ?? 0;
     final label = data['label'] as String;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       child: Material(
         color: colors.surface.withValues(
             alpha: ((data['opacity'] as num) / 100).clamp(0.0, 1.0)),

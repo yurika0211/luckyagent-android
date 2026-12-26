@@ -529,6 +529,8 @@ class _ChatHistoryState extends State<ChatHistory> {
         const PopupMenuItem(value: 'historyCopy', child: Text('复制')),
         if ((row['body'] as String).isNotEmpty)
           const PopupMenuItem(value: 'historyFull', child: Text('选择文字')),
+        if (row['markdown'] == true)
+          const PopupMenuItem(value: 'historyMedia', child: Text('查看格式化消息')),
         const PopupMenuItem(value: 'historyInfo', child: Text('信息')),
         const PopupMenuItem(value: 'historyDelete', child: Text('删除')),
       ],
@@ -565,6 +567,13 @@ class _ChatHistoryState extends State<ChatHistory> {
     }
   }
 
+  // Keep a visible reader for syntax the inline renderer cannot handle.
+  // Simple Markdown remains accessible via the long-press menu.
+  static final fullReaderSyntax = RegExp(
+    r'^\s*(?:\||~{3}|\x60{3})|\]\(|__|<\w|\$|\|\s*:?-{3}',
+    multiLine: true,
+  );
+
   Widget message(List<Map> messages, int index, bool unread, bool latest) {
     final row = messages[index];
     final user = row['role'] == 'user';
@@ -576,7 +585,10 @@ class _ChatHistoryState extends State<ChatHistory> {
     final appearance = CloverAppearance.of(context);
     final prose = appearance.prose.body.copyWith(
       color: user ? appearance.tones.onUserBubble : colors.onSurface,
+      height: 1.5,
     );
+    final markdown = row['markdown'] == true;
+    final showReader = markdown && (fullReaderSyntax.hasMatch(body) || live);
     final media = (row['media'] as List? ?? const []).cast<Map>();
     final actionable = !live && (body.isNotEmpty || media.isNotEmpty);
     final full = row['full'] == true || row['native'] == true;
@@ -606,8 +618,9 @@ class _ChatHistoryState extends State<ChatHistory> {
     final below =
         index + 1 < messages.length && messages[index + 1]['role'] == 'user';
     return Column(
-      crossAxisAlignment:
-          user ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      // Compose lays out message bodies at the leading edge. Only the
+      // full-width run summary is end-aligned.
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if ((row['date'] as String?)?.isNotEmpty == true)
           Center(
@@ -653,7 +666,7 @@ class _ChatHistoryState extends State<ChatHistory> {
           )
         else ...[
           GestureDetector(
-            onLongPressStart: actionable && !latest
+            onLongPressStart: actionable && (!latest || markdown)
                 ? (details) => showActions(row, details.globalPosition)
                 : null,
             child: Container(
@@ -712,16 +725,14 @@ class _ChatHistoryState extends State<ChatHistory> {
                         },
                       ),
                     ),
-                  if (media.isNotEmpty ||
-                      row['markdown'] == true ||
-                      row['openUi'] != null)
+                  if (media.isNotEmpty || showReader || row['openUi'] != null)
                     ChatMessageMedia(
                       items: media,
                       openUi:
                           cards.isEmpty ? row['openUi'] as String? : '查看完整卡片',
                       thumbnails: widget.thumbnails,
                       count: row['mediaCount'] as int? ?? media.length,
-                      markdown: row['markdown'] == true,
+                      markdown: showReader,
                       onPreview: () => widget.action('historyMedia', row['id']),
                     ),
                   if (row['delivery'] != null)

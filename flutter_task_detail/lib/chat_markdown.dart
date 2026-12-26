@@ -40,7 +40,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
   CloverTones? _tones;
   List<Widget>? _blocks;
 
-  List<InlineSpan> _spans(String text, CloverProse prose) {
+  List<InlineSpan> _spans(String text, CloverProse prose, CloverTones tones) {
     final parts = <InlineSpan>[];
     var previous = 0;
     for (final match in _inline.allMatches(text)) {
@@ -50,7 +50,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
         text: code ?? match[2],
         style: code == null
             ? const TextStyle(fontWeight: FontWeight.w700)
-            : prose.code,
+            : prose.code.copyWith(fontSize: 16, backgroundColor: tones.codeBg),
       ));
       previous = match.end;
     }
@@ -75,7 +75,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
     var inCode = false;
 
     Widget line(String text, [TextStyle? extra]) => Text.rich(
-          TextSpan(children: _spans(text, prose)),
+          TextSpan(children: _spans(text, prose, tones)),
           style: style.merge(extra),
         );
     void flushParagraph() {
@@ -133,7 +133,10 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
         blocks.add(line(heading[2]!, prose.heading(heading[1]!.length)));
       } else if (_bullet.firstMatch(text) case final bullet?) {
         flushParagraph();
-        blocks.add(line('• ${bullet[1]}'));
+        blocks.add(Padding(
+          padding: const EdgeInsetsDirectional.only(start: 4),
+          child: line('• ${bullet[1]}'),
+        ));
       } else if (_quoted.firstMatch(text) case final quote?) {
         flushParagraph();
         blocks.add(
@@ -166,7 +169,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 4,
+      spacing: 0,
       children: _blocks!,
     );
   }

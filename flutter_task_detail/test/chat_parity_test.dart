@@ -35,7 +35,7 @@ void main() {
     final surface = find.descendant(
         of: find.byType(ChatRecap), matching: find.byType(Material));
     expect(tester.widget<Material>(surface).color!.a, closeTo(.48, .005));
-    expect(tester.getSize(find.byType(ChatRecap)).height, 64);
+    expect(tester.getSize(find.byType(ChatRecap)).height, 70);
     await tester.tap(title);
     expect(calls, [('recapToggle', '')]);
     await tester.pumpWidget(page(recap: {
@@ -101,6 +101,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls.where((e) => e.$1 == 'historyRetry'), isEmpty);
     expect(find.text('新草稿'), findsOneWidget);
+  });
+
+  testWidgets('普通 Markdown 保留长按阅读入口，复杂内容仍显示按钮', (tester) async {
+    Map message(String body) => {
+          'key': 'm',
+          'id': 'm',
+          'role': 'assistant',
+          'body': body,
+          'markdown': true,
+          'actions': true,
+        };
+    await tester.pumpWidget(page(rows: [message('## 标题')]));
+    expect(find.text('查看格式化消息'), findsNothing);
+    await tester.longPress(find.byType(ChatMarkdown));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看格式化消息'));
+    await tester.pumpAndSettle();
+    expect(calls, contains(('historyMedia', 'm')));
+    await tester.pumpWidget(page(rows: [message('[链接](https://example.org)')]));
+    expect(find.text('查看格式化消息'), findsOneWidget);
   });
 
   testWidgets('旧消息菜单能进入选择文字，运行用量就地展开', (tester) async {
