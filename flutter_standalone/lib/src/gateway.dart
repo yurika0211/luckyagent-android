@@ -1,0 +1,193 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'models.dart';
+
+class Gateway {
+  Gateway(this.computer);
+
+  static const _api = ['api', 'v1'];
+  static const _timeout = Duration(seconds: 12);
+
+  final Computer computer;
+  bool _closed = false;
+  final _http = HttpClient()..connectionTimeout = _timeout;
+
+  Map<String, String> get _headers => {
+        if (computer.bearer)
+          HttpHeaders.authorizationHeader: 'Bearer ${computer.key}'
+        else
+          'X-API-Key': computer.key,
+      };
+
+  Future<Json> _request(
+    String method,
+    List<String> path, {
+    Map<String, String>? query,
+    Json? body,
+  }) async {
+    if (_closed) throw const GatewayException('电脑连接已关闭');
+    final uri = computer.endpoint([..._api, ...path], query);
+    HttpClientRequest? request;
+    try {
+      request = await _http.openUrl(method, uri).timeout(_timeout);
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      _headers.forEach(request.headers.set);
+      if (body != null) {
+        request.headers.contentType = ContentType.json;
+        request.write(jsonEncode(body));
+      }
+      final response = await request.close().timeout(_timeout);
+      final status = response.statusCode;
+      if (status < 200 || status >= 300) {
+        request.abort();
+        throw GatewayException(switch (status) {
+          401 || 403 => '电脑拒绝了请求，请检查连接密钥和权限',
+          404 => '电脑上找不到这个目标',
+          409 => '服务状态已变化，请刷新后重试',
+          _ => '电脑返回错误（HTTP $status）',
+        });
+      }
+      final payload =
+          await utf8.decoder.bind(response).join().timeout(_timeout);
+      if (payload.trim().isEmpty) return const {};
+      return object(jsonDecode(payload));
+    } on TimeoutException {
+      request?.abort();
+      throw const GatewayException('电脑响应超时，请检查网络后重试');
+    } on SocketException {
+      throw const GatewayException('无法连接电脑，请检查地址和网络');
+    } on HandshakeException {
+      throw const GatewayException('验证电脑的 HTTPS 证书失败');
+    } on FormatException {
+      throw const GatewayException('电脑返回了无法读取的数据');
+    }
+  }
+
+  Future<void> verify() async {
+    final result = await _request('GET', ['sessions'], query: {'limit': '1'});
+    if (result['sessions'] is! List) {
+      throw const GatewayException('该地址没有返回 LuckyAgent 会话列表');
+    }
+  }
+
+  Future<List<Session>> sessions() async {
+    const limit = 200;
+    final result = <String, Session>{};
+    var offset = 0;
+    for (var page = 0; page < 500; page++) {
+      final body = await _request(
+        'GET',
+        ['sessions'],
+        query: {'limit': '$limit', 'offset': '$offset'},
+      );
+      final rows = objects(body['sessions']);
+      for (final row in rows) {
+        final session = Session.fromJson(row);
+        result[session.id] = session;
+      }
+      offset += rows.length;
+      final total = body['total'];
+      final more = switch (body['has_more']) {
+        final bool more => more,
+        _ => total is int ? offset < total : rows.length == limit,
+      };
+      if (!more || rows.isEmpty) return result.values.toList(growable: false);
+    }
+    throw const GatewayException('会话列表过长，请刷新后重试');
+  }
+
+  Future<Session> createSession(String title) async => Session.fromJson(
+      await _request('POST', ['sessions'], body: {'title': title}));
+
+  Future<void> renameSession(String session, String title) async {
+    await _request('PATCH', ['sessions', session], body: {'title': title});
+  }
+
+  Future<HistoryPage> history(String session, {int offset = 0}) async {
+    const limit = 40;
+    final value = await _request(
+      'GET',
+      ['sessions', session],
+      query: {'limit': '$limit', 'offset': '$offset'},
+    );
+    return HistoryPage.fromJson(value, offset: offset, limit: limit);
+  }
+
+  Future<List<Json>> activity(String session) async => objects(
+      (await _request('GET', ['sessions', session, 'activity']))['runs']);
+
+  Future<List<Approval>> approvals() async =>
+      objects((await _request('GET', ['approvals']))['approvals'])
+          .map(Approval.fromJson)
+          .toList(growable: false);
+
+  Future<void> resolve(Approval approval, String decision, String input) async {
+    await _request('POST', [
+      'approvals'
+    ], body: {
+      'provider': approval.provider,
+      'approval_id': approval.id,
+      'decision': decision,
+      'input': input,
+    });
+  }
+
+  Future<List<CronJob>> cronJobs() async =>
+      objects((await _request('GET', ['cron']))['jobs'])
+          .map(CronJob.fromJson)
+          .toList(growable: false);
+
+  Future<void> setCronEnabled(String cron, bool enabled) async {
+    await _request('PATCH', [
+      'cron',
+      cron
+    ], body: {
+      'action': enabled ? 'resume' : 'pause',
+    });
+  }
+
+  Future<WebSocket> socket(String session) async {
+    final uri =
+        computer.endpoint([..._api, 'ws'], {'session': session}).replace(
+      scheme: computer.address.scheme == 'https' ? 'wss' : 'ws',
+    );
+    // dart:io follows redirects unless the HTTP request disables them. A
+    // redirected upgrade must never forward the connection's API key.
+    final pending = WebSocket.connect(
+      uri.toString(),
+      headers: _headers,
+      customClient: _UpgradeClient(_http),
+    );
+    try {
+      final socket = await pending.timeout(_timeout);
+      socket.pingInterval = const Duration(seconds: 20);
+      return socket;
+    } on TimeoutException {
+      unawaited(pending.then<void>((socket) => socket.close(),
+          onError: (Object _) {}));
+      throw const GatewayException('聊天连接超时');
+    } on Exception {
+      throw const GatewayException('聊天连接失败，请检查电脑和密钥');
+    }
+  }
+
+  void close() {
+    _closed = true;
+    _http.close(force: true);
+  }
+}
+
+class _UpgradeClient implements HttpClient {
+  _UpgradeClient(this._delegate);
+  final HttpClient _delegate;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async =>
+      (await _delegate.openUrl(method, url))..followRedirects = false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
