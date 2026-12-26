@@ -3,6 +3,7 @@ package com.luckyagent.android.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -28,6 +29,10 @@ import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.ChatMedia
 import com.luckyagent.android.ui.components.HtmlNode
 import com.luckyagent.android.ui.components.MdBlock
+import com.luckyagent.android.ui.components.bundleDeliverableTargets
+import com.luckyagent.android.ui.components.deliverableIdentifier
+import com.luckyagent.android.ui.components.formatDeliveryFileSize
+import com.luckyagent.android.ui.components.formatMimeBadge
 import com.luckyagent.android.ui.components.resolveHtmlUrl
 import com.luckyagent.android.ui.components.richTextNodes
 import com.luckyagent.android.ui.components.splitMarkdownBlocks
@@ -46,6 +51,25 @@ internal data class FlutterRichMessage(
 )
 
 private data class RichSelection(val serial: Int, val id: String)
+
+/** Scoped to the connected chat session. Reopening a preview changes its ticket, not the download. */
+internal class RichBundleDownloads {
+    private val active = mutableStateMapOf<String, Unit>()
+
+    fun snapshot(message: ChatBubble, apiBase: String): Map<String, Any> = mapOf(
+        "bundleTargets" to bundleDeliverableTargets(message.attachments, apiBase),
+        "bundleInFlight" to (message.id in active),
+    )
+
+    fun start(message: ChatBubble, apiBase: String, download: (List<String>, () -> Unit) -> Unit) {
+        if (message.id in active) return
+        val targets = bundleDeliverableTargets(message.attachments, apiBase)
+        if (targets.size < 2) return
+        active[message.id] = Unit
+        download(targets) { active.remove(message.id) }
+    }
+}
+
 private sealed interface RichPlatformView {
     data object Message : RichPlatformView
     data class Attachment(val index: Int, val media: ChatMedia) : RichPlatformView
@@ -290,6 +314,7 @@ internal fun rememberFlutterRichMessage(
     var selection by remember { mutableStateOf<RichSelection?>(null) }
     var platform by remember { mutableStateOf<RichPlatformView?>(null) }
     var pendingImage by remember { mutableStateOf<String?>(null) }
+    val bundles = remember { RichBundleDownloads() }
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val picked = selection
@@ -367,16 +392,21 @@ internal fun rememberFlutterRichMessage(
         })
         put("attachments", bubble.attachments.take(MaxAttachments).mapIndexed { index, media ->
             val download = vm.downloadUiFor(media)
+            val fileName = media.descriptor.fileName.orEmpty().take(240)
             mapOf(
                 "index" to index,
-                "name" to media.descriptor.fileName.orEmpty().take(240),
+                "name" to fileName,
                 "kind" to attachmentKind(media.descriptor),
+                "mime" to formatMimeBadge(fileName, media.descriptor.mimeType),
+                "sizeLabel" to formatDeliveryFileSize(media.descriptor.fileSize),
+                "deliverableId" to deliverableIdentifier(media, base).orEmpty(),
                 "thumb" to chatHistoryThumbnailId(bubble.id, index),
                 "phase" to (download?.phase ?: AttachmentDownloadPhase.Idle).name,
                 "progress" to (download?.percent ?: -1),
                 "detail" to (download?.error ?: download?.label).orEmpty().take(240),
             )
         })
+        putAll(bundles.snapshot(bubble, base))
         put("extra", tree?.nodes.orEmpty().size > MaxNodes || bubble.attachments.size > MaxAttachments)
     }
 
@@ -457,6 +487,12 @@ internal fun rememberFlutterRichMessage(
                     "richDownload" -> vm.downloadAttachment(context, media)
                     "richCancelDownload" -> vm.cancelAttachmentDownload(media)
                     "richOpenFile" -> openSavedFile(context, vm, media)
+                }
+            }
+            "richBundleZip" -> {
+                if (latest.attachments != bubble.attachments) return@action
+                bundles.start(latest, current.settings.apiBase) { targets, done ->
+                    vm.downloadDeliverablesZip(context, targets) { done() }
                 }
             }
         }

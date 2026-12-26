@@ -5,6 +5,8 @@ import com.luckyagent.android.data.openui.OpenUiNode
 import com.luckyagent.android.data.openui.openUiNodeKey
 import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.components.MdBlock
+import com.luckyagent.android.ui.components.deliverableIdentifier
+import com.luckyagent.android.ui.util.chatMediaFromAttachmentJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -14,6 +16,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FlutterRichMessageTest {
+    @Test
+    fun zipRejectsDuplicateEventsUntilCompletionButAllowsOtherMessages() {
+        val base = "https://host.test"
+        val files = chatMediaFromAttachmentJson(
+            """{"attachments":[
+                {"file_id":"a.pdf","file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2Fa.pdf"},
+                {"file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2Fb.csv"},
+                {"file_id":"c.pdf","file_url":"/api/v1/artifacts?path=uploads%2Fc.pdf"}
+            ]}""",
+        )
+        val first = ChatBubble(id = "a", role = "assistant", content = "", attachments = files)
+        val second = first.copy(id = "b")
+        val bundles = RichBundleDownloads()
+        val completed = mutableListOf<() -> Unit>()
+        val download: (List<String>, () -> Unit) -> Unit = { targets, done ->
+            assertEquals(listOf("a.pdf", "b.csv"), targets)
+            completed += done
+        }
+
+        // The host preserves the upload's original file_id. It grants no delivery actions.
+        assertEquals("c.pdf", files.last().descriptor.fileId)
+        assertNull(deliverableIdentifier(files.last(), base))
+        assertEquals(listOf("a.pdf", "b.csv"), bundles.snapshot(first, base)["bundleTargets"])
+        bundles.start(first.copy(attachments = files.drop(1)), base, download)
+        assertTrue(completed.isEmpty())
+
+        bundles.start(first, base, download)
+        bundles.start(first.copy(), base, download)
+        assertEquals(1, completed.size)
+        assertEquals(true, bundles.snapshot(first, base)["bundleInFlight"])
+        assertEquals(false, bundles.snapshot(second, base)["bundleInFlight"])
+        bundles.start(second, base, download)
+        assertEquals(2, completed.size)
+        completed.first().invoke()
+        assertEquals(false, bundles.snapshot(first, base)["bundleInFlight"])
+        assertEquals(true, bundles.snapshot(second, base)["bundleInFlight"])
+        bundles.start(first, base, download)
+        assertEquals(3, completed.size)
+    }
+
     @Test
     fun reusesNativeBlockParsingForTablesAndSpecialPreviews() {
         val source = """

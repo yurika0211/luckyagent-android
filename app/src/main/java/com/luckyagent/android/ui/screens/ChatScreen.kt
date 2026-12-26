@@ -277,8 +277,16 @@ import com.luckyagent.android.ui.AttachmentDownloadPhase
 import com.luckyagent.android.ui.AttachmentDownloadUi
 import com.luckyagent.android.ui.PendingMedia
 import com.luckyagent.android.ui.components.CloverCard
+import com.luckyagent.android.ui.components.FileDeliveryBundleBar
+import com.luckyagent.android.ui.components.CreateShareLink
+import com.luckyagent.android.ui.components.FileDeliveryCard
+import com.luckyagent.android.ui.components.LoadShareLinks
+import com.luckyagent.android.ui.components.RevokeShareLink
 import com.luckyagent.android.ui.components.MarkdownText
+import com.luckyagent.android.ui.OpenUiHostCall
 import com.luckyagent.android.ui.components.OpenUiTree
+import com.luckyagent.android.ui.components.bundleDeliverableTargets
+import com.luckyagent.android.ui.components.shouldHideRawFileSendToolOutput
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.ui.components.LocalOpenNavigationDrawer
 import com.luckyagent.android.ui.components.socketStateLive
@@ -2316,6 +2324,14 @@ private fun ChatConversation(
                                     vm.writeOpenUiWidgetState(treeId, widgetId, stateJson, sessionId)
                                 },
                                 onOpenUiStructuredAction = vm::sendOpenUiStructuredAction,
+                                onOpenUiInvoke = { call -> vm.invokeOpenUiRpc(state, item.bubble, call) },
+                                onLoadShareLinks = vm::loadDeliverableShareLinks,
+                                onCreateShareLink = vm::createDeliverableShareLink,
+                                onRevokeShareLink = vm::revokeDeliverableShareLink,
+                                onBundleDownload = { targets, onDone ->
+                                    vm.downloadDeliverablesZip(context, targets) { onDone() }
+                                },
+                                onCopiedNotice = vm::notifyCopied,
                                 chartServerError = state.openUiChartError,
                                 highlighted = item.key == activeHitId,
                                 growing = item.bubble.streaming,
@@ -2577,6 +2593,13 @@ private fun ChatConversation(
                 },
                 onExpand = vm::expandTruncatedMessage,
                 expandingHistoryIndex = state.expandingHistoryIndex,
+                onLoadShareLinks = vm::loadDeliverableShareLinks,
+                onCreateShareLink = vm::createDeliverableShareLink,
+                onRevokeShareLink = vm::revokeDeliverableShareLink,
+                onBundleDownload = { targets, onDone ->
+                    vm.downloadDeliverablesZip(context, targets) { onDone() }
+                },
+                onCopiedNotice = vm::notifyCopied,
             )
         }
     }
@@ -3146,6 +3169,12 @@ internal fun BubbleRow(
     onReadOpenUiWidgetState: (treeId: String, widgetId: String) -> String? = { _, _ -> null },
     onWriteOpenUiWidgetState: (treeId: String, widgetId: String, stateJson: String) -> Boolean = { _, _, _ -> true },
     onOpenUiStructuredAction: (OpenUiAction) -> Boolean = { false },
+    onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
+    onBundleDownload: ((deliverables: List<String>, onDone: () -> Unit) -> Unit)? = null,
+    onCopiedNotice: () -> Unit = {},
     chartServerError: String? = null,
     highlighted: Boolean = false,
     growing: Boolean = false,
@@ -3298,6 +3327,7 @@ internal fun BubbleRow(
                                 readWidgetState = { widgetId -> onReadOpenUiWidgetState(tree.treeId, widgetId) },
                                 writeWidgetState = { widgetId, stateJson -> onWriteOpenUiWidgetState(tree.treeId, widgetId, stateJson) },
                                 onStructuredAction = onOpenUiStructuredAction,
+                                onOpenUiInvoke = onOpenUiInvoke,
                             )
                         }
                         if (bubble.attachments.isNotEmpty()) {
@@ -3328,6 +3358,19 @@ internal fun BubbleRow(
                                     download = downloadFor(media),
                                     onCancelDownload = onCancelDownload,
                                     onOpenFile = onOpenFile,
+                                    onLoadShareLinks = onLoadShareLinks,
+                                    onCreateShareLink = onCreateShareLink,
+                                    onRevokeShareLink = onRevokeShareLink,
+                                    onCopiedNotice = onCopiedNotice,
+                                )
+                            }
+                            val bundleTargets = bundleDeliverableTargets(otherMedia, imageBaseUrl)
+                            if (bundleTargets.size >= 2 && onBundleDownload != null) {
+                                Spacer(Modifier.height(6.dp))
+                                FileDeliveryBundleBar(
+                                    fileCount = bundleTargets.size,
+                                    onBundleZip = { onDone -> onBundleDownload(bundleTargets, onDone) },
+                                    bundleKey = bundleTargets.joinToString("\n"),
                                 )
                             }
                         }
@@ -4081,6 +4124,11 @@ private fun ThinkingSheet(
     onCopy: (ChatBubble) -> Unit,
     onExpand: (ChatBubble) -> Unit = {},
     expandingHistoryIndex: Int = -1,
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
+    onBundleDownload: ((deliverables: List<String>, onDone: () -> Unit) -> Unit)? = null,
+    onCopiedNotice: () -> Unit = {},
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CloverBg) {
         val delegates = remember(collabTasks) {
@@ -4164,6 +4212,11 @@ private fun ThinkingSheet(
                         onCopy,
                         onExpand,
                         expanding = expandingHistoryIndex >= 0 && expandingHistoryIndex == step.historyIndex,
+                        onLoadShareLinks = onLoadShareLinks,
+                        onCreateShareLink = onCreateShareLink,
+                        onRevokeShareLink = onRevokeShareLink,
+                        onBundleDownload = onBundleDownload,
+                        onCopiedNotice = onCopiedNotice,
                     )
                 }
             }
@@ -4212,6 +4265,11 @@ private fun ToolPart(
     onCopy: (ChatBubble) -> Unit,
     onExpand: (ChatBubble) -> Unit = {},
     expanding: Boolean = false,
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
+    onBundleDownload: ((deliverables: List<String>, onDone: () -> Unit) -> Unit)? = null,
+    onCopiedNotice: () -> Unit = {},
 ) {
     var expanded by remember(bubble.id) { mutableStateOf(false) }
     var menuExpanded by remember(bubble.id) { mutableStateOf(false) }
@@ -4273,16 +4331,24 @@ private fun ToolPart(
                 Text("输入", style = MaterialTheme.typography.labelSmall, color = CloverText3)
                 MonoBlock(it)
             }
-            bubble.toolOutput?.takeIf { it.isNotBlank() }?.let {
-                Text(if (bubble.toolSuccess == false) "错误" else "结果", style = MaterialTheme.typography.labelSmall, color = CloverText3)
-                MarkdownText(
-                    markdown = it,
-                    color = CloverText2,
-                    imageHeaders = imageHeaders,
-                    imageBaseUrl = imageBaseUrl,
-                )
-                if (bubble.contentTruncated) {
-                    FullTextButton(bubble, expanding, onExpand)
+            val hideRawFileSend = shouldHideRawFileSendToolOutput(
+                toolName = bubble.toolName,
+                toolSuccess = bubble.toolSuccess,
+                toolOutput = bubble.toolOutput,
+                attachments = bubble.attachments,
+            )
+            if (!hideRawFileSend) {
+                bubble.toolOutput?.takeIf { it.isNotBlank() }?.let {
+                    Text(if (bubble.toolSuccess == false) "错误" else "结果", style = MaterialTheme.typography.labelSmall, color = CloverText3)
+                    MarkdownText(
+                        markdown = it,
+                        color = CloverText2,
+                        imageHeaders = imageHeaders,
+                        imageBaseUrl = imageBaseUrl,
+                    )
+                    if (bubble.contentTruncated) {
+                        FullTextButton(bubble, expanding, onExpand)
+                    }
                 }
             }
             bubble.attachments.forEach { media ->
@@ -4290,6 +4356,19 @@ private fun ToolPart(
                     media, imageHeaders, imageBaseUrl, onDownload, downloadFor(media),
                     onCancelDownload = onCancelDownload,
                     onOpenFile = onOpenFile,
+                    onLoadShareLinks = onLoadShareLinks,
+                    onCreateShareLink = onCreateShareLink,
+                    onRevokeShareLink = onRevokeShareLink,
+                    onCopiedNotice = onCopiedNotice,
+                )
+            }
+            val bundleTargets = bundleDeliverableTargets(bubble.attachments, imageBaseUrl)
+            if (bundleTargets.size >= 2 && onBundleDownload != null) {
+                Spacer(Modifier.height(6.dp))
+                FileDeliveryBundleBar(
+                    fileCount = bundleTargets.size,
+                    onBundleZip = { onDone -> onBundleDownload(bundleTargets, onDone) },
+                    bundleKey = bundleTargets.joinToString("\n"),
                 )
             }
         }
@@ -6086,6 +6165,10 @@ internal fun ChatMediaPreview(
     compact: Boolean = false,
     onCancelDownload: (ChatMedia) -> Unit = {},
     onOpenFile: (ChatMedia) -> Unit = {},
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
+    onCopiedNotice: () -> Unit = {},
 ) {
     val descriptor = media.descriptor
     val context = LocalContext.current
@@ -6208,11 +6291,40 @@ internal fun ChatMediaPreview(
                 download = download,
             )
         }
-        kind == "html" -> Column {
-            AttachmentFileCard(media, kind, imageBaseUrl, onDownload, onCancelDownload, onOpenFile, download)
-            TextButton(enabled = sourceUri != null, onClick = { showHtmlViewer = true }) { Text("预览 HTML") }
-        }
-        else -> AttachmentFileCard(media, kind, imageBaseUrl, onDownload, onCancelDownload, onOpenFile, download)
+        kind == "html" -> FileDeliveryCard(
+            media = media,
+            imageBaseUrl = imageBaseUrl,
+            onDownload = onDownload,
+            onCancel = onCancelDownload,
+            onOpen = onOpenFile,
+            download = download,
+            onPreview = if (sourceUri != null) {
+                { showHtmlViewer = true }
+            } else {
+                null
+            },
+            onLoadShareLinks = onLoadShareLinks,
+            onCreateShareLink = onCreateShareLink,
+            onRevokeShareLink = onRevokeShareLink,
+            onCopiedNotice = onCopiedNotice,
+        )
+        else -> FileDeliveryCard(
+            media = media,
+            imageBaseUrl = imageBaseUrl,
+            onDownload = onDownload,
+            onCancel = onCancelDownload,
+            onOpen = onOpenFile,
+            download = download,
+            onPreview = if (download?.phase == AttachmentDownloadPhase.Done) {
+                { onOpenFile(media) }
+            } else {
+                null
+            },
+            onLoadShareLinks = onLoadShareLinks,
+            onCreateShareLink = onCreateShareLink,
+            onRevokeShareLink = onRevokeShareLink,
+            onCopiedNotice = onCopiedNotice,
+        )
     }
 
     if (showImageViewer && sourceUri != null) {
@@ -6598,127 +6710,6 @@ private fun AttachmentDownloadStatus(
             )
         }
         Text(caption, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun AttachmentFileCard(
-    media: ChatMedia,
-    kind: String,
-    imageBaseUrl: String,
-    onDownload: (ChatMedia) -> Unit,
-    onCancel: (ChatMedia) -> Unit,
-    onOpen: (ChatMedia) -> Unit,
-    download: AttachmentDownloadUi? = null,
-) {
-    val descriptor = media.descriptor
-    val safeName = sanitizeFileName(descriptor.fileName)
-    val shownName = middleEllipsisFileName(safeName, 36)
-    val action = fileBubbleAction(download)
-    var lockedTotal by remember(media.descriptor.fileUrl, media.descriptor.filePath, safeName) { mutableStateOf<Long?>(null) }
-    val reportedTotal = download?.bytesTotal
-    LaunchedEffect(reportedTotal) {
-        if (reportedTotal != null && reportedTotal > 0L && lockedTotal == null) {
-            lockedTotal = lockDownloadTotal(lockedTotal, reportedTotal)
-        }
-    }
-    val subtitle = fileBubbleSubtitle(descriptor.fileSize, descriptor.mimeType, safeName, download, lockedTotal)
-    val openReady = action == FileBubbleAction.Open
-    val fraction = download?.percent?.let { it / 100f }
-    Column(
-        modifier = Modifier
-            .widthIn(max = 320.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(CloverSurface2)
-            .clickable(enabled = openReady) { onOpen(media) }
-            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FileBubbleButton(
-                action = action,
-                progress = if (action == FileBubbleAction.Cancel) fraction else null,
-                enabled = canDownload(media, imageBaseUrl) || openReady,
-                onClick = {
-                    when (action) {
-                        FileBubbleAction.Download, FileBubbleAction.Retry -> onDownload(media)
-                        FileBubbleAction.Cancel -> onCancel(media)
-                        FileBubbleAction.Open -> onOpen(media)
-                    }
-                },
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = shownName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CloverText2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Clip,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (action == FileBubbleAction.Retry) CloverError else CloverText3,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FileBubbleButton(
-    action: FileBubbleAction,
-    progress: Float?,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val label = when (action) {
-        FileBubbleAction.Download -> "下载"
-        FileBubbleAction.Cancel -> "取消下载"
-        FileBubbleAction.Open -> "打开文件"
-        FileBubbleAction.Retry -> "重试下载"
-    }
-    Box(
-        Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(CloverSurface)
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (action == FileBubbleAction.Cancel) {
-            Canvas(Modifier.size(28.dp)) {
-                val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                drawArc(
-                    color = CloverLine,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    style = stroke,
-                )
-                val sweep = ((progress ?: 0f).coerceIn(0f, 1f)) * 360f
-                if (sweep > 0f) {
-                    drawArc(
-                        color = CloverAccent,
-                        startAngle = -90f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        style = stroke,
-                    )
-                }
-            }
-            Icon(Icons.Outlined.Close, contentDescription = null, tint = CloverText2, modifier = Modifier.size(16.dp))
-        } else {
-            val icon = if (action == FileBubbleAction.Open) {
-                Icons.Outlined.InsertDriveFile
-            } else {
-                Icons.Outlined.Download
-            }
-            Icon(icon, contentDescription = null, tint = CloverText2, modifier = Modifier.size(20.dp))
-        }
     }
 }
 

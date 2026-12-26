@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,11 +33,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.luckyagent.android.data.openui.OpenUiAction
+import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
 import com.luckyagent.android.data.openui.parseWebWidgetAction
 import com.luckyagent.android.ui.theme.CloverLightColors
 import com.luckyagent.android.ui.theme.CloverTheme
@@ -60,6 +63,7 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 internal data class HtmlThemeTokens(
@@ -180,6 +184,7 @@ internal fun rememberHtmlThemeTokens(): HtmlThemeTokens {
 
 private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
     val themeJson = themeTokens?.toJsonString() ?: "{}"
+    val mutations = JsonArray(OpenUiHostRpcDispatcher.mutationOps.map { JsonPrimitive(it) })
     return """
         (function(){
           if(window.LuckyOpenUi)return;
@@ -191,6 +196,9 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
           var dragging=false;
           var lastHeight=0;
           var timer=null;
+          var invokeSeq=0;
+          var pending=window.__luckyOpenUiPending={};
+          var mutations=$mutations;
           function safeParse(raw){
             if(!raw)return null;
             try{return JSON.parse(raw);}catch(e){return null;}
@@ -239,6 +247,23 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
             }
             return true;
           };
+          window.__luckyOpenUiResolveInvoke=function(callId,ok,resultJson,errorMsg){
+            var entry=pending[callId];
+            if(!entry)return false;
+            delete pending[callId];
+            if(entry.timer!==null)clearTimeout(entry.timer);
+            if(ok){
+              var val=null;
+              if(resultJson!==undefined&&resultJson!==null&&resultJson!==''){
+                try{val=JSON.parse(resultJson);}catch(e){val=resultJson;}
+              }
+              entry.resolve(val);
+            }else{
+              entry.reject(new Error(errorMsg||'OpenUI invoke failed'));
+            }
+            scheduleHeight();
+            return true;
+          };
           window.LuckyOpenUi={
             getTheme:function(){return theme?JSON.parse(JSON.stringify(theme)):{};},
             canSendAction:function(){
@@ -281,6 +306,45 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
                 }
               }catch(e){}
               return false;
+            },
+            invoke:function(op,params){
+              return new Promise(function(resolve,reject){
+                if(!window.LuckyOpenUiBridge||!window.LuckyOpenUiBridge.invoke){
+                  reject(new Error('OpenUI host bridge unavailable'));
+                  return;
+                }
+                var paramsJson;
+                try{
+                  paramsJson=JSON.stringify(params==null?{}:params);
+                }catch(e){
+                  reject(e instanceof Error?e:new Error('Invalid invoke params'));
+                  return;
+                }
+                if(typeof paramsJson!=='string'){
+                  reject(new Error('Invalid invoke params'));
+                  return;
+                }
+                var callId='c_'+(++invokeSeq)+'_'+Date.now();
+                // A write can wait for a native decision and then an HTTP response.
+                // Only the host can settle it. Discarding a late reply invites duplicate writes.
+                var operation=String(op||'').trim();
+                var timerId=mutations.indexOf(operation)!==-1 ? null : setTimeout(function(){
+                  var entry=pending[callId];
+                  if(!entry)return;
+                  delete pending[callId];
+                  entry.reject(new Error('OpenUI invoke timeout: '+String(op||'')));
+                },30000);
+                pending[callId]={resolve:resolve,reject:reject,timer:timerId};
+                try{
+                  window.LuckyOpenUiBridge.invoke(callId,operation,paramsJson);
+                }catch(e){
+                  if(pending[callId]){
+                    delete pending[callId];
+                    clearTimeout(timerId);
+                  }
+                  reject(e instanceof Error?e:new Error('OpenUI invoke failed'));
+                }
+              });
             },
             onDataPatch:function(fn){
               if(typeof fn!=='function')return;
@@ -364,6 +428,9 @@ internal fun htmlPreviewDocument(
     enableOpenUiBridge: Boolean = false,
 ): String {
     val doc = Jsoup.parse(source)
+    themeTokens?.let {
+        doc.selectFirst("html")?.attr("data-theme", if (it.isDark) "dark" else "light")
+    }
     // The document has an isolated origin; the base only resolves CSS/images and page anchors.
     doc.select("base").remove()
     resolveHtmlUrl(resourceBaseUrl, resourceBaseUrl)?.let { doc.head().prependElement("base").attr("href", htmlResourceBase(it)) }
@@ -413,9 +480,13 @@ internal fun htmlPreviewDocument(
     val bodyTextCss = if (themeTokens != null) {
         "body{color:var(--lucky-text);font-family:system-ui,-apple-system,sans-serif}"
     } else ""
+    val editorialBaseCss =
+        ":where(body){font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-variant-numeric:tabular-nums}" +
+            ":where(*,::before,::after){box-sizing:border-box}" +
+            ":where(button,input,select,textarea){font:inherit;color:inherit}"
     doc.head().appendElement("style").appendText(
         "${themeCss}html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}$bodyTextCss" +
-            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit",
+            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss",
     )
     return doc.outerHtml()
 }
@@ -453,6 +524,19 @@ private class HtmlHeightBridge(
     }
 }
 
+internal fun buildResolveInvokeJs(callId: String, result: Result<String>): String {
+    val quotedId = JsonPrimitive(callId).toString()
+    return if (result.isSuccess) {
+        val rawJson = result.getOrNull() ?: "null"
+        val quotedPayload = JsonPrimitive(rawJson).toString()
+        "window.__luckyOpenUiResolveInvoke&&window.__luckyOpenUiResolveInvoke($quotedId,true,$quotedPayload,null)"
+    } else {
+        val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "调用失败"
+        val quotedErr = JsonPrimitive(msg).toString()
+        "window.__luckyOpenUiResolveInvoke&&window.__luckyOpenUiResolveInvoke($quotedId,false,null,$quotedErr)"
+    }
+}
+
 internal class LuckyOpenUiBridge(
     private val treeId: String,
     private val nodeId: String,
@@ -465,22 +549,103 @@ internal class LuckyOpenUiBridge(
     private val touchCaptured: AtomicBoolean? = null,
     private val isMainThread: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() },
     private val postToMain: (Runnable) -> Boolean = { task -> Handler(Looper.getMainLooper()).post(task) },
+    private val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
+    private val resolveInvoke: (callId: String, result: Result<String>) -> Unit = { _, _ -> },
 ) {
     private val dispatching = AtomicBoolean(false)
+    private val inFlightInvokes = AtomicInteger(0)
+    private val retired = AtomicBoolean(false)
 
-    @JavascriptInterface
-    fun canSendAction(): Boolean = canSendActionCheck()
+    fun invalidateDocument() {
+        retired.set(true)
+    }
 
-    @JavascriptInterface
-    fun setTouchCapture(captured: Boolean) {
-        touchCaptured?.set(captured)
+    private companion object {
+        const val MAX_INVOKE_PARAMS_BYTES = 32_768
+        const val MAX_IN_FLIGHT_INVOKES = 16
+    }
+
+    private fun deliverInvokeResult(callId: String, result: Result<String>) {
+        val deliver = Runnable {
+            if (!retired.get()) resolveInvoke(callId, result)
+        }
+        if (isMainThread()) deliver.run() else postToMain(deliver)
     }
 
     @JavascriptInterface
-    fun restoreState(): String = readState().orEmpty()
+    fun invoke(callId: String?, op: String?, paramsJson: String?) {
+        if (retired.get()) return
+        val cid = callId?.trim().orEmpty()
+        if (cid.isEmpty()) {
+            deliverInvokeResult("", Result.failure(IllegalArgumentException("callId 不能为空")))
+            return
+        }
+        val operation = op?.trim().orEmpty()
+        if (operation.isEmpty()) {
+            deliverInvokeResult(cid, Result.failure(IllegalArgumentException("operation 不能为空")))
+            return
+        }
+        val rawParams = paramsJson ?: "{}"
+        if (rawParams.toByteArray(Charsets.UTF_8).size > MAX_INVOKE_PARAMS_BYTES) {
+            deliverInvokeResult(cid, Result.failure(IllegalArgumentException("invoke 参数超过 32 KB 限制")))
+            return
+        }
+        val handler = onInvoke
+        if (handler == null) {
+            deliverInvokeResult(cid, Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
+            return
+        }
+        while (true) {
+            val current = inFlightInvokes.get()
+            if (current >= MAX_IN_FLIGHT_INVOKES) {
+                deliverInvokeResult(cid, Result.failure(IllegalStateException("并发调用过多，请稍后再试")))
+                return
+            }
+            if (inFlightInvokes.compareAndSet(current, current + 1)) break
+        }
+        val settled = AtomicBoolean(false)
+        val reply: (Result<String>) -> Unit = { result ->
+            if (settled.compareAndSet(false, true)) {
+                inFlightInvokes.decrementAndGet()
+                deliverInvokeResult(cid, result)
+            }
+        }
+        val dispatch = Runnable {
+            try {
+                if (retired.get()) {
+                    reply(Result.failure(IllegalStateException("卡片已关闭")))
+                    return@Runnable
+                }
+                if (OpenUiHostRpcDispatcher.isMutationOperation(operation) && !canSendActionCheck()) {
+                    reply(Result.failure(IllegalStateException(blockReason() ?: "当前卡片不可操作")))
+                    return@Runnable
+                }
+                handler(operation, rawParams, reply)
+            } catch (t: Throwable) {
+                reply(Result.failure(t))
+            }
+        }
+        if (isMainThread()) {
+            dispatch.run()
+        } else if (!postToMain(dispatch)) {
+            reply(Result.failure(IllegalStateException("无法调度宿主机调用")))
+        }
+    }
+
+    @JavascriptInterface
+    fun canSendAction(): Boolean = !retired.get() && canSendActionCheck()
+
+    @JavascriptInterface
+    fun setTouchCapture(captured: Boolean) {
+        if (!retired.get()) touchCaptured?.set(captured)
+    }
+
+    @JavascriptInterface
+    fun restoreState(): String = if (retired.get()) "" else readState().orEmpty()
 
     @JavascriptInterface
     fun saveState(raw: String?): Boolean {
+        if (retired.get()) return false
         val text = raw?.trim() ?: return false
         if (text.toByteArray(Charsets.UTF_8).size > 64 * 1024) return false
         return writeState(text)
@@ -488,7 +653,7 @@ internal class LuckyOpenUiBridge(
 
     @JavascriptInterface
     fun sendAction(raw: String?): Boolean {
-        if (!canSendActionCheck()) {
+        if (!canSendAction()) {
             val reason = blockReason()?.takeIf { it.isNotBlank() } ?: "当前不可提交"
             postToMain { onNotice(reason) }
             return false
@@ -506,7 +671,7 @@ internal class LuckyOpenUiBridge(
         val result = AtomicBoolean(false)
         val posted = postToMain {
             try {
-                result.set(onAction(action))
+                result.set(canSendAction() && onAction(action))
             } finally {
                 dispatching.set(false)
                 latch.countDown()
@@ -534,13 +699,23 @@ internal data class OpenUiSandboxDialogConfig(
     val readWidgetState: (String) -> String?,
     val writeWidgetState: (String, String) -> Boolean,
     val onStructuredAction: (OpenUiAction) -> Boolean,
+    val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
 )
 
 private data class SandboxWebTag(
     var document: String = "",
     var pageLoaded: Boolean = false,
     var lastDispatchedPatch: String? = null,
-)
+    var bridge: LuckyOpenUiBridge? = null,
+) {
+    // Android attaches a new JS interface on the next navigation. Retire the previous
+    // object first so the unloading document cannot dispatch as its replacement.
+    fun bind(view: WebView, next: LuckyOpenUiBridge) {
+        bridge?.invalidateDocument()
+        bridge = next
+        view.addJavascriptInterface(next, "LuckyOpenUiBridge")
+    }
+}
 
 private fun configureSandboxWebView(
     view: WebView,
@@ -701,6 +876,7 @@ internal fun OpenUiHtmlSandbox(
     writeWidgetState: (String, String) -> Boolean,
     onStructuredAction: (OpenUiAction) -> Boolean,
     onNotice: (String) -> Unit,
+    onOpenUiInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
 ) {
     val colors = CloverTheme.colors
     if (source.isBlank()) {
@@ -741,6 +917,7 @@ internal fun OpenUiHtmlSandbox(
     val currentWriteState by rememberUpdatedState(writeWidgetState)
     val currentOnAction by rememberUpdatedState(onStructuredAction)
     val currentOnNotice by rememberUpdatedState(onNotice)
+    val currentOnInvoke by rememberUpdatedState(onOpenUiInvoke)
     val currentOnHeight by rememberUpdatedState<(Int) -> Unit> { measured -> contentHeight = measured }
     val currentOnCrash by rememberUpdatedState { crashed = true }
 
@@ -748,8 +925,9 @@ internal fun OpenUiHtmlSandbox(
     val heightBridge = remember(treeId, nodeId) {
         HtmlHeightBridge { measured -> currentOnHeight(measured) }
     }
-    val openUiBridge = remember(treeId, nodeId) {
-        LuckyOpenUiBridge(
+    var webViewRef by remember(treeId, nodeId) { mutableStateOf<WebView?>(null) }
+    fun newDocumentBridge(view: WebView): LuckyOpenUiBridge {
+        return LuckyOpenUiBridge(
             treeId = treeId,
             nodeId = nodeId,
             readState = { currentReadState(nodeId)?.takeIf { it.isNotBlank() } ?: currentInitialStateJson },
@@ -763,12 +941,22 @@ internal fun OpenUiHtmlSandbox(
             },
             onNotice = { msg -> currentOnNotice(msg) },
             touchCaptured = touchCaptured,
+            onInvoke = { op, paramsJson, reply ->
+                val handler = currentOnInvoke
+                if (handler == null) {
+                    reply(Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
+                } else {
+                    handler(op, paramsJson, reply)
+                }
+            },
+            resolveInvoke = { cid, result ->
+                view.evaluateJavascript(buildResolveInvokeJs(cid, result), null)
+            },
         )
     }
 
     val shouldMountWebView = render && !streaming && active && !showFull
     var webViewMounted by remember(treeId, nodeId) { mutableStateOf(shouldMountWebView) }
-    var webViewRef by remember(treeId, nodeId) { mutableStateOf<WebView?>(null) }
     LaunchedEffect(shouldMountWebView) {
         if (shouldMountWebView) {
             webViewMounted = true
@@ -817,7 +1005,6 @@ internal fun OpenUiHtmlSandbox(
                     WebView(context).apply {
                         configureSandboxWebView(this, zoomable = false, touchCaptured = touchCaptured)
                         addJavascriptInterface(heightBridge, "LuckyHtmlBridge")
-                        addJavascriptInterface(openUiBridge, "LuckyOpenUiBridge")
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                                 interceptSandboxResource(request, currentBase, currentLoader, currentAllowExternalImages)
@@ -850,6 +1037,7 @@ internal fun OpenUiHtmlSandbox(
                     val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
                     val pendingPatch = currentPatchJson
                     if (tag.document != document) {
+                        tag.bind(view, newDocumentBridge(view))
                         tag.document = document
                         tag.pageLoaded = false
                         tag.lastDispatchedPatch = null
@@ -859,31 +1047,22 @@ internal fun OpenUiHtmlSandbox(
                     }
                 },
                 onRelease = { view ->
+                    (view.tag as? SandboxWebTag)?.bridge?.invalidateDocument()
                     if (webViewRef === view) webViewRef = null
                     view.stopLoading()
                     view.onPause()
                     view.destroy()
                 },
             )
-            IconButton(
+            HtmlFullscreenPillButton(
                 onClick = {
                     scope.launch {
                         flushOpenUiWebViewState(webViewRef)
                         showFull = true
                     }
                 },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.surfaceAlt.copy(alpha = 0.85f)),
-            ) {
-                Icon(
-                    Icons.Outlined.OpenInFull,
-                    contentDescription = "全屏查看",
-                    tint = colors.text,
-                )
-            }
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
         }
     } else {
         Spacer(Modifier.fillMaxWidth().height(height))
@@ -907,6 +1086,7 @@ internal fun OpenUiHtmlSandbox(
                 readWidgetState = { id -> currentReadState(id) },
                 writeWidgetState = { id, raw -> currentWriteState(id, raw) },
                 onStructuredAction = { action -> currentOnAction(action) },
+                onInvoke = currentOnInvoke,
             ),
             onDismiss = { showFull = false },
             onRenderCrashed = { crashed = true },
@@ -994,20 +1174,10 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
                 )
             }
         }
-        IconButton(
+        HtmlFullscreenPillButton(
             onClick = { show = true },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(4.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background((if (render && !show) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
-        ) {
-            Icon(
-                Icons.Outlined.OpenInFull,
-                contentDescription = "全屏查看 HTML",
-                tint = if (render && !show) CloverLightColors.text else colors.text,
-            )
-        }
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
     }
     if (show) {
         HtmlPreviewDialog(
@@ -1016,6 +1186,32 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
             headers = headers,
             onDismiss = { show = false },
             onRenderCrashed = { crashed = true },
+        )
+    }
+}
+
+@Composable
+private fun HtmlFullscreenPillButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CloverTheme.colors
+    val pillShape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = modifier
+            .padding(6.dp)
+            .size(32.dp)
+            .clip(pillShape)
+            .background(colors.surface.copy(alpha = 0.78f))
+            .border(1.dp, colors.border.copy(alpha = 0.7f), pillShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Outlined.OpenInFull,
+            contentDescription = "全屏查看",
+            tint = colors.textSecondary,
+            modifier = Modifier.size(16.dp),
         )
     }
 }
@@ -1220,11 +1416,12 @@ private fun HtmlPageView(
     val reportCrash by rememberUpdatedState(onRenderCrashed)
     val measureHeight = onContentHeight != null && sandboxConfig == null
     val touchCaptured = remember(sandboxConfig?.treeId, sandboxConfig?.nodeId) { AtomicBoolean(false) }
+    var webViewRef by remember(sandboxConfig?.treeId, sandboxConfig?.nodeId) { mutableStateOf<WebView?>(null) }
     val bridge = remember {
         HtmlHeightBridge { height -> reportHeight?.invoke(height) }
     }
-    val openUiBridge = remember(sandboxConfig?.treeId, sandboxConfig?.nodeId) {
-        sandboxConfig?.let { initial ->
+    fun newDocumentBridge(view: WebView): LuckyOpenUiBridge? {
+        return sandboxConfig?.let { initial ->
             LuckyOpenUiBridge(
                 treeId = initial.treeId,
                 nodeId = initial.nodeId,
@@ -1243,6 +1440,17 @@ private fun HtmlPageView(
                 },
                 onNotice = { msg -> currentOnNotice(msg) },
                 touchCaptured = touchCaptured,
+                onInvoke = { op, paramsJson, reply ->
+                    val handler = currentSandbox?.onInvoke
+                    if (handler == null) {
+                        reply(Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
+                    } else {
+                        handler(op, paramsJson, reply)
+                    }
+                },
+                resolveInvoke = { cid, result ->
+                    view.evaluateJavascript(buildResolveInvokeJs(cid, result), null)
+                },
             )
         }
     }
@@ -1256,7 +1464,6 @@ private fun HtmlPageView(
     AndroidView(modifier = modifier, factory = { context -> WebView(context).apply {
         configureSandboxWebView(this, zoomable = zoomable, touchCaptured = if (sandboxConfig != null) touchCaptured else null)
         if (measureHeight) addJavascriptInterface(bridge, "LuckyHtmlBridge")
-        if (openUiBridge != null) addJavascriptInterface(openUiBridge, "LuckyOpenUiBridge")
         webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 interceptSandboxResource(
@@ -1290,8 +1497,10 @@ private fun HtmlPageView(
                 return true
             }
         }
+        webViewRef = this
         onWebViewReady(this)
     } }, update = { view ->
+        webViewRef = view
         onWebViewReady(view)
         // Hidden means the fullscreen viewer owns this page. Pause the inline
         // instance so two WebViews are not running the same document.
@@ -1307,6 +1516,7 @@ private fun HtmlPageView(
         if (currentSandbox != null) {
             val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
             if (tag.document != document) {
+                newDocumentBridge(view)?.let { tag.bind(view, it) }
                 tag.document = document
                 tag.pageLoaded = false
                 tag.lastDispatchedPatch = null
@@ -1322,6 +1532,8 @@ private fun HtmlPageView(
             }
         }
     }, onRelease = { view ->
+        (view.tag as? SandboxWebTag)?.bridge?.invalidateDocument()
+        if (webViewRef === view) webViewRef = null
         onWebViewReady(null)
         view.stopLoading()
         view.onPause()

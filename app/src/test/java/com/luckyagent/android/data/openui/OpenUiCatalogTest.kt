@@ -805,4 +805,40 @@ class OpenUiCatalogTest {
         )
         assertEquals("act:1", actionsNode.actionsPreselectedId())
     }
+
+    @Test
+    fun htmlSourceInitialStateAndAllowActionsSupportAllAliases() {
+        val fromSource = OpenUiNode(
+            id = "h1",
+            type = "Html",
+            props = Json.parseToJsonElement("""{"source":"<p>src</p>","state":{"tab":2},"allowActions":false}""").jsonObject,
+        )
+        assertEquals("<p>src</p>", fromSource.htmlSource())
+        assertEquals("2", fromSource.htmlInitialState()?.jsonObject?.get("tab")?.toString())
+        assertFalse(fromSource.htmlAllowActions())
+        assertFalse(fromSource.canSendSandboxAction())
+        assertFalse(fromSource.htmlAllowExternalImages())
+
+        val fromContent = OpenUiNode(
+            id = "h2",
+            type = "WebWidget",
+            props = Json.parseToJsonElement("""{"content":"<div>cnt</div>","allow_external_images":"false"}""").jsonObject,
+        )
+        assertEquals("<div>cnt</div>", fromContent.htmlSource())
+        assertTrue(fromContent.htmlAllowActions())
+        assertTrue(fromContent.canSendSandboxAction())
+        assertFalse(fromContent.htmlAllowExternalImages())
+
+        val parsedCamelAction = parseWebWidgetAction(
+            rawJson = """{"widgetId":"w_camel","actionId":"act-camel","operation":"switchModel","values":{"kind":"chat"},"payload":{"model":"gpt-5","provider":"openai"}}""",
+            treeId = "t_camel",
+            defaultWidgetId = "fallback",
+        )
+        assertNotNull(parsedCamelAction)
+        assertEquals("w_camel", parsedCamelAction?.widgetId)
+        assertEquals("act-camel", parsedCamelAction?.actionId)
+        assertEquals("switchModel", parsedCamelAction?.operation)
+        assertEquals(mapOf("kind" to "chat"), parsedCamelAction?.values)
+        assertEquals("\"gpt-5\"", parsedCamelAction?.payload?.jsonObject?.get("model")?.toString())
+    }
 }

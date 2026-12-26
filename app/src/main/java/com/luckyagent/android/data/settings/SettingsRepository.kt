@@ -124,6 +124,7 @@ class SettingsRepository internal constructor(
     private val json = Json { ignoreUnknownKeys = true }
     private val stateLock = Any()
     private val loaded = CompletableDeferred<Unit>()
+    private lateinit var sharePreferences: SharedPreferences
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
     private val pendingWrites = Channel<Unit>(Channel.CONFLATED)
@@ -151,6 +152,7 @@ class SettingsRepository internal constructor(
                     initialized = true
                 }
                 _ready.value = true
+                sharePreferences = prefs
                 loaded.complete(Unit)
                 writeChanges(prefs, savedSettings, savedState)
             } catch (cancelled: CancellationException) {
@@ -338,6 +340,25 @@ class SettingsRepository internal constructor(
     }
 
     fun snapshot(): ClientSettings = _settings.value
+
+    // Persist before sending, so a process restart after an ambiguous POST reuses its key.
+    @Synchronized
+    internal fun beginShareRequest(endpoint: String, target: String): Pair<String, String> {
+        val scope = endpoint.trimEnd('/') + "\u0000" + target
+        val slot = "pending_share_" + java.util.UUID.nameUUIDFromBytes(scope.toByteArray())
+        val prefs = sharePreferences
+        val id = prefs.getString(slot, null) ?: java.util.UUID.randomUUID().toString().also {
+            check(prefs.edit().putString(slot, it).commit()) { "无法保存分享请求标识" }
+        }
+        return slot to id
+    }
+
+    @Synchronized
+    internal fun finishShareRequest(request: Pair<String, String>) {
+        val prefs = sharePreferences
+        val (slot, id) = request
+        if (prefs.getString(slot, null) == id) prefs.edit().remove(slot).apply()
+    }
 
     /** Cards the user closed from chat. The task itself stays on the computer. */
     fun dismissedWorkCardIds(): Set<String> = synchronized(stateLock) { localState.dismissedCards.toSet() }

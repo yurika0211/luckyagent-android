@@ -61,6 +61,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('消息预览'), findsOneWidget);
     expect(find.text('安卓'), findsOneWidget);
+    expect(find.text('分享链接'), findsNothing);
+    expect(find.textContaining('打包下载'), findsNothing);
     await tester.tap(find.text('公式'));
     final linkTop = tester.getTopLeft(find.text('操作说明'));
     await tester.tapAt(linkTop + const Offset(12, 8));
@@ -98,6 +100,99 @@ void main() {
     await tester.pumpAndSettle();
     expect(actions.last, 'richClose:7');
     expect(find.text('聊天正文'), findsOneWidget);
+  });
+
+  testWidgets('ordinary documents open native sharing and bundle by ticket', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final actions = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatRichPreviewHost(
+          data: const {
+            'richPreview': {
+              'ticket': '8',
+              'guard': '24',
+              'attachments': [
+                {
+                  'index': 0,
+                  'name': '报告.pdf',
+                  'kind': 'document',
+                  'deliverableId': 'a.pdf',
+                },
+                {
+                  'index': 1,
+                  'name': '明细.csv',
+                  'kind': 'document',
+                  'deliverableId': 'b.csv',
+                },
+              ],
+              'bundleTargets': ['a.pdf', 'b.csv'],
+            },
+          },
+          action: (name, [payload = '']) => actions.add('$name:$payload'),
+          child: const Scaffold(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('打开完整内容'), findsNothing);
+    expect(find.text('分享链接'), findsNWidgets(2));
+    await tester.tap(find.text('分享链接').first);
+    await tester.tap(find.text('分享链接').last);
+    final zip = find.text('打包下载 ZIP（2 个文件）');
+    await tester.ensureVisible(zip);
+    await tester.tap(zip);
+    expect(actions, [
+      'richAttachment:8:24:0',
+      'richAttachment:8:24:1',
+      'richBundleZip:8:24:',
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ZIP stays disabled until Android reports completion', (
+    tester,
+  ) async {
+    final actions = <String>[];
+    final busy = ValueNotifier(false);
+    addTearDown(busy.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<bool>(
+          valueListenable: busy,
+          builder: (context, value, _) => ChatRichPreviewHost(
+            data: {
+              'richPreview': {
+                'ticket': '8',
+                'guard': '24',
+                'bundleTargets': ['a.pdf', 'b.csv'],
+                'bundleInFlight': value,
+              },
+            },
+            action: (name, [payload = '']) => actions.add('$name:$payload'),
+            child: const Scaffold(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final zip = find.text('打包下载 ZIP（2 个文件）');
+    await tester.tap(zip);
+    busy.value = true;
+    await tester.pumpAndSettle();
+    final disabled = find.text('正在打包下载');
+    expect(disabled, findsOneWidget);
+    await tester.tap(disabled, warnIfMissed: false);
+    expect(actions, ['richBundleZip:8:24:']);
+    busy.value = false;
+    await tester.pumpAndSettle();
+    await tester.tap(zip);
+    expect(actions, ['richBundleZip:8:24:', 'richBundleZip:8:24:']);
   });
 
   testWidgets('html sandbox platform card renders fallback label and dispatches richNode', (
