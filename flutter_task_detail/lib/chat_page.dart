@@ -23,6 +23,26 @@ class _ChatPageState extends State<ChatPage> {
   int sequence = 0;
   int? sending;
   bool attachmentMenu = false;
+  ChatHistory? _history;
+
+  // ChatHistory holds its own scroll/read state. A draft acknowledgement
+  // reuses both maps and must not rebuild the visible timeline. historyAction
+  // reads the current widget at invocation, including after a host update.
+  ChatHistory history(Map data) {
+    final rows = data['history'] as Map;
+    final images = data['thumbnails'] as Map? ?? const {};
+    final cached = _history;
+    if (cached != null &&
+        identical(cached.data, rows) &&
+        identical(cached.thumbnails, images)) {
+      return cached;
+    }
+    return _history = ChatHistory(
+      data: rows,
+      action: historyAction,
+      thumbnails: images,
+    );
+  }
 
   @override
   void didUpdateWidget(ChatPage oldWidget) {
@@ -186,12 +206,7 @@ class _ChatPageState extends State<ChatPage> {
                 ]),
           ),
         ),
-      Expanded(
-          child: ChatHistory(
-        data: data['history'] as Map,
-        action: historyAction,
-        thumbnails: data['thumbnails'] as Map? ?? const {},
-      )),
+      Expanded(child: history(data)),
       if (!searching) ...[
         // Leave the editor reachable with the IME up, even if a recap,
         // approvals and multiple attachments arrive in the same snapshot.
