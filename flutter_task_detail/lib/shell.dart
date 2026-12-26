@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import 'appearance.dart';
+import 'clover_mark.dart';
 
 typedef ShellAction = void Function(String, [String]);
 
@@ -67,7 +68,7 @@ class _PairingPageState extends State<PairingPage> {
           shrinkWrap: true,
           padding: const EdgeInsets.all(24),
           children: [
-            if (!offerRetry) const Center(child: CircularProgressIndicator()),
+            Center(child: CloverMark(size: 42, animate: !offerRetry)),
             const SizedBox(height: 16),
             Center(
               child: Semantics(
@@ -144,7 +145,17 @@ class _PairingPageState extends State<PairingPage> {
         ),
         if (connecting) ...[
           const SizedBox(height: 12),
-          const LinearProgressIndicator(semanticsLabel: '正在连接…'),
+          Semantics(
+            liveRegion: true,
+            child: const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CloverMark(size: 18),
+                SizedBox(width: 10),
+                Text('正在连接…'),
+              ],
+            ),
+          ),
         ],
         if (!connecting && notice.isNotEmpty) ...[
           const SizedBox(height: 12),
@@ -246,12 +257,12 @@ class ShellNavigation extends StatelessWidget {
         selected: selected,
         child: InkWell(
           onTap: () => action('navigate', target),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(CloverRadii.segmentedOuter),
           child: rail
               ? Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 4,
+                    horizontal: CloverRadii.segmentedPadding,
+                    vertical: CloverRadii.segmentedPadding,
                   ),
                   child: Column(
                     children: [
@@ -262,7 +273,8 @@ class ShellNavigation extends StatelessWidget {
                           color: selected
                               ? colors.primaryContainer
                               : Colors.transparent,
-                          borderRadius: BorderRadius.circular(15),
+                          borderRadius:
+                              BorderRadius.circular(CloverRadii.segmentedInner),
                         ),
                         child: Center(child: icon),
                       ),
@@ -283,7 +295,8 @@ class ShellNavigation extends StatelessWidget {
                     color: selected
                         ? colors.primary.withValues(alpha: .10)
                         : Colors.transparent,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius:
+                        BorderRadius.circular(CloverRadii.segmentedOuter),
                   ),
                   child: Row(
                     children: [
@@ -391,7 +404,8 @@ class ShellNavigation extends StatelessWidget {
                     border: Border.all(
                       color: colors.outlineVariant.withValues(alpha: .55),
                     ),
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius:
+                        BorderRadius.circular(CloverRadii.segmentedOuter),
                   ),
                   child: Row(
                     children: [
