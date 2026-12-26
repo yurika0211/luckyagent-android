@@ -178,14 +178,14 @@ class IsolatedService {
             {
               'id': 'cron-1',
               'name': '测试定时',
-              'status': cronEnabled ? 'active' : 'paused'
+              'status': cronEnabled ? 'idle' : 'paused'
             },
           ],
         });
       case 'cron' when request.method == 'PATCH' && path.last == 'cron-1':
         cronEnabled = (await _body(request))['action'] == 'resume';
         await _json(request,
-            {'id': 'cron-1', 'status': cronEnabled ? 'active' : 'paused'});
+            {'id': 'cron-1', 'status': cronEnabled ? 'idle' : 'paused'});
       default:
         await _json(request, {'error': 'unknown route'}, 404);
     }
