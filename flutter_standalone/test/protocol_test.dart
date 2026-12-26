@@ -126,8 +126,16 @@ void main() {
     expect((await right.cronJobs()).single.enabled, isTrue);
 
     a.requireApproval = true;
+    a.sendClientMessageIds = false;
     await first.enqueue('等审批');
     await until(() => first.approvals.isNotEmpty);
+    await first.refresh();
+    expect(first.history.last.requestId, isNull);
+    expect(first.hasRecordedUserMessage(first.pending.single), isTrue);
+    expect(
+        first.hasRecordedUserMessage(
+            const Outbound('queued', '等审批', SendState.queued)),
+        isFalse);
     expect(second.approvals, isEmpty);
     final approval = first.approvals.single;
     await Future.wait([
