@@ -22,6 +22,12 @@ const channel = MethodChannel('luckyagent/task_detail/v1');
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    final license = await rootBundle.loadString(
+      'packages/luckyagent_android_fonts/assets/licenses/LXGW_WENKAI_OFL.txt',
+    );
+    yield LicenseEntryWithLineBreaks(['LXGW WenKai'], license);
+  });
   runApp(const TaskDetailHost());
 }
 
@@ -53,6 +59,8 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
   late final overlays =
       _OverlayObserver((visible) => unawaited(send('overlay', visible)));
   bool failed = false;
+  int _latestVersion = 0;
+  Future<bool>? _wenKaiLoad;
   late final FlutterExceptionHandler? previousErrorHandler;
 
   @override
@@ -81,6 +89,41 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
     unawaited(send('fallback'));
   }
 
+  Future<List<ByteData>> _wenKaiFontData() async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final fonts = await channel.invokeListMethod<Uint8List>('wenKaiFonts');
+        if (fonts != null && fonts.length == 2) {
+          return [
+            for (final font in fonts)
+              font.buffer.asByteData(font.offsetInBytes, font.lengthInBytes),
+          ];
+        }
+      } on MissingPluginException {
+        // Only the embedded Android host has these native resources.
+      }
+    }
+    const folder = 'packages/luckyagent_android_fonts/res/font';
+    return Future.wait([
+      rootBundle.load('$folder/clover_wenkai_regular.ttf'),
+      rootBundle.load('$folder/clover_wenkai_medium.ttf'),
+    ]);
+  }
+
+  Future<bool> _registerWenKai() async {
+    try {
+      final fonts = await _wenKaiFontData();
+      final loader = FontLoader(cloverWenKai);
+      for (final font in fonts) {
+        loader.addFont(Future.value(font));
+      }
+      await loader.load();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> receive(MethodCall call) async {
     if (failed || !mounted) return;
     try {
@@ -89,9 +132,23 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
         return;
       }
       if (call.method != 'snapshot') throw const FormatException();
-      final next = call.arguments as Map;
+      var next = call.arguments as Map;
       final version = next['version'] as int;
-      if (current != null && version <= (current!['version'] as int)) return;
+      if (version <= _latestVersion) return;
+      _latestVersion = version;
+      final appearance = next['appearance'] as Map? ?? const {};
+      if (CloverProse.fromPreference(appearance['fontFamily']).family ==
+          cloverWenKai) {
+        final loaded = await (_wenKaiLoad ??= _registerWenKai());
+        // A new theme or page may have arrived while the font was loading.
+        if (!mounted || failed || version != _latestVersion) return;
+        if (!loaded) {
+          next = {
+            ...next,
+            'appearance': {...appearance, 'fontFamily': 'sans'}
+          };
+        }
+      }
       if (next['page'] == null || next['page'] == 'taskDetail') {
         TaskSnapshot(next);
       }

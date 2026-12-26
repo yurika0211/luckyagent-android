@@ -19,23 +19,38 @@ abstract final class CloverRadii {
 }
 
 const cloverSans = 'sans-serif';
+const cloverWenKai = 'packages/luckyagent_android_fonts/CloverWenKai';
 
-/// UI controls always use Clover Sans. Only reading surfaces use this family.
+/// Reading typography follows the host's font preference.
 class CloverProse {
-  const CloverProse([this.family = cloverSans]);
+  const CloverProse([this.family = cloverWenKai]);
+
+  factory CloverProse.fromPreference(Object? preference) => CloverProse(
+        switch (preference?.toString().trim().toLowerCase()) {
+          'serif' => 'serif',
+          'mono' => 'monospace',
+          'sans' => cloverSans,
+          _ => cloverWenKai,
+        },
+      );
 
   final String family;
 
-  TextStyle get body => _type(16, 25).copyWith(fontFamily: family);
-  TextStyle get compact => _type(14, 21).copyWith(fontFamily: family);
+  bool get _isWenKai => family == cloverWenKai;
+
+  TextStyle get body => _type(
+      16, _isWenKai ? 26.5 : 25, FontWeight.w400, _isWenKai ? .2 : 0, family);
+  TextStyle get compact => _type(
+      14, _isWenKai ? 22 : 21, FontWeight.w400, _isWenKai ? .15 : 0, family);
   TextStyle get code => _type(13, 20).copyWith(fontFamily: 'monospace');
 
   TextStyle heading(int level) => switch (level) {
-        1 => _type(20, 27, FontWeight.w600),
-        2 => _type(17, 23, FontWeight.w600),
-        _ => _type(15, 21, FontWeight.w500),
-      }
-          .copyWith(fontFamily: family);
+        1 => _type(20, _isWenKai ? 29 : 27, FontWeight.w600, _isWenKai ? .1 : 0,
+            family),
+        2 => _type(17, _isWenKai ? 25 : 23, FontWeight.w600, _isWenKai ? .1 : 0,
+            family),
+        _ => _type(15, _isWenKai ? 22 : 21, FontWeight.w500, 0, family),
+      };
 }
 
 typedef CloverTones = ({
@@ -84,18 +99,12 @@ class CloverAppearance extends ThemeExtension<CloverAppearance> {
     final dark = snapshot['dark'] == true;
     Color tone(String key, Color light, int darkValue) =>
         _color(snapshot, key, dark ? Color(darkValue) : light);
-    final family =
-        switch (snapshot['fontFamily']?.toString().trim().toLowerCase()) {
-      'serif' => 'serif',
-      'mono' => 'monospace',
-      _ => cloverSans,
-    };
     return CloverAppearance(
       wallpaper: snapshot['wallpaper'] == true,
       chromeOpacity: opacity('chromeOpacity', 62),
       cardOpacity: opacity('cardOpacity', 82),
       drawerOpacity: opacity('drawerOpacity', 90),
-      prose: CloverProse(family),
+      prose: CloverProse.fromPreference(snapshot['fontFamily']),
       tones: (
         accentHover: tone('accentHover', _lightTones.accentHover, 0xffb2dc6b),
         leaf: _color(snapshot, 'leaf', _lightTones.leaf),
@@ -191,9 +200,10 @@ TextStyle _type(
   double line, [
   FontWeight weight = FontWeight.w400,
   double tracking = 0,
+  String family = cloverSans,
 ]) =>
     TextStyle(
-      fontFamily: cloverSans,
+      fontFamily: family,
       fontSize: point,
       height: line / point,
       fontWeight: weight,
@@ -205,6 +215,9 @@ TextStyle? cloverNumeric(TextStyle? style) =>
     style?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
 
 ThemeData cloverTheme(Map appearance) {
+  final cloverAppearance = CloverAppearance.fromSnapshot(appearance);
+  final isWenKai = cloverAppearance.prose.family == cloverWenKai;
+  final uiFamily = isWenKai ? cloverWenKai : cloverSans;
   final dark = appearance['dark'] == true;
   Color color(String key, int light, int darkValue) =>
       _color(appearance, key, Color(dark ? darkValue : light));
@@ -279,8 +292,8 @@ ThemeData cloverTheme(Map appearance) {
   final theme = ThemeData(
     colorScheme: colors,
     scaffoldBackgroundColor: background,
-    extensions: [CloverAppearance.fromSnapshot(appearance)],
-    fontFamily: cloverSans,
+    extensions: [cloverAppearance],
+    fontFamily: uiFamily,
     cardTheme: const CardThemeData(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(CloverRadii.card)),
@@ -318,7 +331,7 @@ ThemeData cloverTheme(Map appearance) {
     double tracking = 0,
   ]) =>
       (defaultStyle ?? const TextStyle()).merge(
-        _type(size, line, weight, tracking),
+        _type(size, line, weight, tracking, uiFamily),
       );
   return theme.copyWith(
     textTheme: typography.copyWith(
@@ -336,15 +349,39 @@ ThemeData cloverTheme(Map appearance) {
       headlineSmall: scale(
         typography.headlineSmall,
         28,
-        34,
+        isWenKai ? 36 : 34,
         FontWeight.w600,
-        -.2,
+        isWenKai ? 0 : -.2,
       ),
-      titleLarge: scale(typography.titleLarge, 18, 24, FontWeight.w600),
-      titleMedium: scale(typography.titleMedium, 16, 22, FontWeight.w600),
+      titleLarge: scale(
+        typography.titleLarge,
+        18,
+        isWenKai ? 25 : 24,
+        FontWeight.w600,
+        isWenKai ? .1 : 0,
+      ),
+      titleMedium: scale(
+        typography.titleMedium,
+        16,
+        isWenKai ? 23 : 22,
+        FontWeight.w600,
+        isWenKai ? .1 : 0,
+      ),
       titleSmall: scale(typography.titleSmall, 14, 18, FontWeight.w500),
-      bodyLarge: scale(typography.bodyLarge, 16, 24),
-      bodyMedium: scale(typography.bodyMedium, 14, 20),
+      bodyLarge: scale(
+        typography.bodyLarge,
+        16,
+        isWenKai ? 25 : 24,
+        FontWeight.w400,
+        isWenKai ? .15 : 0,
+      ),
+      bodyMedium: scale(
+        typography.bodyMedium,
+        14,
+        isWenKai ? 21 : 20,
+        FontWeight.w400,
+        isWenKai ? .15 : 0,
+      ),
       bodySmall: scale(typography.bodySmall, 12, 16),
       labelLarge: scale(typography.labelLarge, 14, 18, FontWeight.w500),
       labelMedium: scale(typography.labelMedium, 12, 16, FontWeight.w500),

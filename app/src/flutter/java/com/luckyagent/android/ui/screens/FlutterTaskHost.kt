@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.screens
 
 import android.content.Context
+import android.content.res.Resources
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -23,8 +24,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.coroutineScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.R
 import com.luckyagent.android.ui.components.CloverMark
 import com.luckyagent.android.ui.components.rememberSystemReducedMotion
 import com.luckyagent.android.ui.components.shouldUseAgslShader
@@ -35,6 +38,10 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
 import io.flutter.plugin.common.MethodChannel
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun FlutterTaskHost(
@@ -210,6 +217,10 @@ private class TaskFrame(
         val bridge = MethodChannel(runtime.dartExecutor.binaryMessenger, "luckyagent/task_detail/v1")
         channel = bridge
         bridge.setMethodCallHandler { call, reply ->
+            if (call.method == "wenKaiFonts") {
+                if (!closed) loadWenKaiFonts(reply)
+                return@setMethodCallHandler
+            }
             reply.success(null)
             if (closed) return@setMethodCallHandler
             when (call.method) {
@@ -252,6 +263,24 @@ private class TaskFrame(
         }
         runtime.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         lifecycle.addObserver(observer)
+    }
+
+    private fun loadWenKaiFonts(reply: MethodChannel.Result) {
+        lifecycle.coroutineScope.launch {
+            val fonts = withContext(Dispatchers.IO) {
+                try {
+                    listOf(
+                        resources.openRawResource(R.font.clover_wenkai_regular).use { it.readBytes() },
+                        resources.openRawResource(R.font.clover_wenkai_medium).use { it.readBytes() },
+                    )
+                } catch (_: IOException) {
+                    null
+                } catch (_: Resources.NotFoundException) {
+                    null
+                }
+            }
+            if (!closed) reply.success(fonts)
+        }
     }
 
     private fun publish() {
