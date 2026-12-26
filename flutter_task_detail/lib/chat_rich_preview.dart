@@ -136,6 +136,10 @@ class _RichMessageDialog extends StatelessWidget {
     final nodes = (document['nodes'] as List? ?? const []).whereType<Map>();
     final attachments =
         (document['attachments'] as List? ?? const []).whereType<Map>();
+    final bundle = (document['bundleTargets'] as List? ?? const [])
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toSet();
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
       child: ConstrainedBox(
@@ -185,6 +189,12 @@ class _RichMessageDialog extends StatelessWidget {
                         attachment: attachment,
                         image: thumbnails[attachment['thumb']],
                         action: action,
+                      ),
+                    if (bundle.length >= 2)
+                      OutlinedButton.icon(
+                        onPressed: () => action('richBundleZip'),
+                        icon: const Icon(Icons.folder_zip_outlined),
+                        label: Text('打包下载 ZIP（${bundle.length} 个文件）'),
                       ),
                     if (document['fetchFull'] == true)
                       Align(
@@ -595,6 +605,12 @@ class _ReaderAttachment extends StatelessWidget {
                     child: Text(
                       kind == 'audio' || kind == 'video' ? '播放' : '预览',
                     ),
+                  ),
+                if (!canPreview &&
+                    (attachment['deliverableId'] as String? ?? '').isNotEmpty)
+                  TextButton(
+                    onPressed: () => action('richAttachment', index),
+                    child: const Text('分享链接'),
                   ),
                 if (phase == 'Running')
                   TextButton(
