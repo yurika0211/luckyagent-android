@@ -9,6 +9,7 @@ import android.util.Log
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -111,7 +112,7 @@ internal fun FlutterTaskHost(
         )
         if (!displayed.value) {
             CloverMark(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier.align(Alignment.Center).wrapContentSize(),
                 size = 42.dp,
                 contentDescription = "正在打开页面",
             )
