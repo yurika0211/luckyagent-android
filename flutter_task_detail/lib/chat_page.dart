@@ -1,5 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+
+import 'appearance.dart';
 import 'chat_advanced.dart';
 import 'chat_approvals.dart';
 import 'chat_history.dart';
@@ -122,7 +124,9 @@ class _ChatPageState extends State<ChatPage> {
     final quote = data['quote'] as String;
     final busy = data['busy'] == true;
     final queued = data['queued'] as int;
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final muted = colors.onSurfaceVariant;
     final activity = data['activity'] as String;
     final media = (data['media'] as List? ?? const []).cast<Map>();
     final recording = data['recording'] as Map? ?? const {};
@@ -185,7 +189,8 @@ class _ChatPageState extends State<ChatPage> {
                 children: [
                   Padding(
                       padding: const EdgeInsets.all(12),
-                      child: SelectableText(recap))
+                      child: SelectableText(recap,
+                          style: CloverAppearance.of(context).prose.compact))
                 ],
               ),
             ),
@@ -230,12 +235,11 @@ class _ChatPageState extends State<ChatPage> {
                     child: Text(busy ? '' : activity,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 11,
-                            height: 14 / 11,
-                            color: muted,
-                            fontWeight: FontWeight.w500))),
-                if (queued > 0) Text('待发 $queued'),
+                        style: cloverNumeric(theme.textTheme.labelSmall
+                            ?.copyWith(color: muted)))),
+                if (queued > 0)
+                  Text('待发 $queued',
+                      style: cloverNumeric(theme.textTheme.bodyMedium)),
               ])),
         ChatComposerStatus(data: composerStatus, action: widget.action),
         if (captureHint.isNotEmpty) StateNotice(captureHint),
@@ -281,14 +285,16 @@ class _ChatPageState extends State<ChatPage> {
             constraints: const BoxConstraints(minHeight: 52),
             padding: const EdgeInsets.fromLTRB(2, 2, 4, 2),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(
+              color: colors.surface.withValues(
                   alpha: ((data['composerOpacity'] as num? ?? 78) / 100)
                       .clamp(0.0, 1.0)),
-              borderRadius: BorderRadius.circular(28),
+              borderRadius: BorderRadius.circular(CloverRadii.composerPill),
             ),
             foregroundDecoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(color: const Color(0x66e0e5d2)),
+              borderRadius: BorderRadius.circular(CloverRadii.composerPill),
+              border: Border.all(
+                  color: colors.outlineVariant.withValues(alpha: .45),
+                  width: CloverRadii.hairline),
             ),
             child: Row(children: [
               control(
@@ -302,12 +308,9 @@ class _ChatPageState extends State<ChatPage> {
                   controller: input,
                   minLines: 1,
                   maxLines: 5,
-                  style: const TextStyle(
-                      fontSize: 16,
-                      height: 1.5,
-                      color: Color(0xff161811),
-                      letterSpacing: 0),
-                  cursorColor: accent,
+                  style: theme.textTheme.bodyLarge
+                      ?.copyWith(color: colors.onSurface),
+                  cursorColor: colors.primary,
                   keyboardType: TextInputType.multiline,
                   textInputAction: TextInputAction.newline,
                   onChanged: (text) =>
@@ -320,7 +323,7 @@ class _ChatPageState extends State<ChatPage> {
                         ? '直接问模型，/search 搜索'
                         : '问 LuckyAgent',
                     hintMaxLines: 1,
-                    hintStyle: const TextStyle(
+                    hintStyle: TextStyle(
                         color: muted, overflow: TextOverflow.ellipsis),
                     border: InputBorder.none,
                   ),
@@ -349,9 +352,9 @@ class _ChatPageState extends State<ChatPage> {
                       child: IconButton.filled(
                         tooltip: '发送',
                         style: IconButton.styleFrom(
-                          backgroundColor: accent,
-                          foregroundColor: Colors.white,
-                          disabledBackgroundColor: const Color(0xfff0f3e7),
+                          backgroundColor: colors.primary,
+                          foregroundColor: colors.onPrimary,
+                          disabledBackgroundColor: colors.surfaceContainer,
                           disabledForegroundColor: muted,
                         ),
                         onPressed: enabled ? submit : null,
@@ -366,9 +369,6 @@ class _ChatPageState extends State<ChatPage> {
     ]);
   }
 
-  static const accent = Color(0xff3f8a37);
-  static const muted = Color(0xff737866);
-
   Widget control(String label, IconData icon, VoidCallback? onTap,
           {double size = 44}) =>
       SizedBox.square(
@@ -376,21 +376,23 @@ class _ChatPageState extends State<ChatPage> {
           child: IconButton(
             tooltip: label,
             onPressed: onTap,
-            icon: Icon(icon, color: const Color(0xff565a4b)),
+            icon: Icon(icon,
+                color: Theme.of(context).colorScheme.onSurfaceVariant),
           ));
 
   Widget usage(Map data) {
     final ratio = (data['contextRatio'] as num).toDouble();
+    final theme = Theme.of(context);
     final color = data['contextError'] == true || ratio >= 0.9
-        ? const Color(0xffbf4d4d)
+        ? theme.colorScheme.error
         : ratio >= 0.75
-            ? const Color(0xffad7618)
-            : accent;
+            ? CloverAppearance.of(context).tones.warning
+            : theme.colorScheme.primary;
     return Tooltip(
         message: '上下文用量',
         child: InkWell(
           onTap: () => widget.action('context'),
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(CloverRadii.pill),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
             child: Row(children: [
@@ -414,8 +416,8 @@ class _ChatPageState extends State<ChatPage> {
                   child: Text(data['contextLabel'],
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 11, height: 14 / 11, color: color))),
+                      style: cloverNumeric(
+                          theme.textTheme.labelSmall?.copyWith(color: color)))),
             ]),
           ),
         ));

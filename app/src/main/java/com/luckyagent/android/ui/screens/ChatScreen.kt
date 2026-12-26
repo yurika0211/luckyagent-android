@@ -293,7 +293,6 @@ import com.luckyagent.android.ui.components.socketStateLive
 import com.luckyagent.android.ui.components.socketStateLabel
 import com.luckyagent.android.ui.theme.CloverAccent
 import com.luckyagent.android.ui.theme.CloverBg
-import com.luckyagent.android.ui.theme.CloverBgSide
 import com.luckyagent.android.ui.theme.CloverError
 import com.luckyagent.android.ui.theme.CloverLeaf
 import com.luckyagent.android.ui.theme.CloverLine
@@ -302,6 +301,7 @@ import com.luckyagent.android.ui.theme.CloverSurface2
 import com.luckyagent.android.ui.theme.CloverText
 import com.luckyagent.android.ui.theme.CloverText2
 import com.luckyagent.android.ui.theme.CloverText3
+import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.CloverUserBubble
 import com.luckyagent.android.ui.theme.CloverWarning
 import com.luckyagent.android.perf.PerfFrameTracker
@@ -1169,6 +1169,9 @@ fun ChatScreen(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val drawerBackground = CloverTheme.colors.surfaceAlt.copy(
+            alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f,
+        )
         // Fixed session pane only when the remaining chat area stays usable.
         val usePermanentSessionPane =
             maxWidth >= 900.dp &&
@@ -1235,7 +1238,7 @@ fun ChatScreen(
                             .width(sessionPaneWidth)
                             .widthIn(max = sessionPaneWidth)
                             .fillMaxHeight()
-                            .background(CloverBgSide.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f))
+                            .background(drawerBackground)
                             .windowInsetsPadding(WindowInsets.safeDrawing),
                     ) {
                         sessionDrawer(true)
@@ -1345,7 +1348,7 @@ fun ChatScreen(
                         Column(
                             Modifier
                                 .fillMaxSize()
-                                .background(CloverBgSide.copy(alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f))
+                                .background(drawerBackground)
                                 .windowInsetsPadding(WindowInsets.safeDrawing),
                         ) {
                             sessionDrawer(true)
@@ -6832,24 +6835,25 @@ private fun pendingFileIcon(mimeType: String, fileName: String) = when {
 
 @Composable
 private fun SessionWorkingBadge() {
+    val colors = CloverTheme.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(CloverAccent.copy(alpha = 0.14f))
+            .background(colors.accent.copy(alpha = 0.14f))
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
         Box(
             Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(CloverAccent),
+                .background(colors.accent),
         )
         Text(
             "Working",
             style = MaterialTheme.typography.labelSmall,
-            color = CloverAccent,
+            color = colors.accent,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -6879,6 +6883,7 @@ private fun SessionDrawer(
     showClose: Boolean,
 ) {
     val openNavigation = LocalOpenNavigationDrawer.current
+    val colors = CloverTheme.colors
     val query = state.sessionQuery.trim()
     val sessions = state.sessions
     var expandedGroups by remember(drawerOpen) { mutableStateOf(setOf<String>()) }
@@ -6896,24 +6901,25 @@ private fun SessionDrawer(
             Text(
                 "会话",
                 style = MaterialTheme.typography.titleMedium,
+                color = colors.text,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             openNavigation?.let { onOpen ->
                 IconButton(onClick = onOpen) {
-                    Icon(Icons.Outlined.Apps, contentDescription = "这台电脑", tint = CloverText2)
+                    Icon(Icons.Outlined.Apps, contentDescription = "这台电脑", tint = colors.textSecondary)
                 }
             }
             if (!trial.enabled || !drawerOpen) IconButton(onClick = onCreate) {
-                Icon(Icons.Outlined.Add, contentDescription = "新建会话")
+                Icon(Icons.Outlined.Add, contentDescription = "新建会话", tint = colors.text)
             }
             if (showClose) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close")
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = colors.text)
                 }
             }
         }
-        HorizontalDivider(color = CloverLine)
+        HorizontalDivider(color = colors.border)
         if (trial.enabled && drawerOpen) {
             key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
                 state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
@@ -6931,12 +6937,12 @@ private fun SessionDrawer(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(CloverSurface)
-                .border(1.dp, CloverLine, RoundedCornerShape(10.dp))
+                .background(colors.surface)
+                .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                 .heightIn(min = 48.dp)
                 .semantics { contentDescription = "搜索会话" },
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = CloverText),
-            cursorBrush = SolidColor(CloverAccent),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+            cursorBrush = SolidColor(colors.accent),
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onRefresh() }),
@@ -6948,13 +6954,13 @@ private fun SessionDrawer(
                     Icon(
                         Icons.Outlined.Search,
                         contentDescription = null,
-                        tint = CloverText2,
+                        tint = colors.textSecondary,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.weight(1f)) {
                         if (state.sessionQuery.isEmpty()) {
-                            Text("搜索会话", style = MaterialTheme.typography.bodyMedium, color = CloverText3)
+                            Text("搜索会话", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
                         }
                         innerTextField()
                     }
@@ -6963,7 +6969,7 @@ private fun SessionDrawer(
                             CloverMark(size = 18.dp, contentDescription = StartupPhase.Sessions)
                         } else {
                             IconButton(onClick = onRefresh) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh sessions")
+                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh sessions", tint = colors.text)
                             }
                         }
                     }
@@ -6975,7 +6981,7 @@ private fun SessionDrawer(
             Text(
                 "离线，显示上次内容",
                 style = MaterialTheme.typography.bodySmall,
-                color = CloverText3,
+                color = colors.textTertiary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
@@ -7029,7 +7035,7 @@ private fun SessionDrawer(
                                 "还没有会话"
                             },
                             style = MaterialTheme.typography.bodyLarge,
-                            color = CloverText2,
+                            color = colors.textSecondary,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -7039,7 +7045,7 @@ private fun SessionDrawer(
                                 "新建一个会话后再开始聊天。"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = CloverText3,
+                            color = colors.textTertiary,
                         )
                         Spacer(Modifier.height(16.dp))
                         if (query.isNotEmpty()) {
@@ -7075,7 +7081,7 @@ private fun SessionDrawer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 4.dp, vertical = 4.dp),
-                                color = CloverAccent,
+                                color = colors.accent,
                             )
                         }
                     }
@@ -7141,6 +7147,7 @@ private fun SessionGroupHeader(
     onToggle: () -> Unit,
     onCreate: (() -> Unit)? = null,
 ) {
+    val colors = CloverTheme.colors
     Row(
         Modifier
             .fillMaxWidth()
@@ -7158,21 +7165,21 @@ private fun SessionGroupHeader(
         Icon(
             if (expanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
             contentDescription = if (expanded) "收起分组" else "展开分组",
-            tint = CloverText2,
+            tint = colors.textSecondary,
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(4.dp))
         Icon(
             Icons.Outlined.Folder,
             contentDescription = null,
-            tint = CloverAccent,
+            tint = colors.accent,
             modifier = Modifier.size(16.dp),
         )
         Spacer(Modifier.width(6.dp))
         Text(
             name,
             style = MaterialTheme.typography.labelLarge,
-            color = CloverText,
+            color = colors.text,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -7181,7 +7188,7 @@ private fun SessionGroupHeader(
         Text(
             count.toString(),
             style = MaterialTheme.typography.labelSmall,
-            color = CloverText3,
+            color = colors.textTertiary,
         )
         }
         if (onCreate != null) {
@@ -7192,7 +7199,7 @@ private fun SessionGroupHeader(
                 Icon(
                     Icons.Outlined.Add,
                     contentDescription = "在「$name」新建会话",
-                    tint = CloverText2,
+                    tint = colors.textSecondary,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -7202,6 +7209,8 @@ private fun SessionGroupHeader(
 
 @Composable
 private fun SessionDrawerSkeleton() {
+    val colors = CloverTheme.colors
+    val highlight = if (CloverTheme.isDark) colors.text.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.45f)
     val transition = rememberInfiniteTransition(label = "session-skeleton")
     val shift by transition.animateFloat(
         initialValue = 0f,
@@ -7224,7 +7233,7 @@ private fun SessionDrawerSkeleton() {
                         Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(CloverLine),
+                            .background(colors.border),
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -7233,14 +7242,14 @@ private fun SessionDrawerSkeleton() {
                                 .fillMaxWidth(0.62f)
                                 .height(12.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(CloverLine),
+                                .background(colors.border),
                         )
                         Box(
                             Modifier
                                 .fillMaxWidth(0.38f)
                                 .height(8.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(CloverLine),
+                                .background(colors.border),
                         )
                     }
                 }
@@ -7255,7 +7264,7 @@ private fun SessionDrawerSkeleton() {
                     Brush.horizontalGradient(
                         0f to Color.Transparent,
                         0.4f to Color.White.copy(alpha = 0.0f),
-                        0.6f to Color.White.copy(alpha = 0.45f),
+                        0.6f to highlight,
                         1f to Color.Transparent,
                     ),
                 ),
@@ -7277,15 +7286,16 @@ private fun SessionDrawerRow(
     onLongPress: () -> Unit,
 ) {
     val sessionPinned = content.pinned
+    val colors = CloverTheme.colors
     Row(
         Modifier
             .fillMaxWidth()
             .padding(start = if (nested) 10.dp else 0.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) CloverUserBubble else CloverSurface)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else colors.surface)
             .border(
                 1.dp,
-                if (selected) CloverAccent else if (working) CloverAccent.copy(alpha = 0.45f) else CloverLine,
+                if (selected) colors.accent else if (working) colors.accent.copy(alpha = 0.45f) else colors.border,
                 RoundedCornerShape(8.dp),
             )
             .combinedClickable(onClick = onSelect, onLongClick = onLongPress)
@@ -7299,7 +7309,7 @@ private fun SessionDrawerRow(
                     Icon(
                         Icons.Outlined.PushPin,
                         contentDescription = "已置顶",
-                        tint = CloverAccent,
+                        tint = colors.accent,
                         modifier = Modifier
                             .padding(end = 4.dp)
                             .size(14.dp),
@@ -7308,13 +7318,14 @@ private fun SessionDrawerRow(
                 Text(
                     content.title,
                     style = MaterialTheme.typography.bodyMedium,
+                    color = colors.text,
                     fontWeight = if (selected || content.unread) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 if (content.unread) {
-                    Text("未读", color = CloverAccent, style = MaterialTheme.typography.labelSmall)
+                    Text("未读", color = colors.accent, style = MaterialTheme.typography.labelSmall)
                 }
                 if (working) {
                     Spacer(Modifier.width(6.dp))
@@ -7322,14 +7333,14 @@ private fun SessionDrawerRow(
                 }
             }
             if (content.summary.isNotEmpty()) {
-                Text(content.summary, style = MaterialTheme.typography.bodySmall, color = CloverText2,
+                Text(content.summary, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
                     maxLines = 1, overflow = TextOverflow.Clip)
             }
             if (content.meta.isNotEmpty()) {
                 Text(
                     content.meta,
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
+                    color = if (selected) colors.textSecondary else colors.textTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
