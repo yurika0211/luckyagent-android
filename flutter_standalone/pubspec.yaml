@@ -1,0 +1,26 @@
+name: luckyagent_standalone
+description: LuckyAgent cross-platform trial client.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_secure_storage: ^10.0.0
+  path_provider: ^2.1.5
+  task_detail:
+    path: ../flutter_task_detail
+  uuid: ^4.5.1
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
