@@ -3,7 +3,6 @@ package com.luckyagent.android.ui.components
 import android.graphics.Paint
 import android.graphics.RuntimeShader
 import android.os.Build
-import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -30,7 +29,6 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -198,13 +196,7 @@ fun CloverBreathingMark(
     monochromeTint: Color? = null,
     contentDescription: String? = null,
 ) {
-    val context = LocalContext.current
-    val animatorScale = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        }.getOrDefault(1f)
-    }
-    val still = !animate || startupMotionReduced(animatorScale)
+    val still = !animate || rememberSystemReducedMotion() != false
     if (still) {
         CloverVectorMark(
             modifier = modifier,

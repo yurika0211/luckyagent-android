@@ -71,9 +71,14 @@ fun MarkdownText(
         )
         return
     }
-    val parsed by produceState<ParsedMarkdown?>(null, markdown) {
-        value = withContext(Dispatchers.Default) {
-            MarkdownParseCache.getOrParse(markdown, streaming = false)
+    var parsed by remember(markdown) {
+        mutableStateOf(MarkdownParseCache.peek(markdown, streaming = false))
+    }
+    LaunchedEffect(markdown, active) {
+        if (active && parsed == null) {
+            parsed = withContext(Dispatchers.Default) {
+                MarkdownParseCache.getOrParse(markdown, streaming = false)
+            }
         }
     }
     val parsedMarkdown = parsed
@@ -166,11 +171,9 @@ private fun MarkdownBlock(
                 }
                 MdBlock.IncompleteTable -> Unit
                 is MdBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 10.dp), color = CloverTheme.colors.border)
-                is MdBlock.Math -> if (active) {
-                    LatexView(block.latex, block.display, color, Modifier.fillMaxWidth())
-                } else {
-                    HeavyBlockPlaceholder(block.latex)
-                }
+                is MdBlock.Math -> LatexView(
+                    block.latex, block.display, color, Modifier.fillMaxWidth(), active = active,
+                )
                 is MdBlock.Heading -> RichMarkdownText(block.text, color,
                     baseUrl = imageBaseUrl, headers = imageHeaders,
                     precomputedNodes = richNodes[block.text],
@@ -351,7 +354,7 @@ private fun HeavyBlockPlaceholder(label: String) {
 
 @Composable
 internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: String = "") {
-    val wide = codeBlockNeedsHorizontalScroll(source, 36)
+    val wide = remember(source) { codeBlockNeedsHorizontalScroll(source) }
     val scroll = if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier
     val clipboard = LocalClipboardManager.current
     var copied by remember(source) { mutableStateOf(false) }
@@ -528,18 +531,26 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
 internal fun htmlColorPalette(): Map<String, Color> {
     val colors = CloverTheme.colors
     val isDark = CloverTheme.isDark
-    return mapOf(
-        "text" to colors.text,
-        "surface" to colors.surface,
-        "accent" to colors.accent,
-        "muted" to colors.textSecondary,
-        "success" to colors.success,
-        "warning" to colors.warning,
-        "error" to colors.danger,
-        "info" to colors.info,
-        "codeBg" to colors.accentSoft.copy(alpha = if (isDark) 0.55f else 0.75f),
-        "markBg" to if (isDark) Color(0x40D9A338) else Color(0x55FFE082),
-    )
+    return remember(colors, isDark) {
+        mapOf(
+            "text" to colors.text,
+            "surface" to colors.surface,
+            "accent" to colors.accent,
+            "muted" to colors.textSecondary,
+            "success" to colors.success,
+            "warning" to colors.warning,
+            "error" to colors.danger,
+            "info" to colors.info,
+            "codeBg" to colors.accentSoft.copy(alpha = if (isDark) 0.55f else 0.75f),
+            "markBg" to if (isDark) Color(0x40D9A338) else Color(0x55FFE082),
+        )
+    }
+}
+
+private val htmlMediaTags = setOf("img", "details", "table", "ul", "ol", "pre")
+
+private fun containsHtmlMedia(nodes: List<HtmlNode>): Boolean = nodes.any {
+    it is HtmlNode.Element && (it.tag in htmlMediaTags || containsHtmlMedia(it.children))
 }
 
 @Composable
@@ -557,9 +568,8 @@ private fun RichMarkdownText(
     val resolvedStyle = style ?: CloverTheme.prose.body.copy(color = color)
     val colors = htmlColorPalette()
     val nodes = precomputedNodes ?: remember(text) { richTextNodes(text) }
-    fun hasMedia(nodes: List<HtmlNode>): Boolean = nodes.any { it is HtmlNode.Element &&
-        (it.tag in setOf("img", "details", "table", "ul", "ol", "pre") || hasMedia(it.children)) }
-    if (hasMedia(nodes)) {
+    val hasMedia = remember(nodes) { containsHtmlMedia(nodes) }
+    if (hasMedia) {
         Box(modifier) { HtmlFlow(nodes, color, headers, baseUrl, resolvedStyle) }
         return
     }
@@ -576,19 +586,26 @@ internal fun RichAnnotatedText(
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
-    val math = text.getStringAnnotations("math", 0, text.length)
-    if (math.isEmpty()) {
+    val runs = remember(text) {
+        val math = text.getStringAnnotations("math", 0, text.length)
+        if (math.isEmpty()) {
+            null
+        } else {
+            buildList<InlineMathRun> {
+                var cursor = 0
+                math.forEach { span ->
+                    if (cursor < span.start) add(InlineMathRun.Text(text.subSequence(cursor, span.start)))
+                    val latex = text.text.substring(span.start, span.end)
+                    add(InlineMathRun.Math(latex, span.item == "display" || latex.contains("\\displaystyle") || latex.contains("\\dfrac")))
+                    cursor = span.end
+                }
+                if (cursor < text.length) add(InlineMathRun.Text(text.subSequence(cursor, text.length)))
+            }
+        }
+    }
+    if (runs == null) {
         LinkedText(text, style, color, modifier, softWrap, overflow)
     } else {
-        val runs = mutableListOf<InlineMathRun>()
-        var cursor = 0
-        math.forEach { span ->
-            if (cursor < span.start) runs += InlineMathRun.Text(text.subSequence(cursor, span.start))
-            val latex = text.text.substring(span.start, span.end)
-            runs += InlineMathRun.Math(latex, span.item == "display" || latex.contains("\\displaystyle") || latex.contains("\\dfrac"))
-            cursor = span.end
-        }
-        if (cursor < text.length) runs += InlineMathRun.Text(text.subSequence(cursor, text.length))
         InlineMathText(runs, style, color, modifier.fillMaxWidth())
     }
 }
@@ -602,7 +619,7 @@ internal fun LinkedText(
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
-    val links = text.getStringAnnotations("url", 0, text.length)
+    val links = remember(text) { text.getStringAnnotations("url", 0, text.length) }
     if (links.isEmpty()) {
         Text(text, style = style, color = color, modifier = modifier, softWrap = softWrap, overflow = overflow)
     } else {
@@ -629,15 +646,13 @@ internal fun LinkedText(
                 }
             }
         }
-        val pages = links.map { it.item }.distinct()
-        val hasCards = pages.any { page -> inAppBrowserUrl(page) != null && text.text.trim() == page }
-        if (hasCards) {
+        val previewPage = remember(text, links) {
+            val page = text.text.trim()
+            page.takeIf { inAppBrowserUrl(it) != null && links.any { link -> link.item == it } }
+        }
+        if (previewPage != null) {
             Column(modifier) {
-                pages.forEach { page ->
-                    if (inAppBrowserUrl(page) != null && text.text.trim() == page) {
-                        LinkPreviewCard(page) { browserUrl = page }
-                    }
-                }
+                LinkPreviewCard(previewPage) { browserUrl = previewPage }
                 Text(
                     text = annotatedWithLinks,
                     style = style.copy(color = color),

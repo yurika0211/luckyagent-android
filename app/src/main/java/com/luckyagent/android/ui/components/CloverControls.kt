@@ -44,7 +44,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,7 +60,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,13 +70,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.luckyagent.android.data.settings.AppearanceStore
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
 import kotlin.math.roundToInt
 
 fun shouldUseBackdropBlur(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= 31
@@ -356,42 +350,19 @@ fun <T> CloverSegmentedRow(
 }
 
 /**
- * Resolves a local appearance file off the main thread when [fileName] or [version] changes.
- */
-@Composable
-internal fun rememberAppearanceFile(
-    fileName: String,
-    version: Long,
-    resolver: (android.content.Context, String) -> File?,
-): File? {
-    val context = LocalContext.current
-    val resolved by produceState<File?>(initialValue = null, key1 = fileName, key2 = version) {
-        value = if (fileName.isBlank()) {
-            null
-        } else {
-            withContext(Dispatchers.IO) { resolver(context, fileName) }
-        }
-    }
-    return resolved
-}
-
-/**
  * Full-screen wallpaper and theme-matched dim scrim shared across the app chrome.
  */
 @Composable
 fun CloverWallpaperBackdrop(settings: ClientSettings) {
     val colors = CloverTheme.colors
-    val context = LocalContext.current
-    val file = rememberAppearanceFile(settings.chatBackgroundFile, settings.chatBackgroundVersion) { ctx, name ->
-        AppearanceStore.file(ctx, name).takeIf { it.exists() }
-    }
-    if (file == null) {
+    val image = rememberAppearanceImageRequest(settings.chatBackgroundFile, version = settings.chatBackgroundVersion)
+    if (image == null) {
         Box(Modifier.fillMaxSize().background(colors.bg))
         return
     }
     val blurSupported = shouldUseBackdropBlur()
     AsyncImage(
-        model = AppearanceStore.imageRequest(context, file, settings.chatBackgroundVersion),
+        model = image,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = Modifier

@@ -16,6 +16,9 @@ object SessionCachePolicy {
     const val REFRESH_FAILED_LABEL = "刷新失败，显示上次内容"
 }
 
+internal const val MAX_CACHED_HISTORY_SESSIONS = 48
+internal const val MAX_CACHED_MESSAGES_PER_SESSION = 1_000
+
 data class CachedSessionMeta(
     val messageCount: Int,
     val updatedAt: String?,
@@ -31,14 +34,18 @@ enum class HistorySync {
     Invalidate,
 }
 
-fun historySyncAction(cached: CachedSessionMeta?, remote: RuntimeSession): HistorySync {
+fun historySyncAction(
+    cached: CachedSessionMeta?,
+    remote: RuntimeSession,
+    hasCompleteTail: Boolean = false,
+): HistorySync {
     if (cached == null) return HistorySync.Invalidate
     val remoteCount = remote.messageCount
     if (remoteCount == null || remote.updatedAt.isNullOrBlank() || cached.updatedAt.isNullOrBlank()) {
         return HistorySync.Invalidate
     }
     if (remoteCount < cached.messageCount) return HistorySync.Invalidate
-    if (!cached.reachedOldest) return HistorySync.Invalidate
+    if (!cached.reachedOldest && !hasCompleteTail) return HistorySync.Invalidate
     if (remoteCount == cached.messageCount && remote.updatedAt == cached.updatedAt) {
         return HistorySync.Unchanged
     }
@@ -112,20 +119,27 @@ fun mergeLatestPage(
         )
     }
     if (remoteCount < cached.messageCount) return LatestMerge.Invalidate
-    val overlap = overlapLength(cached.messages, remoteMessages)
-    if (overlap < 0) return LatestMerge.Invalidate
-    val incoming = remoteMessages.drop(overlap)
-    val expectedStart = remoteCount - remoteMessages.size
-    if (cached.startIndex + cached.messages.size != expectedStart + overlap) {
-        return LatestMerge.Invalidate
+    // Both pages describe absolute server ordinals. Only one alignment can
+    // be contiguous, including when identical messages occupy several rows.
+    val remoteStartInCache = remoteCount.toLong() - remoteMessages.size - cached.startIndex
+    if (remoteStartInCache !in cached.messages.indices) return LatestMerge.Invalidate
+    val cachedOffset = remoteStartInCache.toInt()
+    val overlap = cached.messages.size - cachedOffset
+    if (overlap > remoteMessages.size) return LatestMerge.Invalidate
+    for (index in 0 until overlap) {
+        if (!sameHistoryRow(cached.messages[cachedOffset + index], remoteMessages[index])) {
+            return LatestMerge.Invalidate
+        }
     }
     // A finished tool result replaces the running row. An already expanded body
     // stays when the refresh only brought its preview back.
-    val kept = cached.messages.dropLast(overlap) +
-        remoteMessages.take(overlap).mapIndexed { index, remote ->
-            preferStoredBody(cached.messages[cached.messages.size - overlap + index], remote)
+    val merged = buildList(cachedOffset + remoteMessages.size) {
+        addAll(cached.messages.subList(0, cachedOffset))
+        for (index in 0 until overlap) {
+            add(preferStoredBody(cached.messages[cachedOffset + index], remoteMessages[index]))
         }
-    val merged = kept + incoming
+        addAll(remoteMessages.subList(overlap, remoteMessages.size))
+    }
     return LatestMerge.Appended(
         MessagePage(
             messages = merged,
@@ -189,8 +203,13 @@ fun prependOlderPage(
     if (olderStart + older.size != cached.startIndex) return LatestMerge.Invalidate
     // A touching identity means the offset drifted into rows we already stored.
     // An expanded body and its own preview are the same row, not drift.
+    val cachedByIdentity = HashMap<String, MutableList<ProviderMessage>>(cached.messages.size)
+    for (cachedMessage in cached.messages) {
+        cachedByIdentity.getOrPut(messageIdentity(cachedMessage)) { ArrayList(1) }.add(cachedMessage)
+    }
     val driftedIntoCache = older.any { olderMessage ->
-        cached.messages.any { cachedMessage -> sameDistinctRow(olderMessage, cachedMessage) }
+        val matches = cachedByIdentity[messageIdentity(olderMessage)] ?: return@any false
+        matches.any { cachedMessage -> sameDistinctRow(olderMessage, cachedMessage) }
     }
     if (driftedIntoCache) return LatestMerge.Invalidate
     return LatestMerge.Appended(
@@ -227,7 +246,11 @@ data class IndexedMessage(
     val message: ProviderMessage,
 )
 
-fun historyCacheWrite(stored: MessagePage?, incoming: MessagePage): HistoryCacheWrite {
+fun historyCacheWrite(
+    stored: MessagePage?,
+    incoming: MessagePage,
+    allowDropPrefix: Boolean = false,
+): HistoryCacheWrite {
     if (stored == null || stored.messages.isEmpty() || stored.startIndex < 0) return HistoryCacheWrite.Replace
     if (pagesMatch(stored, incoming)) return HistoryCacheWrite.Unchanged
 
@@ -239,8 +262,8 @@ fun historyCacheWrite(stored: MessagePage?, incoming: MessagePage): HistoryCache
     // Replace deletes every cached row for this session and writes only the
     // incoming page, so a start index past the stored prefix drops that prefix.
     // Callers must not hand a narrower page here unless losing the prefix is
-    // acceptable. There is no "keep the prefix" variant.
-    if (nextStart > storedStart) {
+    // acceptable. Capacity trimming explicitly opts into dropping this prefix.
+    if (nextStart > storedStart && !allowDropPrefix) {
         return HistoryCacheWrite.Replace
     }
     val overlapStart = maxOf(storedStart, nextStart)
@@ -255,15 +278,13 @@ fun historyCacheWrite(stored: MessagePage?, incoming: MessagePage): HistoryCache
         // Attachments, tool arguments, and other fields are not part of row
         // identity. A change there replaces the page. Keeping an expanded body
         // only ignores the preview suffix and the truncation flag.
+        if (kept == previous) continue
         val sameFields = previous.copy(
             content = kept.content,
             contentTruncated = kept.contentTruncated,
-        ) == kept.copy(
-            content = kept.content,
-            contentTruncated = kept.contentTruncated,
-        )
+        ) == kept
         if (!sameFields) return HistoryCacheWrite.Replace
-        if (kept != previous) updates += IndexedMessage(ordinal, kept)
+        updates += IndexedMessage(ordinal, kept)
     }
     val inserts = incoming.messages.mapIndexedNotNull { index, message ->
         val ordinal = nextStart + index
@@ -344,8 +365,8 @@ internal fun latestPageAlreadyStored(
     if (latest.isEmpty() || stored.messages.isEmpty() || remoteCount < latest.size) return false
     if (stored.startIndex + stored.messages.size != remoteCount) return false
     if (stored.messages.size < latest.size) return false
-    val tail = stored.messages.takeLast(latest.size)
-    return tail.indices.all { index -> sameStoredTailRow(tail[index], latest[index]) }
+    val tailStart = stored.messages.size - latest.size
+    return latest.indices.all { index -> sameStoredTailRow(stored.messages[tailStart + index], latest[index]) }
 }
 
 /** Full text already stored for a row still matches the preview the server just sent. */
@@ -365,24 +386,3 @@ internal fun preferStoredBody(stored: ProviderMessage, remote: ProviderMessage):
     if (!sameHistoryRow(stored, remote)) return remote
     return stored
 }
-
-/**
- * Length of the prefix of [incoming] that already sits at the tail of [cached].
- * Returns -1 when the pages do not touch.
- */
-internal fun overlapLength(cached: List<ProviderMessage>, incoming: List<ProviderMessage>): Int {
-    if (cached.isEmpty() || incoming.isEmpty()) return -1
-    val max = minOf(cached.size, incoming.size)
-    for (len in max downTo 1) {
-        if (rowsMatch(cached.takeLast(len), incoming.take(len))) return len
-    }
-    val incomingStart = incoming.first()
-    val cachedPos = cached.indexOfLast { sameHistoryRow(it, incomingStart) }
-    if (cachedPos >= 0 && rowsMatch(cached.drop(cachedPos), incoming.take(cached.size - cachedPos))) {
-        return cached.size - cachedPos
-    }
-    return -1
-}
-
-private fun rowsMatch(left: List<ProviderMessage>, right: List<ProviderMessage>): Boolean =
-    left.size == right.size && left.indices.all { index -> sameHistoryRow(left[index], right[index]) }

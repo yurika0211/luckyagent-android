@@ -11,6 +11,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +27,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import ru.noties.jlatexmath.JLatexMathDrawable
 
 /** Alignment line exposed by an inline LaTeX image for baseline-aware layouts. */
@@ -34,6 +40,10 @@ internal fun latexDisplaySizeMultiplier(display: Boolean, inline: Boolean): Floa
     else -> 0.92f
 }
 
+// The TeX parser shares font and command tables. Serialize formula construction
+// on a worker and hand each result to its own view.
+internal val latexDispatcher = Dispatchers.Default.limitedParallelism(1)
+
 @Composable
 internal fun LatexView(
     latex: String,
@@ -42,6 +52,7 @@ internal fun LatexView(
     modifier: Modifier = Modifier,
     inline: Boolean = false,
     textSizePx: Float? = null,
+    active: Boolean = true,
 ) {
     val density = LocalDensity.current
     val argb = color.toArgb()
@@ -55,17 +66,25 @@ internal fun LatexView(
         textSizePx != null -> textSizePx
         else -> defaultSizePx
     }
-    val drawable = remember(latex, display, argb, textSize) {
-        runCatching {
-            JLatexMathDrawable.builder(latex.ifBlank { " " })
-                .textSize(textSize)
-                .color(argb)
-                .background(AndroidColor.TRANSPARENT)
-                .align(if (inline) JLatexMathDrawable.ALIGN_LEFT else JLatexMathDrawable.ALIGN_CENTER)
-                .padding(if (inline) 2 else 8)
-                .build()
-        }.getOrNull()
+    var result by remember(latex, display, argb, textSize, inline) {
+        mutableStateOf<Result<JLatexMathDrawable>?>(null)
     }
+    LaunchedEffect(latex, display, argb, textSize, inline, active) {
+        if (active && result == null) {
+            result = withContext(latexDispatcher) {
+                runCatching {
+                    JLatexMathDrawable.builder(latex.ifBlank { " " })
+                        .textSize(textSize)
+                        .color(argb)
+                        .background(AndroidColor.TRANSPARENT)
+                        .align(if (inline) JLatexMathDrawable.ALIGN_LEFT else JLatexMathDrawable.ALIGN_CENTER)
+                        .padding(if (inline) 2 else 8)
+                        .build()
+                }
+            }
+        }
+    }
+    val drawable = result?.getOrNull()
     if (drawable == null) {
         androidx.compose.material3.Text(latex, color = color, modifier = modifier)
         return
@@ -76,15 +95,7 @@ internal fun LatexView(
         // made the whole drawable sit too high in the text line.
         val baselineModifier = Modifier.latexBaseline(drawable.icon().iconHeight - drawable.icon().iconDepth)
         Box(modifier.heightIn(min = 22.dp).then(baselineModifier)) {
-            AndroidView(
-                factory = { context ->
-                    ImageView(context).apply {
-                        adjustViewBounds = true
-                        setImageDrawable(drawable)
-                    }
-                },
-                update = { view -> view.setImageDrawable(drawable) },
-            )
+            FormulaImage(drawable)
         }
     } else {
         BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = 36.dp)) {
@@ -97,19 +108,21 @@ internal fun LatexView(
                     Modifier.widthIn(min = this@BoxWithConstraints.maxWidth),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AndroidView(
-                        factory = { context ->
-                            ImageView(context).apply {
-                                adjustViewBounds = true
-                                setImageDrawable(drawable)
-                            }
-                        },
-                        update = { view -> view.setImageDrawable(drawable) },
-                    )
+                    FormulaImage(drawable)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun FormulaImage(drawable: JLatexMathDrawable) {
+    AndroidView(
+        factory = { context -> ImageView(context).apply { adjustViewBounds = true } },
+        update = { view ->
+            if (view.drawable !== drawable) view.setImageDrawable(drawable)
+        },
+    )
 }
 
 private fun Modifier.latexBaseline(baselinePx: Int): Modifier = layout { measurable, constraints ->

@@ -4,6 +4,7 @@ import com.luckyagent.android.data.api.MediaAttachment
 import com.luckyagent.android.ui.ChatMedia
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -16,11 +17,15 @@ internal fun chatMediaFromAssistantText(text: String): List<ChatMedia> = emptyLi
 
 /** Cards from an attachments / files / media array. Body text is ignored. */
 internal fun chatMediaFromAttachmentJson(raw: String): List<ChatMedia> {
-    val root = runCatching { attachmentJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject
-        ?: return emptyList()
+    val root = runCatching { attachmentJson.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
+    return chatMediaFromAttachmentElement(root)
+}
+
+internal fun chatMediaFromAttachmentElement(element: JsonElement): List<ChatMedia> {
+    val root = element as? JsonObject ?: return emptyList()
     val items = (root["attachments"] ?: root["files"] ?: root["media"]) as? JsonArray ?: return emptyList()
-    return items.mapNotNull { element ->
-        val item = element as? JsonObject ?: return@mapNotNull null
+    return items.mapNotNull { entry ->
+        val item = entry as? JsonObject ?: return@mapNotNull null
         val descriptor = MediaAttachment(
             type = item.stringOrNull("type") ?: "document",
             fileId = item.stringOrNull("file_id"),

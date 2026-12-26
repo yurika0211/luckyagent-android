@@ -1,6 +1,5 @@
 package com.luckyagent.android.ui.components
 
-import android.provider.Settings
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.compose.foundation.Canvas
@@ -36,7 +35,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -85,14 +83,14 @@ fun MemoryGraphPanel(
     var forces by remember { mutableStateOf(GraphForces()) }
     var optionsOpen by remember { mutableStateOf(false) }
     var browserOpen by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    var paused by remember {
-        mutableStateOf(Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f)
-    }
+    val reducedMotion = rememberSystemReducedMotion()
+    var pauseOverride by remember { mutableStateOf<Boolean?>(null) }
+    val paused = pauseOverride ?: reducedMotion ?: true
     var reheat by remember { mutableIntStateOf(0) }
     var layoutActive by remember { mutableStateOf(false) }
     var dragged by remember { mutableStateOf<GraphPin?>(null) }
     // Keep hidden nodes' positions so switching search/local views does not reshuffle the vault.
+    val retainedPositions = remember { HashMap<String, GraphPoint>() }
     var positions by remember { mutableStateOf(emptyMap<String, GraphPoint>()) }
     var camera by remember { mutableStateOf(GraphCamera()) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
@@ -100,13 +98,15 @@ fun MemoryGraphPanel(
     val density = LocalDensity.current
     val padding = with(density) { 32.dp.toPx() }
     val hitRadius = with(density) { 24.dp.toPx() }
+    val dashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) }
+    }
     val labelFontSize = MaterialTheme.typography.labelMedium.fontSize
     val labelSize = with(density) { labelFontSize.toPx() }
     val labelWidth = with(density) { 160.dp.toPx() }
 
     LaunchedEffect(topology) {
         if (localRoot !in topology.nodeIds) localRoot = null
-        positions = positions.filterKeys { it in nodeMap }
     }
     val graph = remember(topology, search, localRoot, depth, incoming, outgoing, showUnresolved, includeIsolated) {
         val term = search.trim()
@@ -141,14 +141,28 @@ fun MemoryGraphPanel(
         }
     }
 
-    LaunchedEffect(graph, forces, paused, reheat, dragged?.id) {
+    val edgeHops = remember(graph, revealedEdges) {
+        Array(graph.links.size) { i ->
+            val edge = graph.links[i]
+            revealedEdges["${edge.source}|${edge.target}"] ?: revealedEdges["${edge.target}|${edge.source}"]
+        }
+    }
+    val latestAutoFit by rememberUpdatedState(autoFit)
+    val latestViewport by rememberUpdatedState(viewport)
+    LaunchedEffect(graph, forces, paused, reducedMotion, reheat, dragged?.id) {
         layoutActive = false
-        if (graph.nodeIds.isEmpty()) return@LaunchedEffect
-        val seeds = positions.filterKeys { it in nodeMap }
+        if (reducedMotion == null && pauseOverride == null) return@LaunchedEffect
+        retainedPositions.putAll(positions)
+        retainedPositions.keys.retainAll(nodeMap.keys)
+        if (graph.nodeIds.isEmpty()) {
+            positions = emptyMap()
+            return@LaunchedEffect
+        }
+        val seeds = retainedPositions.filterKeys { it in visibleIds }
         val simulation = withContext(Dispatchers.Default) { ForceSimulation(graph, seeds, forces) }
         if (paused && seeds.isEmpty()) {
             // System reduced-motion users receive one settled frame, then the layout stops.
-            positions = withContext(Dispatchers.Default) {
+            val settled = withContext(Dispatchers.Default) {
                 var steps = 0
                 while (simulation.active && steps < 300) {
                     ensureActive()
@@ -157,10 +171,23 @@ fun MemoryGraphPanel(
                 }
                 simulation.snapshot()
             }
+            positions = settled
+            val vp = latestViewport
+            if (latestAutoFit && vp.width > 0 && vp.height > 0) {
+                camera = GraphCamera.fit(settled.values,
+                    vp.width.toFloat(), vp.height.toFloat(), padding)
+            }
             return@LaunchedEffect
         }
-        positions = seeds + simulation.snapshot()
-        if (paused) return@LaunchedEffect
+        val initialPositions = simulation.snapshot()
+        positions = initialPositions
+        if (paused) {
+            val vp = latestViewport
+            if (latestAutoFit && vp.width > 0 && vp.height > 0) {
+                camera = GraphCamera.fit(initialPositions.values, vp.width.toFloat(), vp.height.toFloat(), padding)
+            }
+            return@LaunchedEffect
+        }
         layoutActive = true
         try {
             var lastTick = 0L
@@ -175,22 +202,22 @@ fun MemoryGraphPanel(
                     simulation.snapshot()
                 }
                 if (!simulation.active && pin == null) break
-                positions = positions.filterKeys { it in nodeMap } + frame
-                // A pointer update during a worker tick must not be overwritten by that old pin.
-                dragged?.let { positions = positions + (it.id to it.point) }
+                val nextPositions = if (dragged == null) frame else frame + (dragged!!.id to dragged!!.point)
+                positions = nextPositions
+                val vp = latestViewport
+                if (latestAutoFit && vp.width > 0 && vp.height > 0) {
+                    camera = GraphCamera.fit(nextPositions.values,
+                        vp.width.toFloat(), vp.height.toFloat(), padding)
+                }
             }
         } finally {
             layoutActive = false
         }
     }
-    LaunchedEffect(positions, graph, viewport, autoFit, padding) {
-        if (autoFit && viewport.width > 0 && viewport.height > 0) {
-            camera = GraphCamera.fit(
-                positions.filterKeys { it in visibleIds }.values,
-                viewport.width.toFloat(),
-                viewport.height.toFloat(),
-                padding,
-            )
+    LaunchedEffect(graph, viewport, autoFit, padding) {
+        if (autoFit && viewport.width > 0 && viewport.height > 0 && positions.isNotEmpty()) {
+            camera = GraphCamera.fit(positions.filterKeys { it in visibleIds }.values,
+                viewport.width.toFloat(), viewport.height.toFloat(), padding)
         }
     }
 
@@ -251,7 +278,7 @@ fun MemoryGraphPanel(
             TextButton(onClick = { autoFit = true }) { Text("适配") }
             TextButton(onClick = { zoom(.8f) }, modifier = Modifier.semantics { contentDescription = "缩小" }) { Text("−") }
             TextButton(onClick = { zoom(1.25f) }, modifier = Modifier.semantics { contentDescription = "放大" }) { Text("+") }
-            TextButton(onClick = { if (!paused && !layoutActive) reheat++ else paused = !paused }) {
+            TextButton(onClick = { if (!paused && !layoutActive) reheat++ else pauseOverride = !paused }) {
                 Text(if (paused) "继续布局" else if (layoutActive) "暂停布局" else "重新分布")
             }
             FilterChip(localRoot == null, { localRoot = null; autoFit = true }, label = { Text("全部笔记") })
@@ -355,15 +382,14 @@ fun MemoryGraphPanel(
             val width = size.width
             val height = size.height
             fun screen(point: GraphPoint): Offset = camera.toScreen(point, width, height).let { Offset(it.x, it.y) }
-            graph.links.forEach { edge ->
-                val from = positions[edge.source] ?: return@forEach
-                val to = positions[edge.target] ?: return@forEach
+            graph.links.forEachIndexed { linkIndex, edge ->
+                val from = positions[edge.source] ?: return@forEachIndexed
+                val to = positions[edge.target] ?: return@forEachIndexed
                 val a = screen(from)
                 val b = screen(to)
                 if ((a.x < 0 && b.x < 0) || (a.x > width && b.x > width) ||
-                    (a.y < 0 && b.y < 0) || (a.y > height && b.y > height)
-                ) return@forEach
-                val hop = revealedEdges["${edge.source}|${edge.target}"] ?: revealedEdges["${edge.target}|${edge.source}"]
+                    (a.y < 0 && b.y < 0) || (a.y > height && b.y > height)) return@forEachIndexed
+                val hop = edgeHops.getOrNull(linkIndex)
                 val color = when {
                     hop != null -> memoryTraceColor(hop, isDark)
                     revealed.isNotEmpty() -> cloverColors.border.copy(alpha = .35f)
@@ -386,15 +412,8 @@ fun MemoryGraphPanel(
                     ?: memoryNodeColor(node.degree ?: 0, isDark, cloverColors.accent)
                 val alpha = if (focusIds.isNotEmpty() && id !in focusIds && id !in revealed) .3f else 1f
                 if (node.resolved != false) drawCircle(fill.copy(alpha = alpha), radius, p)
-                else drawCircle(
-                    cloverColors.accent.copy(alpha = alpha),
-                    radius,
-                    p,
-                    style = Stroke(
-                        2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
-                    ),
-                )
+                else drawCircle(cloverColors.accent.copy(alpha = alpha), radius, p, style = Stroke(2.dp.toPx(),
+                    pathEffect = dashEffect))
                 if (id == selected || id == localRoot) drawCircle(cloverColors.accent, radius + 4.dp.toPx(), p, style = Stroke(2.dp.toPx()))
                 if (id == selected || id == localRoot || id in revealed || id in standingLabels || camera.scale > 1.5f) {
                     labelPaint.color = cloverColors.textSecondary.copy(alpha = alpha).toArgb()

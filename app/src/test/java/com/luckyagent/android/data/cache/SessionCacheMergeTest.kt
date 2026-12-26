@@ -22,6 +22,17 @@ class SessionCacheMergeTest {
     }
 
     @Test
+    fun validatedFullTailCanBeReusedAfterDroppingTheOldestRows() {
+        val cached = CachedSessionMeta(messageCount = 1_400, updatedAt = "t2", reachedOldest = false)
+        val unchanged = RuntimeSession(id = "s", messageCount = 1_400, updatedAt = "t2")
+        assertEquals(HistorySync.Unchanged, historySyncAction(cached, unchanged, hasCompleteTail = true))
+        assertEquals(HistorySync.Invalidate, historySyncAction(cached, unchanged))
+        assertEquals(HistorySync.MergeLatest, historySyncAction(
+            cached, unchanged.copy(messageCount = 1_401), hasCompleteTail = true,
+        ))
+    }
+
+    @Test
     fun grownCountMergesLatestPage() {
         val cached = CachedSessionMeta(messageCount = 12, updatedAt = "t1", reachedOldest = true)
         val remote = RuntimeSession(id = "s", messageCount = 14, updatedAt = "t2")
@@ -385,6 +396,40 @@ class SessionCacheMergeTest {
         val stored = page(start = 0, count = 2, messages = listOf(msg("old-a"), msg("old-b")))
         val incoming = page(start = 4, count = 6, messages = listOf(msg("new-a"), msg("new-b")))
         assertEquals(HistoryCacheWrite.Replace, historyCacheWrite(stored, incoming))
+    }
+
+    @Test
+    fun overlapLengthAndLargePrependPreserveExactSemantics() {
+        val cachedMessages = (40 until 540).map { msg("m$it", created = "c$it") }
+        val cached = page(start = 40, count = 540, messages = cachedMessages)
+        val cleanOlder = (0 until 40).map { msg("m$it", created = "c$it") }
+        val appended = prependOlderPage(
+            cached = cached,
+            older = cleanOlder,
+            remoteCount = 540,
+            serverHasMore = false,
+            requestedOffset = 500,
+        ) as LatestMerge.Appended
+        assertEquals(0, appended.page.startIndex)
+        assertEquals(540, appended.page.messages.size)
+
+        val driftedOlder = cleanOlder.dropLast(1) + msg("m40", created = "c40")
+        assertTrue(
+            prependOlderPage(
+                cached = cached,
+                older = driftedOlder,
+                remoteCount = 540,
+                serverHasMore = false,
+                requestedOffset = 500,
+            ) is LatestMerge.Invalidate,
+        )
+
+        val joined = mergeLatestPage(
+            page(start = 0, count = 4, messages = listOf(msg("a"), msg("b"), msg("c"), msg("d"))),
+            remoteMessages = listOf(msg("b"), msg("c"), msg("d"), msg("e")),
+            remoteCount = 5,
+        ) as LatestMerge.Appended
+        assertEquals(listOf("a", "b", "c", "d", "e"), joined.page.messages.map { it.content })
     }
 
     private fun msg(

@@ -110,6 +110,17 @@ class ChatTaskProjectionTest {
     }
 
     @Test
+    fun fallbackUsesLastValidArgumentsForReplayedCallId() {
+        val call = ChatBubble("call", "assistant", "", stepId = "replayed", toolArgs = "[]")
+        val corrected = call.copy(id = "corrected", toolArgs = "{\"action\":\"wait\",\"task_ids\":[\"current\"]}")
+        val result = ChatBubble("result", "tool", "", toolName = "subagent", stepId = "replayed")
+
+        val projected = collabTasksForTurn(listOf(call, corrected, result, call.copy(id = "invalid-tail")), listOf(task("current")), owner)
+
+        assertEquals(listOf("current"), projected.map { it.id })
+    }
+
+    @Test
     fun failedAndCancelledDelegatesAreNotLabelledAsAllCompleted() {
         assertEquals("子代理 · 1/3 · 1 失败", collabFoldLabel(listOf(task("ok"), task("bad", "failed"), task("stop", "cancelled")), false))
         assertEquals("子代理 · 0/1 · 已结束", collabFoldLabel(listOf(task("stop", "cancelled")), false))

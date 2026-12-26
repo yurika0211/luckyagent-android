@@ -1191,23 +1191,25 @@ private fun HtmlPageView(
     onContentHeight: ((Int) -> Unit)? = null,
     onRenderCrashed: () -> Unit = {},
 ) {
-    val document = remember(
-        source,
-        baseUrl,
-        zoomable,
-        sandboxConfig?.themeTokens,
-        sandboxConfig?.allowExternalImages,
-        sandboxConfig != null,
-    ) {
-        htmlPreviewDocument(
-            source = source,
-            resourceBaseUrl = baseUrl,
-            inline = !zoomable && sandboxConfig == null,
-            themeTokens = sandboxConfig?.themeTokens,
-            allowExternalImages = sandboxConfig?.allowExternalImages == true,
-            enableOpenUiBridge = sandboxConfig != null,
-        )
+    val themeTokens = sandboxConfig?.themeTokens
+    val allowExternalImages = sandboxConfig?.allowExternalImages == true
+    val enableOpenUiBridge = sandboxConfig != null
+    var documentState by remember(source, baseUrl, zoomable, themeTokens, allowExternalImages, enableOpenUiBridge) {
+        mutableStateOf<String?>(null)
     }
+    LaunchedEffect(source, baseUrl, zoomable, themeTokens, allowExternalImages, enableOpenUiBridge) {
+        documentState = withContext(Dispatchers.Default) {
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = baseUrl,
+                inline = !zoomable && !enableOpenUiBridge,
+                themeTokens = themeTokens,
+                allowExternalImages = allowExternalImages,
+                enableOpenUiBridge = enableOpenUiBridge,
+            )
+        }
+    }
+    val document = documentState ?: return
     val currentBase by rememberUpdatedState(baseUrl)
     val currentLoader by rememberUpdatedState(loader)
     val currentSandbox by rememberUpdatedState(sandboxConfig)
@@ -1294,9 +1296,11 @@ private fun HtmlPageView(
         // Hidden means the fullscreen viewer owns this page. Pause the inline
         // instance so two WebViews are not running the same document.
         if (visible) {
-            view.onResume()
-            view.visibility = android.view.View.VISIBLE
-        } else {
+            if (view.visibility != android.view.View.VISIBLE) {
+                view.onResume()
+                view.visibility = android.view.View.VISIBLE
+            }
+        } else if (view.visibility != android.view.View.INVISIBLE) {
             view.onPause()
             view.visibility = android.view.View.INVISIBLE
         }
@@ -1321,6 +1325,8 @@ private fun HtmlPageView(
         onWebViewReady(null)
         view.stopLoading()
         view.onPause()
+        view.removeJavascriptInterface("LuckyHtmlBridge")
+        view.webViewClient = WebViewClient()
         view.destroy()
     })
 }
