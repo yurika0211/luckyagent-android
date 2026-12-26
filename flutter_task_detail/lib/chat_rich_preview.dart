@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'chat_markdown.dart';
 import 'workspace_ui.dart';
 
@@ -228,7 +229,10 @@ class _DocumentBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final text = block['text'] as String? ?? '';
-    final common = theme.textTheme.bodyMedium!;
+    final appearance = CloverAppearance.of(context);
+    final types = appearance.prose;
+    final tones = appearance.tones;
+    final common = types.compact;
     final spans =
         (block['inline'] as List? ?? const []).whereType<Map>().toList();
     Widget prose(TextStyle style) => spans.isEmpty
@@ -238,10 +242,7 @@ class _DocumentBlock extends StatelessWidget {
             style: style,
             open: (link) => action('richLink', '$link'));
     return switch (block['type']) {
-      'heading' => prose(
-          (block['level'] == 1 ? theme.textTheme.headlineSmall! : common)
-              .copyWith(fontWeight: FontWeight.w700),
-        ),
+      'heading' => prose(types.heading(block['level'] as int? ?? 1)),
       'listItem' => Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 8,
@@ -252,8 +253,10 @@ class _DocumentBlock extends StatelessWidget {
         ),
       'code' => DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            color: theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(CloverRadii.chip),
+            color: tones.codeBg,
+            border: Border.all(
+                color: tones.codeBorder, width: CloverRadii.hairline),
           ),
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -261,10 +264,12 @@ class _DocumentBlock extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if ((block['language'] as String? ?? '').isNotEmpty)
-                  Text(block['language'], style: theme.textTheme.labelSmall),
+                  Text(block['language'],
+                      style: theme.textTheme.labelSmall
+                          ?.copyWith(color: tones.codeFg)),
                 SelectableText(
                   text,
-                  style: common.copyWith(fontFamily: 'monospace'),
+                  style: types.code.copyWith(color: tones.codeFg),
                 ),
               ],
             ),
@@ -422,7 +427,7 @@ class _InteractiveCard extends StatelessWidget {
             if (node['type'] == 'Markdown')
               ChatMarkdown(
                 node['text'] as String,
-                style: theme.textTheme.bodyMedium!,
+                style: CloverAppearance.of(context).prose.compact,
               ),
             if (node['type'] == 'Citation')
               node['linked'] == true
@@ -470,7 +475,6 @@ class _ReaderTableState extends State<_ReaderTable> {
 
     String get(List row, int column) =>
         column < row.length ? '${row[column]}' : '';
-    final theme = Theme.of(context);
     final rows = grid.skip(widget.header ? 1 : 0).toList();
     if (sortColumn case final column?) {
       if (column < columns) {
@@ -514,7 +518,7 @@ class _ReaderTableState extends State<_ReaderTable> {
                       constraints: const BoxConstraints(maxWidth: 320),
                       child: ChatMarkdown(
                         get(row, i),
-                        style: theme.textTheme.bodySmall!,
+                        style: CloverAppearance.of(context).prose.compact,
                       ),
                     ),
                   ),

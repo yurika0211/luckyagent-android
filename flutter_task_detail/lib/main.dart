@@ -48,6 +48,8 @@ class TaskDetailHost extends StatefulWidget {
 
 class _TaskDetailHostState extends State<TaskDetailHost> {
   Map? current;
+  Map _themeAppearance = const {};
+  ThemeData _theme = cloverTheme(const {});
   late final overlays =
       _OverlayObserver((visible) => unawaited(send('overlay', visible)));
   bool failed = false;
@@ -169,11 +171,15 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
   Widget build(BuildContext context) {
     final data = current;
     final appearance = data?['appearance'] as Map? ?? const {};
-    final theme = cloverTheme(appearance);
+    if (!mapEquals(_themeAppearance, appearance)) {
+      _themeAppearance = appearance;
+      _theme = cloverTheme(appearance);
+    }
+    final theme = _theme;
     final scale =
         (appearance['fontScale'] as num? ?? 1).clamp(.85, 1.35).toDouble();
     final page = data?['page'];
-    final backdrop = CloverAppearance.fromSnapshot(appearance);
+    final backdrop = theme.extension<CloverAppearance>()!;
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       navigatorObservers: [overlays],
@@ -189,7 +195,8 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
         );
       },
       home: Scaffold(
-        backgroundColor: backdrop.wallpaper ||
+        backgroundColor: data == null ||
+                backdrop.wallpaper ||
                 page == 'navigationRail' ||
                 page == 'navigation'
             ? Colors.transparent

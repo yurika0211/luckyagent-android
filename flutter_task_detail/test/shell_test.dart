@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:task_detail/appearance.dart';
+import 'package:task_detail/clover_mark.dart';
 import 'package:task_detail/main.dart';
 import 'package:task_detail/shell.dart';
 
@@ -141,6 +142,10 @@ void main() {
   });
 
   testWidgets('真实页面快照应用宿主字体、字号、颜色和透明度', (tester) async {
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.light;
+    addTearDown(
+        tester.binding.platformDispatcher.clearPlatformBrightnessTestValue);
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (_) async => null);
@@ -159,6 +164,8 @@ void main() {
             'drawerOpacity': 47,
             'dark': true,
             'primary': 0xff9fce53,
+            'surfaceContainerHigh': 0xff2b2c26,
+            'outlineVariant': 0xff3c3e35,
           },
         }),
       ),
@@ -166,10 +173,39 @@ void main() {
     );
     await tester.pump();
     final context = tester.element(find.text('LuckyAgent'));
-    expect(Theme.of(context).textTheme.bodyMedium?.fontFamily, 'serif');
+    final theme = Theme.of(context);
+    expect(theme.brightness, Brightness.dark);
+    expect(theme.textTheme.bodyMedium?.fontFamily, cloverSans);
+    expect(CloverAppearance.of(context).prose.body.fontFamily, 'serif');
+    expect(theme.colorScheme.surfaceContainerHigh, const Color(0xff2b2c26));
+    expect(theme.colorScheme.outlineVariant, const Color(0xff3c3e35));
+    expect((theme.cardTheme.shape as RoundedRectangleBorder).borderRadius,
+        BorderRadius.circular(CloverRadii.card));
+    expect((theme.dialogTheme.shape as RoundedRectangleBorder).borderRadius,
+        BorderRadius.circular(CloverRadii.sheet));
     expect(MediaQuery.textScalerOf(context).scale(12), 15);
     expect(Theme.of(context).colorScheme.primary, const Color(0xff9fce53));
     expect(CloverAppearance.of(context).drawerOpacity, .47);
     await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('四叶草在允许动效时呼吸，宿主或设备减少动效时停住', (tester) async {
+    Widget page({bool system = false, bool host = false}) => MaterialApp(
+          themeAnimationDuration: Duration.zero,
+          theme: cloverTheme({'reduceMotion': host}),
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: system),
+            child: const Center(child: CloverMark(size: 42, label: '正在连接')),
+          ),
+        );
+    await tester.pumpWidget(page());
+    expect(tester.hasRunningAnimations, isTrue);
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pumpWidget(page(system: true));
+    expect(tester.hasRunningAnimations, isFalse);
+    expect(find.bySemanticsLabel('正在连接'), findsOneWidget);
+    await tester.pumpWidget(page());
+    expect(tester.hasRunningAnimations, isTrue);
+    await tester.pumpWidget(page(host: true));
+    expect(tester.hasRunningAnimations, isFalse);
   });
 }
