@@ -36,7 +36,9 @@ import com.luckyagent.android.data.openui.mergePatch
 import com.luckyagent.android.ui.OpenUiWidgetStateStore
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -440,7 +442,8 @@ class OpenUiSandboxE2ETest {
                         calls += call.operation
                         scope.launch {
                             if (call.confirm("创建文件分享链接", call.paramsJson)) {
-                                delay(31_000)
+                                // Compose's test clock can advance faster than the WebView's wall clock.
+                                withContext(Dispatchers.IO) { delay(31_000) }
                                 call.reply(Result.success("""{"id":"late"}"""))
                             } else {
                                 call.reply(Result.failure(IllegalStateException("cancelled")))
@@ -471,8 +474,10 @@ class OpenUiSandboxE2ETest {
         compose.waitUntil(10_000) { javascript("window.LuckyOpenUi && window.LuckyOpenUi.canSendAction()") == "true" }
         assertEquals("true", javascript(invoke))
         compose.waitUntil(5_000) { compose.onNodeWithText("确认执行").isDisplayed() }
+        val started = android.os.SystemClock.elapsedRealtime()
         compose.onNodeWithText("确认执行").performClick()
-        compose.waitUntil(40_000) { javascript("window.testReply") == "\"late\"" }
+        compose.waitUntil(50_000) { javascript("window.testReply") == "\"late\"" }
+        assertTrue(android.os.SystemClock.elapsedRealtime() - started >= 30_000)
         assertEquals(listOf("createDeliverableLink"), calls.toList())
     }
 
