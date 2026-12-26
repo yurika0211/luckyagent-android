@@ -739,4 +739,37 @@ class HtmlPreviewTest {
             worker.shutdownNow()
         }
     }
+
+    @Test fun editorialBaseCssUsesZeroSpecificityAndPreservesCsp() {
+        val source = "<!doctype html><html><head><style>body{font-size:18px;line-height:1.8}</style></head><body><button>Go</button></body></html>"
+        val inlineDoc = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = true,
+                enableOpenUiBridge = true,
+            ),
+        )
+        assertTrue(inlineDoc.selectFirst("style")!!.data().contains("font-size:18px;line-height:1.8"))
+        val injectedInlineStyle = inlineDoc.select("style").last()!!.data()
+        assertTrue(
+            injectedInlineStyle.contains(
+                ":where(body){font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-variant-numeric:tabular-nums}",
+            ),
+        )
+        assertTrue(injectedInlineStyle.contains(":where(*,::before,::after){box-sizing:border-box}"))
+        assertTrue(injectedInlineStyle.contains(":where(button,input,select,textarea){font:inherit;color:inherit}"))
+        assertTrue(injectedInlineStyle.contains("height:auto!important"))
+
+        val csp = inlineDoc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("worker-src 'none'"))
+        assertTrue(csp.contains("default-src 'none'"))
+        assertTrue(csp.contains("base-uri 'self'"))
+
+        val fullDoc = Jsoup.parse(htmlPreviewDocument(source = source, resourceBaseUrl = "", inline = false))
+        val injectedFullStyle = fullDoc.select("style").last()!!.data()
+        assertTrue(injectedFullStyle.contains(":where(body){font-size:14px;line-height:1.6"))
+        assertFalse(injectedFullStyle.contains("height:auto!important"))
+    }
 }

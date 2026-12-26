@@ -65,12 +65,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
@@ -149,6 +151,43 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonPrimitive
 
 private val IonControlShape = RoundedCornerShape(8.dp)
+
+internal fun shouldRenderOuterNodeHeading(node: OpenUiNode): Boolean = !node.isHtmlSandbox()
+
+internal fun shouldShowTreeStreamingLabel(isStreaming: Boolean, nodes: List<OpenUiNode>): Boolean =
+    isStreaming && nodes.none { it.isHtmlSandbox() }
+
+private fun isImageCreditUrlOrPath(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return true
+    val lower = trimmed.lowercase()
+    return lower.startsWith("http://") ||
+        lower.startsWith("https://") ||
+        lower.startsWith("data:") ||
+        lower.startsWith("file://") ||
+        trimmed.startsWith("/") ||
+        lower.startsWith("workspace/") ||
+        trimmed.contains("://")
+}
+
+internal fun openUiImageFooterText(node: OpenUiNode): String? {
+    val caption = node.props.string("caption")?.trim()?.takeIf { it.isNotEmpty() }
+    val credit = node.props.string("credit")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !isImageCreditUrlOrPath(it) }
+    val parts = listOfNotNull(caption, credit).distinct()
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+@Composable
+private fun openUiSecondaryTextStyle(): TextStyle {
+    val base = MaterialTheme.typography.bodySmall
+    val scale = if (base.fontSize.value > 0f) base.fontSize.value / 12f else 1f
+    return base.copy(
+        fontSize = (13f * scale).sp,
+        lineHeight = (18f * scale).sp,
+    )
+}
 
 internal fun shouldRenderCartesianAxes(kinds: List<String>): Boolean =
     !(kinds.firstOrNull() == "pie" && kinds.size <= 1)
@@ -230,10 +269,10 @@ internal fun OpenUiTree(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        if (isStreaming) {
+        if (shouldShowTreeStreamingLabel(isStreaming, tree.nodes)) {
             Text(
                 "生成中",
-                style = MaterialTheme.typography.labelSmall,
+                style = openUiSecondaryTextStyle(),
                 color = ion.text3,
             )
         }
@@ -254,10 +293,12 @@ internal fun OpenUiTree(
             )
             key(tree.treeId, node.id) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    NodeHeading(node, ion)
+                    if (shouldRenderOuterNodeHeading(node)) {
+                        NodeHeading(node, ion)
+                    }
                     val prompt = node.props.string("prompt") ?: node.props.string("question")
                     if (node.type == "Actions" && !prompt.isNullOrBlank() && prompt != node.heading()) {
-                        Text(prompt, color = ion.text3, style = MaterialTheme.typography.labelSmall)
+                        Text(prompt, color = ion.text3, style = openUiSecondaryTextStyle())
                     }
                     val actionsWaiting = tree.state == "waiting_input" && node.type == "Actions"
                     val body: @Composable () -> Unit = {
@@ -309,14 +350,14 @@ internal fun OpenUiTree(
 @Composable
 private fun NodeHeading(node: OpenUiNode, ion: IonPalette) {
     val title = node.heading()
-    val note = node.caption()
+    val note = if (node.type == "Image") null else node.caption()
     if (title == null && note == null) return
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (title != null) {
             Text(title, color = ion.text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
         }
         if (note != null) {
-            Text(note, color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text(note, color = ion.text3, style = openUiSecondaryTextStyle())
         }
     }
 }
@@ -369,12 +410,11 @@ private fun OpenUiNodeView(
                 headers = imageHeaders,
                 baseUrl = imageBaseUrl,
             )
-            val credit = node.props.string("credit") ?: node.props.string("source")
-            if (alt.isNotBlank() || !credit.isNullOrBlank()) {
+            openUiImageFooterText(node)?.let { footer ->
                 Text(
-                    listOfNotNull(alt.takeIf { it.isNotBlank() }, credit).joinToString(" · "),
+                    footer,
                     color = ion.text3,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = openUiSecondaryTextStyle(),
                 )
             }
         }
@@ -423,9 +463,6 @@ private fun OpenUiNodeView(
             ion = ion,
         )
         "Html", "WebWidget" -> {
-            if (node.heading() != null || node.caption() != null) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(ion.line))
-            }
             val canWrite = active && interactive && !isHistoricalTurn && !inFlightAction && node.canSendSandboxAction()
             val gate = remember(treeId, node) { CardConfirmation() }
             DisposableEffect(gate, canWrite) {
@@ -558,7 +595,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
                             cells.getOrNull(col).orEmpty() + mark,
                             color = if (header && sortColumn == col && sortMode != OpenUiTableSortMode.None) ion.clayEmphasis else if (header) ion.text3 else ion.text,
                             style = when {
-                                header -> MaterialTheme.typography.labelSmall
+                                header -> openUiSecondaryTextStyle()
                                 numeric[col] -> MaterialTheme.typography.bodySmall.tabularDigits()
                                 else -> MaterialTheme.typography.bodySmall
                             },
@@ -588,7 +625,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
                 Text(
                     "其余 $extra 行",
                     color = ion.clayEmphasis,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = openUiSecondaryTextStyle().copy(fontWeight = FontWeight.Medium),
                     modifier = Modifier
                         .padding(top = 12.dp)
                         .clickable { expanded = true },
@@ -597,7 +634,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
                 Text(
                     "仍有 $extra 行未显示",
                     color = ion.text3,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = openUiSecondaryTextStyle(),
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
@@ -635,7 +672,7 @@ private fun OpenUiList(node: OpenUiNode, ion: IonPalette) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(item, color = ion.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     if (!detail.isNullOrBlank() && i in openDetail) {
-                        Text(detail, color = ion.text2, style = MaterialTheme.typography.labelSmall)
+                        Text(detail, color = ion.text2, style = openUiSecondaryTextStyle())
                     }
                 }
             }
@@ -644,13 +681,13 @@ private fun OpenUiList(node: OpenUiNode, ion: IonPalette) {
             Text(
                 "其余 $extra 项",
                 color = ion.clayEmphasis,
-                style = MaterialTheme.typography.labelMedium,
+                style = openUiSecondaryTextStyle().copy(fontWeight = FontWeight.Medium),
                 modifier = Modifier
                     .padding(top = 4.dp)
                     .clickable { expanded = true },
             )
         } else if (extra > 0) {
-            Text("仍有 $extra 项未显示", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text("仍有 $extra 项未显示", color = ion.text3, style = openUiSecondaryTextStyle())
         }
     }
 }
@@ -683,7 +720,7 @@ private fun OpenUiCitation(node: OpenUiNode, ion: IonPalette) {
         Text(
             line,
             color = ion.text2,
-            style = MaterialTheme.typography.labelSmall,
+            style = openUiSecondaryTextStyle(),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -792,7 +829,7 @@ private fun OpenUiChart(
             Text(
                 if (chartPhase == "loading") "正在计算" else chartMessage,
                 color = if (chartPhase == "error") ion.clayEmphasis else ion.text2,
-                style = MaterialTheme.typography.labelSmall,
+                style = openUiSecondaryTextStyle(),
             )
         }
         chartDraft?.takeIf { contract != null && contract.fields.isNotEmpty() && chartPhase != "loading" }?.let { draft ->
@@ -835,7 +872,7 @@ private fun OpenUiChart(
                 Text(
                     readout.orEmpty(),
                     color = ion.clayEmphasis,
-                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
+                    style = openUiSecondaryTextStyle().tabularDigits(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -843,7 +880,7 @@ private fun OpenUiChart(
                 Text(
                     "点击图表元素查看数值",
                     color = ion.text3,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = openUiSecondaryTextStyle(),
                     maxLines = 1,
                 )
             }
@@ -1032,10 +1069,10 @@ private fun ChartParameterDialog(
                 Text(note, color = ion.text2, style = MaterialTheme.typography.bodySmall)
             }
             if (errorMessage.isNotBlank()) {
-                Text(errorMessage, color = ion.clayEmphasis, style = MaterialTheme.typography.labelSmall)
+                Text(errorMessage, color = ion.clayEmphasis, style = openUiSecondaryTextStyle())
             }
             fields.forEach { field ->
-                Text(field.label, color = if (field.agentFilled) ion.clay else ion.text, style = MaterialTheme.typography.labelSmall)
+                Text(field.label, color = if (field.agentFilled) ion.clay else ion.text, style = openUiSecondaryTextStyle())
                 val options = field.optionsFor(field.type)
                 if (options.isEmpty()) {
                     Text(draft.fields[field.id].orEmpty().ifBlank { "未填" }, color = ion.text2, style = MaterialTheme.typography.bodySmall)
@@ -1581,11 +1618,11 @@ private fun OpenUiMap(node: OpenUiNode, ion: IonPalette) {
                 }
             }
             }
-            Text("© OpenStreetMap", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text("© OpenStreetMap", color = ion.text3, style = openUiSecondaryTextStyle())
             Text(
                 "${located.size} 个点 · ${formatCoord(minLat)}–${formatCoord(maxLat)}",
                 color = ion.text3,
-                style = MaterialTheme.typography.labelSmall,
+                style = openUiSecondaryTextStyle(),
             )
         }
         val handler = LocalUriHandler.current
@@ -1609,11 +1646,11 @@ private fun OpenUiMap(node: OpenUiNode, ion: IonPalette) {
             Text(
                 "其余 $extra 个点",
                 color = ion.clayEmphasis,
-                style = MaterialTheme.typography.labelMedium,
+                style = openUiSecondaryTextStyle().copy(fontWeight = FontWeight.Medium),
                 modifier = Modifier.clickable { expanded = true },
             )
         } else if (extra > 0) {
-            Text("仍有 $extra 个点未显示", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text("仍有 $extra 个点未显示", color = ion.text3, style = openUiSecondaryTextStyle())
         }
     }
 }
@@ -1733,7 +1770,7 @@ private fun OpenUiActions(
                                 if (item.hint.isNotBlank()) {
                                     Text(
                                         item.hint,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = openUiSecondaryTextStyle(),
                                         textAlign = TextAlign.Start,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1763,20 +1800,20 @@ private fun OpenUiActions(
                     strokeWidth = 1.5.dp,
                     color = ion.text3,
                 )
-                Text("发送中…", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+                Text("发送中…", color = ion.text3, style = openUiSecondaryTextStyle())
             }
         }
         if (extra > 0 && !expanded) {
             Text(
                 "其余 $extra 项",
                 color = ion.clayEmphasis,
-                style = MaterialTheme.typography.labelMedium,
+                style = openUiSecondaryTextStyle().copy(fontWeight = FontWeight.Medium),
                 modifier = Modifier
                     .padding(top = 4.dp)
                     .clickable { expanded = true },
             )
         } else if (extra > 0) {
-            Text("仍有 $extra 项未显示", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text("仍有 $extra 项未显示", color = ion.text3, style = openUiSecondaryTextStyle())
         }
     }
 }
