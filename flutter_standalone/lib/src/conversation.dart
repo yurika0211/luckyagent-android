@@ -461,17 +461,29 @@ class Conversation extends ChangeNotifier {
     }
   }
 
+  bool hasRecordedUserMessage(Outbound request, {int? baseline}) {
+    final position =
+        baseline ?? (request.id == _active?.id ? _turnBaseline : null);
+    return history
+        .any((message) => _matchesUserHistory(message, request, position));
+  }
+
+  bool _matchesUserHistory(Message message, Outbound request, int? baseline) =>
+      message.role == 'user' &&
+      (message.requestId == request.id ||
+          (message.requestId == null &&
+              baseline != null &&
+              message.position >= baseline &&
+              message.body == request.message));
+
   bool _historyShows(Outbound request, {String? answer, int? baseline}) {
     for (var i = 0; i < history.length; i++) {
       final current = history[i];
-      if (current.role != 'user') continue;
-      if (current.requestId == request.id && answer == null) return true;
-      final matches = current.requestId == request.id ||
-          (current.requestId == null &&
-              baseline != null &&
-              current.position >= baseline &&
-              current.body == request.message);
-      if (!matches || answer == null) continue;
+      if (!_matchesUserHistory(
+          current, request, answer == null ? null : baseline)) {
+        continue;
+      }
+      if (answer == null) return true;
       for (final reply in history.skip(i + 1)) {
         if (reply.role == 'user') break;
         if (reply.role == 'assistant' &&

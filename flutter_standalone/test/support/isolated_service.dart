@@ -51,6 +51,7 @@ class IsolatedService {
   bool cronEnabled = true;
   bool disconnectNext = false;
   bool requireApproval = false;
+  bool sendClientMessageIds = true;
   String? redirectUpgrade;
   Completer<void>? delaySessions;
 
@@ -229,7 +230,7 @@ class IsolatedService {
         messages[session]!.add({
           'role': 'user',
           'content': data['message'],
-          'client_message_id': request,
+          if (sendClientMessageIds) 'client_message_id': request,
         });
         _event(session, run, 'status', {'state': 'running'});
         _event(session, run, 'stream_chunk', {'content': '收到'});

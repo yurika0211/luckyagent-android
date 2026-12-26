@@ -428,14 +428,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     key: ValueKey(
                         message.stableId ?? 'history-${message.position}')),
             for (final turn in conversation.finished) ...[
-              if (!conversation.history
-                  .any((item) => item.requestId == turn.request.id))
+              if (!conversation.hasRecordedUserMessage(turn.request,
+                  baseline: turn.baseline))
                 _row(context, 'user', turn.request.message),
               _row(context, 'assistant', turn.answer),
             ],
             for (final item in pending)
-              if (!conversation.history
-                  .any((message) => message.requestId == item.id))
+              if (!conversation.hasRecordedUserMessage(item))
                 _row(context, 'user', item.message, key: ValueKey(item.id)),
             if (conversation.partial.isNotEmpty)
               _row(context, 'assistant', conversation.partial,
