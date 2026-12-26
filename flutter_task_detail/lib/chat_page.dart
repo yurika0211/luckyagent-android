@@ -1,7 +1,10 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'package:flutter/services.dart';
+
 import 'appearance.dart';
+import 'pet/pet_layer.dart';
 import 'chat_advanced.dart';
 import 'chat_approvals.dart';
 import 'chat_history.dart';
@@ -9,7 +12,9 @@ import 'chat_media.dart';
 import 'workspace_ui.dart';
 
 class ChatPage extends StatefulWidget {
-  const ChatPage({super.key, required this.data, required this.action});
+  const ChatPage(
+      {super.key, required this.data, required this.action, this.petChannel});
+  final MethodChannel? petChannel;
   final Map data;
   final PageAction action;
 
@@ -107,6 +112,33 @@ class _ChatPageState extends State<ChatPage> {
       widget.action(action == 'modelOpen' ? 'modelDismiss' : 'detailDismiss');
   }
 
+  void showApproval(String token) {
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => ValueListenableBuilder<Map>(
+        valueListenable: sheetData,
+        builder: (context, data, _) {
+          final pet = data['pet'] as Map?;
+          final rows = (data['approvals'] as List? ?? const [])
+              .where((row) =>
+                  row['token'] == token && pet?['approvalToken'] == token)
+              .toList();
+          if (rows.isEmpty) {
+            return const SafeArea(child: StateNotice('审批已变化，请返回聊天查看'));
+          }
+          return SafeArea(
+              child: ChatApprovals(
+            rows: rows,
+            hasError: data['approvalsError'] == true,
+            action: widget.action,
+          ));
+        },
+      ),
+    );
+  }
+
   void submit() {
     if (sending != null) return;
     setState(() => sending = ++sequence);
@@ -174,11 +206,26 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ),
       Expanded(
-          child: ChatHistory(
-        data: data['history'] as Map,
-        action: historyAction,
-        thumbnails: data['thumbnails'] as Map? ?? const {},
-      )),
+        child: Stack(fit: StackFit.expand, children: [
+          ChatHistory(
+            data: data['history'] as Map,
+            action: historyAction,
+            thumbnails: data['thumbnails'] as Map? ?? const {},
+          ),
+          if (widget.petChannel != null && data['pet'] is Map)
+            Positioned.fill(
+                child: PetLayer(
+              data: data,
+              channel: widget.petChannel!,
+              action: widget.action,
+              onApproval: showApproval,
+              visible: !searching &&
+                  !attachmentMenu &&
+                  recording.isEmpty &&
+                  (data['richPreview'] as Map?)?['ticket'] == null,
+            )),
+        ]),
+      ),
       if (!searching) ...[
         if (recap.isNotEmpty)
           ConstrainedBox(
