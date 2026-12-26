@@ -180,10 +180,7 @@ internal fun FlutterChatMediaViewer(
                                 onStructuredAction = { action ->
                                     sameCard() && vm.sendOpenUiStructuredAction(action.copy(treeId = tree.treeId))
                                 },
-                                onOpenUiInvoke = { op, paramsJson, callback ->
-                                    val interactive = !bubble.streaming && tree.state != "streaming" && !isHistoricalTurn && vm.chatCurrent(state)
-                                    vm.invokeOpenUiRpc(op, paramsJson, isInteractive = interactive, callback = callback)
-                                },
+                                onOpenUiInvoke = { call -> vm.invokeOpenUiRpc(state, bubble, call) },
                             )
                         }
                         val attachments = when {

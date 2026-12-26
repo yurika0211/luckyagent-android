@@ -37,6 +37,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.luckyagent.android.data.openui.OpenUiAction
+import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
 import com.luckyagent.android.data.openui.parseWebWidgetAction
 import com.luckyagent.android.ui.theme.CloverLightColors
 import com.luckyagent.android.ui.theme.CloverTheme
@@ -181,6 +182,7 @@ internal fun rememberHtmlThemeTokens(): HtmlThemeTokens {
 
 private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
     val themeJson = themeTokens?.toJsonString() ?: "{}"
+    val mutations = JsonArray(OpenUiHostRpcDispatcher.mutationOps.map { JsonPrimitive(it) })
     return """
         (function(){
           if(window.LuckyOpenUi)return;
@@ -194,6 +196,7 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
           var timer=null;
           var invokeSeq=0;
           var pending=window.__luckyOpenUiPending={};
+          var mutations=$mutations;
           function safeParse(raw){
             if(!raw)return null;
             try{return JSON.parse(raw);}catch(e){return null;}
@@ -320,7 +323,10 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
                   return;
                 }
                 var callId='c_'+(++invokeSeq)+'_'+Date.now();
-                var timerId=setTimeout(function(){
+                // A write can wait for a native decision and then an HTTP response.
+                // Only the host can settle it. Discarding a late reply invites duplicate writes.
+                var operation=String(op||'').trim();
+                var timerId=mutations.indexOf(operation)!==-1 ? null : setTimeout(function(){
                   var entry=pending[callId];
                   if(!entry)return;
                   delete pending[callId];
@@ -328,7 +334,7 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
                 },30000);
                 pending[callId]={resolve:resolve,reject:reject,timer:timerId};
                 try{
-                  window.LuckyOpenUiBridge.invoke(callId,String(op||''),paramsJson);
+                  window.LuckyOpenUiBridge.invoke(callId,operation,paramsJson);
                 }catch(e){
                   if(pending[callId]){
                     delete pending[callId];
@@ -595,6 +601,10 @@ internal class LuckyOpenUiBridge(
         }
         val dispatch = Runnable {
             try {
+                if (OpenUiHostRpcDispatcher.isMutationOperation(operation) && !canSendActionCheck()) {
+                    reply(Result.failure(IllegalStateException(blockReason() ?: "当前卡片不可操作")))
+                    return@Runnable
+                }
                 handler(operation, rawParams, reply)
             } catch (t: Throwable) {
                 reply(Result.failure(t))
@@ -645,7 +655,7 @@ internal class LuckyOpenUiBridge(
         val result = AtomicBoolean(false)
         val posted = postToMain {
             try {
-                result.set(onAction(action))
+                result.set(canSendActionCheck() && onAction(action))
             } finally {
                 dispatching.set(false)
                 latch.countDown()

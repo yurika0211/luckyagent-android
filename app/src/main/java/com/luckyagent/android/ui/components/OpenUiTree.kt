@@ -28,7 +28,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,6 +40,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,6 +74,9 @@ import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import com.luckyagent.android.data.openui.OpenUiDelta
+import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
+import com.luckyagent.android.ui.OpenUiHostCall
+import kotlinx.coroutines.CompletableDeferred
 import com.luckyagent.android.data.openui.OpenUiNode
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiActionItem
@@ -186,7 +193,7 @@ internal fun openUiActionsAreChips(node: OpenUiNode, allItems: List<OpenUiAction
 }
 
 @Composable
-fun OpenUiTree(
+internal fun OpenUiTree(
     tree: OpenUiDelta,
     interactive: Boolean,
     onAction: (widgetId: String, label: String) -> Unit = { _, _ -> },
@@ -210,7 +217,7 @@ fun OpenUiTree(
     readWidgetState: (widgetId: String) -> String? = { null },
     writeWidgetState: (widgetId: String, stateJson: String) -> Boolean = { _, _ -> true },
     onStructuredAction: (OpenUiAction) -> Boolean = { false },
-    onOpenUiInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
+    onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
 ) {
     if (tree.nodes.isEmpty()) return
     val ion = ionPalette(CloverTheme.isDark)
@@ -333,7 +340,7 @@ private fun OpenUiNodeView(
     readWidgetState: (widgetId: String) -> String? = { null },
     writeWidgetState: (widgetId: String, stateJson: String) -> Boolean = { _, _ -> true },
     onStructuredAction: (OpenUiAction) -> Boolean = { false },
-    onOpenUiInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
+    onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
 ) {
     when (node.type) {
         "Table" -> OpenUiTable(node, ion)
@@ -400,6 +407,22 @@ private fun OpenUiNodeView(
             if (node.heading() != null || node.caption() != null) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(ion.line))
             }
+            val canWrite = active && interactive && !isHistoricalTurn && !inFlightAction && node.canSendSandboxAction()
+            val gate = remember(treeId, node) { CardConfirmation() }
+            DisposableEffect(gate, canWrite) {
+                gate.active = canWrite
+                onDispose {
+                    gate.active = false
+                    gate.decide(false)
+                }
+            }
+            fun invokeHost(op: String, params: String, reply: (Result<String>) -> Unit) {
+                if (onOpenUiInvoke == null) {
+                    reply(Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
+                    return
+                }
+                onOpenUiInvoke(OpenUiHostCall(node, op, params, gate::confirm, reply))
+            }
             OpenUiHtmlSandbox(
                 treeId = treeId,
                 nodeId = node.id,
@@ -409,7 +432,7 @@ private fun OpenUiNodeView(
                 dataPatch = node.htmlDataPatch(),
                 initialState = node.htmlInitialState(),
                 allowExternalImages = node.htmlAllowExternalImages(),
-                canSendAction = interactive && !isHistoricalTurn && !inFlightAction && node.canSendSandboxAction(),
+                canSendAction = canWrite,
                 active = active,
                 streaming = streaming,
                 actionBlockReason = actionBlockReason,
@@ -417,13 +440,63 @@ private fun OpenUiNodeView(
                 readWidgetState = readWidgetState,
                 writeWidgetState = writeWidgetState,
                 onStructuredAction = { action ->
-                    onStructuredAction(action.copy(treeId = treeId.ifBlank { action.treeId }))
+                    if (OpenUiHostRpcDispatcher.isDeterministicAction(action)) {
+                        if (onOpenUiInvoke == null || !canWrite || action.widgetId != node.id) {
+                            false
+                        } else {
+                            invokeHost(action.operation, OpenUiHostRpcDispatcher.actionParams(action).toString()) { result ->
+                                result.onFailure { onNotice(it.message ?: "操作失败") }
+                            }
+                            true
+                        }
+                    } else {
+                        onStructuredAction(action.copy(treeId = treeId.ifBlank { action.treeId }))
+                    }
                 },
                 onNotice = onNotice,
-                onOpenUiInvoke = onOpenUiInvoke,
+                onOpenUiInvoke = ::invokeHost,
             )
+            gate.pending?.let { prompt ->
+                AlertDialog(
+                    onDismissRequest = { gate.decide(false) },
+                    title = { Text(prompt.title) },
+                    text = {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                            Text("卡片请求在已连接的电脑上执行以下操作。")
+                            Text(prompt.details, style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(enabled = canWrite, onClick = { gate.decide(true) }) { Text("确认执行") }
+                    },
+                    dismissButton = { TextButton(onClick = { gate.decide(false) }) { Text("取消") } },
+                )
+            }
         }
         else -> {}
+    }
+}
+
+private class CardConfirmation {
+    class Prompt(val title: String, val details: String, val result: CompletableDeferred<Boolean>)
+
+    var active = false
+    var pending by mutableStateOf<Prompt?>(null)
+        private set
+
+    suspend fun confirm(title: String, details: String): Boolean {
+        if (!active || pending != null) return false
+        val prompt = Prompt(title, details, CompletableDeferred())
+        pending = prompt
+        return try {
+            prompt.result.await() && active
+        } finally {
+            if (pending === prompt) pending = null
+        }
+    }
+
+    fun decide(approved: Boolean) {
+        pending?.result?.complete(approved && active)
     }
 }
 

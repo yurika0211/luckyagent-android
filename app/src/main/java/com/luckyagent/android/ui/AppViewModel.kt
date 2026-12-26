@@ -93,6 +93,8 @@ import com.luckyagent.android.data.api.TaskOrigin
 import com.luckyagent.android.data.api.TaskSummary
 import com.luckyagent.android.data.api.executionSession
 import com.luckyagent.android.data.api.isTerminalTaskStatus
+import com.luckyagent.android.ui.components.deliverableStoredName
+import com.luckyagent.android.ui.components.resolveDeliverableShareLink
 import com.luckyagent.android.ui.screens.matchesChat
 import com.luckyagent.android.ui.screens.SessionCardKind
 import com.luckyagent.android.ui.screens.dismissedWorkCardIds
@@ -695,6 +697,7 @@ class AppViewModel(
     private val activeRuns = mutableMapOf<String, LinkedHashMap<String, ActiveRun>>()
     private val foregroundRequestIds = mutableMapOf<String, String>()
     private val openUiActionRequestIds = mutableMapOf<String, OpenUiActionRequest>()
+    private val hostCalls = OpenUiHostCalls()
     private var appInForeground = false
     private var updateDownloadJob: Job? = null
     private var attachmentNoticeJob: Job? = null
@@ -1035,43 +1038,47 @@ class AppViewModel(
     }
 
     fun resolveApproval(approval: PendingApproval, decision: String, input: String = "") {
+        viewModelScope.launch { submitApproval(approval, decision, input) }
+    }
+
+    private suspend fun submitApproval(approval: PendingApproval, decision: String, input: String): Result<Unit> {
         val origin = _ui.value
+        val stale = Result.failure<Unit>(IllegalStateException("审批已失效或正在处理"))
         if (!approvalConnectionMatches(origin) ||
             origin.pendingApprovals.singleOrNull { it.id == approval.id } != approval ||
             approval.options.count { it.id.isNotBlank() && it.id == decision } != 1
-        ) return
+        ) return stale
         val generation = settlingApprovals.generation
-        if (!settlingApprovals.begin(approval.id)) return
+        if (!settlingApprovals.begin(approval.id)) return stale
         approvalRevision++
         _ui.update { it.copy(approvalsError = null, pendingApprovals = it.pendingApprovals.filterNot { item -> item.id == approval.id }) }
-        viewModelScope.launch {
-            var deferredConfirmation = false
-            try {
-                if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@launch
-                val sent = container.wsClient.sendApprovalResponse(
-                    sessionId = approval.sessionId?.takeIf { it.isNotBlank() } ?: origin.settings.sessionId.ifBlank { "android-main" },
-                    requestId = approval.id,
-                    provider = approval.provider,
-                    decision = decision,
-                    input = input,
-                    origin = origin.settings,
-                )
-                val failure = if (sent) null else container.api.resolveApproval(approval, decision, input, origin.settings).exceptionOrNull()
-                if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@launch
-                if (failure == null) {
-                    settlingApprovals.awaitConfirmation(approval.id)
-                    deferredConfirmation = true
-                    refreshApprovalsInternal()
-                } else {
-                    approvalRevision++
-                    _ui.update {
-                        if (it.pendingApprovals.any { item -> item.id == approval.id }) it
-                        else it.copy(pendingApprovals = listOf(approval) + it.pendingApprovals, approvalsError = "审批处理失败")
-                    }
+        var deferredConfirmation = false
+        try {
+            if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return stale
+            val sent = container.wsClient.sendApprovalResponse(
+                sessionId = approval.sessionId?.takeIf { it.isNotBlank() } ?: origin.settings.sessionId.ifBlank { "android-main" },
+                requestId = approval.id,
+                provider = approval.provider,
+                decision = decision,
+                input = input,
+                origin = origin.settings,
+            )
+            val result = if (sent) Result.success(Unit) else container.api.resolveApproval(approval, decision, input, origin.settings)
+            if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return stale
+            if (result.isSuccess) {
+                settlingApprovals.awaitConfirmation(approval.id)
+                deferredConfirmation = true
+                refreshApprovalsInternal()
+            } else {
+                approvalRevision++
+                _ui.update {
+                    if (it.pendingApprovals.any { item -> item.id == approval.id }) it
+                    else it.copy(pendingApprovals = listOf(approval) + it.pendingApprovals, approvalsError = "审批处理失败")
                 }
-            } finally {
-                if (generation == settlingApprovals.generation && !deferredConfirmation) settlingApprovals.complete(approval.id)
             }
+            return result
+        } finally {
+            if (generation == settlingApprovals.generation && !deferredConfirmation) settlingApprovals.complete(approval.id)
         }
     }
 
@@ -3439,28 +3446,8 @@ class AppViewModel(
     }
 
     fun sendOpenUiStructuredAction(action: OpenUiAction): Boolean {
-        if (classifyOpenUiStructuredAction(action) == OpenUiStructuredActionRoute.DeterministicHost) {
-            val origin = _ui.value
-            if (isStandaloneConnection()) {
-                showSnackbar("独立模式不支持宿主机操作")
-                return false
-            }
-            if (!taskConnectionMatches(origin)) return false
-            val backend = openUiHostBackendFor(origin)
-            viewModelScope.launch {
-                val res = OpenUiHostRpcDispatcher.dispatchAction(
-                    action = action,
-                    isInteractive = true,
-                    backend = backend,
-                )
-                if (!taskConnectionMatches(origin)) return@launch
-                res.onFailure { error ->
-                    if (error is CancellationException) throw error
-                    showSnackbar("操作失败 · ${error.message ?: "请重试"}")
-                }
-            }
-            return true
-        }
+        // Host actions require the bound native confirmation path in OpenUiTree.
+        if (OpenUiHostRpcDispatcher.isDeterministicAction(action)) return false
         if (action.treeId.isBlank() || action.widgetId.isBlank()) return false
         if (action.treeId in _ui.value.openUiInFlightTreeIds) return false
         val sessionId = currentSessionId()
@@ -3503,7 +3490,7 @@ class AppViewModel(
             )
         },
         isTaskCurrent = { taskConnectionMatches(origin) },
-        isApprovalCurrent = { approvalConnectionMatches(origin) },
+        submitApproval = ::submitApproval,
         currentSessionIdProvider = { origin.settings.sessionId.ifBlank { currentSessionId() } },
         onSwitchModelSuccess = { kind, model ->
             showSnackbar("${modelKindLabel(kind)}模型已切换：$model")
@@ -3549,12 +3536,6 @@ class AppViewModel(
             showSnackbar("$platform 已停止")
             refreshGateways()
         },
-        onResolveApprovalSuccess = { approvalId ->
-            _ui.update { state ->
-                state.copy(pendingApprovals = state.pendingApprovals.filterNot { it.id == approvalId })
-            }
-            viewModelScope.launch { refreshApprovalsInternal() }
-        },
         onCompactSessionSuccess = { targetId, result ->
             val title = origin.sessions.firstOrNull { it.id == targetId }?.title?.takeIf { it.isNotBlank() } ?: targetId
             showSnackbar(compactResultLine(title, result))
@@ -3575,37 +3556,25 @@ class AppViewModel(
         },
     )
 
-    fun invokeOpenUiRpc(
-        op: String,
-        paramsJson: String,
-        isInteractive: Boolean,
-        callback: (Result<String>) -> Unit,
-    ) {
-        val origin = _ui.value
+    internal fun invokeOpenUiRpc(origin: AppUiState, bubble: ChatBubble, call: OpenUiHostCall) {
         val blocked = openUiRpcBlockReason(
             isStandalone = isStandaloneConnection(),
             apiBaseBlank = origin.settings.apiBase.isBlank(),
-            connectionMatches = taskConnectionMatches(origin),
-            op = op,
-            isInteractive = isInteractive,
+            connectionMatches = chatCurrent(origin),
+            op = call.operation,
+            isInteractive = origin.validCard(bubble, call.node, write = true),
         )
         if (blocked != null) {
-            callback(Result.failure(blocked))
+            call.reply(Result.failure(blocked))
             return
         }
-        val backend = openUiHostBackendFor(origin)
         viewModelScope.launch {
-            val result = OpenUiHostRpcDispatcher.dispatch(
-                op = op,
-                paramsJson = paramsJson,
-                isInteractive = isInteractive,
-                backend = backend,
+            val result = hostCalls.execute(
+                origin, bubble, call,
+                current = { _ui.value.takeIf { chatCurrent(origin) && !isStandaloneConnection() } },
+                backend = { openUiHostBackendFor(origin) },
             )
-            if (!taskConnectionMatches(origin)) {
-                callback(Result.failure(IllegalStateException("连接已切换")))
-                return@launch
-            }
-            callback(result)
+            call.reply(result)
         }
     }
 
@@ -8310,7 +8279,9 @@ internal fun createOpenUiHostBackend(
     downloadAttachment: suspend (MediaAttachment, ClientSettings) -> Result<AttachmentDownload>,
     downloadDeliverableBundle: suspend (List<String>, String, ClientSettings) -> Result<AttachmentDownload>,
     isTaskCurrent: () -> Boolean = { true },
-    isApprovalCurrent: () -> Boolean = isTaskCurrent,
+    submitApproval: suspend (PendingApproval, String, String) -> Result<Unit> = { _, _, _ ->
+        Result.failure(IllegalStateException("当前没有可用的审批入口"))
+    },
     currentSessionIdProvider: () -> String = { origin.settings.sessionId.ifBlank { "android-main" } },
     onSwitchModelSuccess: (kind: String, model: String) -> Unit = { _, _ -> },
     onSetModelEffortSuccess: (ModelEffortResponse) -> Unit = {},
@@ -8319,7 +8290,6 @@ internal fun createOpenUiHostBackend(
     onSetSkillEnabledSuccess: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
     onStartGatewaySuccess: (platform: String) -> Unit = {},
     onStopGatewaySuccess: (platform: String) -> Unit = {},
-    onResolveApprovalSuccess: (approvalId: String) -> Unit = {},
     onCompactSessionSuccess: (targetId: String, CompactSessionResult) -> Unit = { _, _ -> },
     onAttachmentDownloaded: (AttachmentDownload, mimeType: String?) -> Unit = { _, _ -> },
 ): OpenUiHostBackend = object : OpenUiHostBackend {
@@ -8476,10 +8446,10 @@ internal fun createOpenUiHostBackend(
         decision: String,
         input: String,
     ): Result<JsonElement> {
-        val approval = origin.pendingApprovals.firstOrNull { it.id == approvalId }
-            ?: PendingApproval(provider = provider, id = approvalId)
-        return api.resolveApproval(approval, decision, input, settings).map {
-            if (isApprovalCurrent()) onResolveApprovalSuccess(approvalId)
+        val choice = OpenUiHostRpcDispatcher.ApprovalChoice(provider, approvalId, decision, input)
+        val approval = origin.openUiApproval(choice)
+            ?: return Result.failure(IllegalStateException("审批已失效，请在聊天页确认"))
+        return submitApproval(approval, decision, input).map {
             buildJsonObject {
                 put("ok", true)
                 put("provider", approval.provider)
@@ -8517,7 +8487,7 @@ internal fun createOpenUiHostBackend(
                 matchedEntry?.fileUrl?.takeIf { it.isNotBlank() }
                     ?: matchedEntry?.filePath?.let { artifactDescriptorFor(it, settings.apiBase)?.fileUrl }
             }
-        if (resolvedUrl.isNullOrBlank()) {
+        if (resolvedUrl.isNullOrBlank() || deliverableStoredName(resolvedUrl, settings.apiBase) == null) {
             return Result.failure(IllegalArgumentException("未找到可下载的交付物地址"))
         }
         val resolvedFileName = fileName?.trim()?.takeIf { it.isNotEmpty() }
@@ -8539,8 +8509,11 @@ internal fun createOpenUiHostBackend(
     }
 
     override suspend fun createDeliverableLink(deliverable: String, ttlSeconds: Long?): Result<JsonElement> =
-        api.createDeliverableLink(deliverable, ttlSeconds, settings)
-            .map { OpenUiRpcJson.encodeToJsonElement(it) }
+        api.createDeliverableLink(deliverable, ttlSeconds, settings).mapCatching { response ->
+            val link = resolveDeliverableShareLink(response, settings.apiBase)
+                ?: error("返回的分享链接无效")
+            OpenUiRpcJson.encodeToJsonElement(response.copy(url = link.url, token = link.token))
+        }
 
     override suspend fun revokeDeliverableLink(token: String): Result<JsonElement> =
         api.revokeDeliverableLink(token, settings).map {

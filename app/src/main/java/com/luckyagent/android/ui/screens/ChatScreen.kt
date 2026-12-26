@@ -277,6 +277,7 @@ import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.FileDeliveryBundleBar
 import com.luckyagent.android.ui.components.FileDeliveryCard
 import com.luckyagent.android.ui.components.MarkdownText
+import com.luckyagent.android.ui.OpenUiHostCall
 import com.luckyagent.android.ui.components.OpenUiTree
 import com.luckyagent.android.ui.components.bundleDeliverableTargets
 import com.luckyagent.android.ui.components.shouldHideRawFileSendToolOutput
@@ -2232,11 +2233,7 @@ private fun ChatConversation(
                                     vm.writeOpenUiWidgetState(treeId, widgetId, stateJson, sessionId)
                                 },
                                 onOpenUiStructuredAction = vm::sendOpenUiStructuredAction,
-                                onOpenUiInvoke = { op, paramsJson, callback ->
-                                    val isHistorical = item.bubble.id in historicalOpenUiIds
-                                    val interactive = !item.bubble.streaming && item.bubble.openUi?.state != "streaming" && !isHistorical
-                                    vm.invokeOpenUiRpc(op, paramsJson, isInteractive = interactive, callback = callback)
-                                },
+                                onOpenUiInvoke = { call -> vm.invokeOpenUiRpc(state, item.bubble, call) },
                                 onCreateShareLink = vm::createDeliverableShareLink,
                                 onRevokeShareLink = vm::revokeDeliverableShareLink,
                                 onBundleDownload = { targets, onDone ->
@@ -3086,7 +3083,7 @@ internal fun BubbleRow(
     onReadOpenUiWidgetState: (treeId: String, widgetId: String) -> String? = { _, _ -> null },
     onWriteOpenUiWidgetState: (treeId: String, widgetId: String, stateJson: String) -> Boolean = { _, _, _ -> true },
     onOpenUiStructuredAction: (OpenUiAction) -> Boolean = { false },
-    onOpenUiInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
+    onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
     onCreateShareLink: ((deliverable: String, ttlSeconds: Long?, onResult: (Result<DeliverableLinkResponse>) -> Unit) -> Unit)? = null,
     onRevokeShareLink: ((token: String, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
     onBundleDownload: ((deliverables: List<String>, onDone: () -> Unit) -> Unit)? = null,

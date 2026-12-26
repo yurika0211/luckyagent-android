@@ -170,16 +170,26 @@ object OpenUiHostRpcDispatcher {
         if (trimmedOp in mutationOps && !isInteractive) {
             return Result.failure(IllegalArgumentException("非交互状态下禁止执行变更操作: $trimmedOp"))
         }
-        val mergedParams = buildJsonObject {
-            action.values.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
-            (action.payload as? JsonObject)?.forEach { (k, v) ->
-                if (v !is JsonNull) put(k, v)
-            }
-        }
-        return dispatchParams(trimmedOp, mergedParams, backend).map { it.toString() }
+        return dispatchParams(trimmedOp, actionParams(action), backend).map { it.toString() }
     }
 
-    private fun parseParamsObject(paramsJson: String): Result<JsonObject> {
+    internal fun actionParams(action: OpenUiAction): JsonObject = buildJsonObject {
+        action.values.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+        (action.payload as? JsonObject)?.forEach { (k, v) ->
+            if (v !is JsonNull) put(k, v)
+        }
+    }
+
+    internal data class ApprovalChoice(val provider: String, val id: String, val decision: String, val input: String)
+
+    internal fun approvalChoice(params: JsonObject) = ApprovalChoice(
+        provider = optionalString(params, "provider") ?: "runtime",
+        id = requireString(params, "approval_id", "approvalId", "id", label = "approval_id"),
+        decision = requireString(params, "decision", label = "decision"),
+        input = optionalRawString(params, "input") ?: "",
+    )
+
+    internal fun parseParamsObject(paramsJson: String): Result<JsonObject> {
         val raw = paramsJson.trim()
         if (raw.isEmpty()) return Result.success(JsonObject(emptyMap()))
         return try {
@@ -281,19 +291,17 @@ object OpenUiHostRpcDispatcher {
             "stopGateway" -> backend.stopGateway(
                 platform = requireString(params, "platform", "name", label = "platform"),
             )
-            "resolveApproval" -> backend.resolveApproval(
-                provider = optionalString(params, "provider") ?: "runtime",
-                approvalId = requireString(params, "approval_id", "approvalId", "id", label = "approval_id"),
-                decision = requireString(params, "decision", label = "decision"),
-                input = optionalRawString(params, "input") ?: "",
-            )
+            "resolveApproval" -> approvalChoice(params).let {
+                backend.resolveApproval(it.provider, it.id, it.decision, it.input)
+            }
             "compactSession" -> backend.compactSession(
                 sessionId = optionalString(params, "session_id", "sessionId"),
                 forceLocal = optionalBoolean(params, "force_local", "forceLocal") ?: false,
             )
             "downloadDeliverable" -> {
                 val fileUrl = optionalString(params, "file_url", "fileUrl", "url")
-                val deliverable = optionalString(params, "id", "deliverable", "file_path", "path") ?: fileUrl.orEmpty()
+                val deliverable = optionalString(params, "deliverable_id", "deliverableId", "id", "deliverable", "file_path", "path")
+                    ?: fileUrl.orEmpty()
                 if (deliverable.isBlank() && fileUrl.isNullOrBlank()) {
                     throw IllegalArgumentException("deliverable 或 file_url 不能为空")
                 }
@@ -305,7 +313,7 @@ object OpenUiHostRpcDispatcher {
                 )
             }
             "createDeliverableLink" -> backend.createDeliverableLink(
-                deliverable = requireString(params, "deliverable", "id", "path", label = "deliverable"),
+                deliverable = requireString(params, "deliverable_id", "deliverableId", "deliverable", "id", "path", label = "deliverable"),
                 ttlSeconds = optionalLong(params, "ttl_seconds", "ttlSeconds"),
             )
             "revokeDeliverableLink" -> backend.revokeDeliverableLink(
