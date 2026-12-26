@@ -197,6 +197,8 @@ gradle wrapper --gradle-version 8.11.1
 
 无 Android Studio / SDK 的机器只能改源码；编译请在装好 SDK 的环境或 CI 进行。
 
+日常手机验收使用 [QA APK 构建与安装](docs/qa-apk.md)。
+
 ## 目录
 
 ```text
