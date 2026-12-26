@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.ui.theme.DEFAULT_FONT_FAMILY
 import com.luckyagent.android.ui.theme.normalizeThemeMode
 import com.luckyagent.android.ui.util.ReadCursor
 import com.luckyagent.android.ui.util.ScrollAnchor
@@ -72,8 +73,8 @@ data class ClientSettings(
     val recapOpacity: Int = 100,
     /** App text scale, persisted locally and applied to the Material typography. */
     val fontScale: Float = 1.0f,
-    /** `serif` uses Noto Serif CJK, `mono` uses Monospace, `sans` uses Noto Sans CJK. */
-    val fontFamily: String = "sans",
+    /** `wenkai` uses bundled WenKai, `serif` uses Noto Serif CJK, `sans` uses Noto Sans CJK, `mono` uses Monospace. */
+    val fontFamily: String = DEFAULT_FONT_FAMILY,
     /** "system", "light", or "dark". */
     val themeMode: String = "system",
     /** `runtime` keeps the computer connection. `standalone` talks to a model URL on the phone. */
@@ -690,7 +691,7 @@ class SettingsRepository internal constructor(
 }
 
 internal fun normalizeFontFamily(raw: String?): String =
-    raw?.trim()?.lowercase()?.let { if (it in setOf("serif", "mono")) it else "sans" } ?: "sans"
+    com.luckyagent.android.ui.theme.normalizeFontFamily(raw)
 
 internal fun readThemeModeFromPrefs(prefs: SharedPreferences): String =
     normalizeThemeMode(prefs.getString(SettingsRepository.KEY_THEME_MODE, "system"))

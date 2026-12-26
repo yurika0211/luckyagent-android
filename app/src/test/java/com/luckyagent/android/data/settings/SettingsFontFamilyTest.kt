@@ -53,30 +53,55 @@ class SettingsFontFamilyTest {
     }
 
     @Test
-    fun normalizeFontFamilySupportsSansSerifMonoAndFallbacksUnknownToSans() {
+    fun normalizeFontFamilySupportsWenKaiSansSerifMonoAndFallbacksUnknownToWenKai() {
+        assertEquals("wenkai", normalizeFontFamily("wenkai"))
+        assertEquals("wenkai", normalizeFontFamily(" WENKAI "))
         assertEquals("sans", normalizeFontFamily("sans"))
         assertEquals("sans", normalizeFontFamily(" SANS "))
+        assertEquals("serif", normalizeFontFamily("serif"))
         assertEquals("serif", normalizeFontFamily("SERIF"))
+        assertEquals("mono", normalizeFontFamily("mono"))
         assertEquals("mono", normalizeFontFamily(" Mono "))
-        assertEquals("sans", normalizeFontFamily("comic-sans"))
-        assertEquals("sans", normalizeFontFamily(""))
-        assertEquals("sans", normalizeFontFamily(null))
+        assertEquals("wenkai", normalizeFontFamily("comic-sans"))
+        assertEquals("wenkai", normalizeFontFamily(""))
+        assertEquals("wenkai", normalizeFontFamily(null))
     }
 
     @Test
-    fun settingsRepositoryPersistsAndReloadsMonoFontFamily() = runBlocking {
+    fun settingsRepositoryDefaultsToWenKaiAndPersistsFontFamiliesAcrossReload() = runBlocking {
         val prefs = InMemoryPrefs()
         val repo = openSettings(prefs)
-        assertEquals("sans", repo.snapshot().fontFamily)
+        assertEquals("wenkai", repo.snapshot().fontFamily)
 
         repo.update { it.copy(fontFamily = " MONO ") }
         assertEquals("mono", repo.snapshot().fontFamily)
 
-        val reloaded = openSettings(prefs)
-        assertEquals("mono", reloaded.snapshot().fontFamily)
+        val reloadedMono = openSettings(prefs)
+        assertEquals("mono", reloadedMono.snapshot().fontFamily)
 
-        reloaded.update { it.copy(fontFamily = "invalid-font") }
-        assertEquals("sans", reloaded.snapshot().fontFamily)
+        reloadedMono.update { it.copy(fontFamily = " SERIF ") }
+        assertEquals("serif", reloadedMono.snapshot().fontFamily)
+
+        val reloadedSerif = openSettings(prefs)
+        assertEquals("serif", reloadedSerif.snapshot().fontFamily)
+
+        reloadedSerif.update { it.copy(fontFamily = " WENKAI ") }
+        assertEquals("wenkai", reloadedSerif.snapshot().fontFamily)
+
+        val reloadedWenKai = openSettings(prefs)
+        assertEquals("wenkai", reloadedWenKai.snapshot().fontFamily)
+
+        reloadedWenKai.update { it.copy(fontFamily = " SANS ") }
+        assertEquals("sans", reloadedWenKai.snapshot().fontFamily)
+
+        val reloadedSans = openSettings(prefs)
+        assertEquals("sans", reloadedSans.snapshot().fontFamily)
+
+        reloadedSans.update { it.copy(fontFamily = "invalid-font") }
+        assertEquals("wenkai", reloadedSans.snapshot().fontFamily)
+
+        val reloadedFallback = openSettings(prefs)
+        assertEquals("wenkai", reloadedFallback.snapshot().fontFamily)
     }
 
     private suspend fun openSettings(prefs: SharedPreferences): SettingsRepository =

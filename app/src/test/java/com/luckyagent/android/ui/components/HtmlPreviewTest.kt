@@ -1,5 +1,13 @@
 package com.luckyagent.android.ui.components
 
+import com.luckyagent.android.R
+import com.luckyagent.android.ui.theme.FONT_FAMILY_MONO
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SERIF
+import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -771,5 +779,136 @@ class HtmlPreviewTest {
         val injectedFullStyle = fullDoc.select("style").last()!!.data()
         assertTrue(injectedFullStyle.contains(":where(body){font-size:14px;line-height:1.6"))
         assertFalse(injectedFullStyle.contains("height:auto!important"))
+    }
+
+    @Test fun parseBundledFontResourceIdResolvesKnownFontsAndRejectsUnsafeUrls() {
+        assertEquals(R.font.clover_wenkai_regular, parseBundledFontResourceId(HTML_FONT_REGULAR_URL))
+        assertEquals(R.font.clover_wenkai_medium, parseBundledFontResourceId(HTML_FONT_MEDIUM_URL))
+
+        listOf(
+            // Path traversal and encoded traversal
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/../_lucky_fonts/clover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/%2e%2e/_lucky_fonts/clover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/%2E%2E/_lucky_fonts/clover_wenkai_medium.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/./clover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts\\clover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts%5cclover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts%2fclover_wenkai_regular.ttf",
+            // Wrong origin / scheme / port
+            "http://html-preview.luckyagent.invalid/_lucky_fonts/clover_wenkai_regular.ttf",
+            "https://html-preview.luckyagent.invalid:444/_lucky_fonts/clover_wenkai_regular.ttf",
+            "https://evil.test/_lucky_fonts/clover_wenkai_regular.ttf",
+            // Userinfo
+            "https://user@html-preview.luckyagent.invalid/_lucky_fonts/clover_wenkai_regular.ttf",
+            "https://user:pass@html-preview.luckyagent.invalid/_lucky_fonts/clover_wenkai_medium.ttf",
+            // Query / fragment smuggling
+            "${HTML_FONT_REGULAR_URL}?v=1",
+            "${HTML_FONT_REGULAR_URL}?",
+            "${HTML_FONT_MEDIUM_URL}#frag",
+            // Unknown or extra path segments
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/unknown.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/",
+            "${HTML_PREVIEW_ORIGIN}other/clover_wenkai_regular.ttf",
+            "${HTML_FONT_REGULAR_URL}/extra",
+            " $HTML_FONT_REGULAR_URL",
+            "",
+        ).forEach { invalid ->
+            assertNull("Expected null for $invalid", parseBundledFontResourceId(invalid))
+        }
+    }
+
+    private fun sampleThemeTokens(fontFamily: String = FONT_FAMILY_WENKAI) = HtmlThemeTokens(
+        isDark = false,
+        bg = "#F7F6F1",
+        surface = "#FFFFFF",
+        surfaceAlt = "#EFECE3",
+        text = "#1E2019",
+        textSecondary = "#595D4F",
+        textMuted = "#8A8E80",
+        border = "#DDDAD0",
+        borderStrong = "#B7B3A6",
+        accent = "#5D8A2F",
+        onAccent = "#FFFFFF",
+        accentSoft = "#E6F0D8",
+        clay = "#C96A4B",
+        onClay = "#FFFFFF",
+        success = "#2E7D32",
+        warning = "#ED6C02",
+        danger = "#D32F2F",
+        info = "#0288D1",
+        series = listOf("#C96A4B"),
+        fontFamily = fontFamily,
+    )
+
+    @Test fun htmlPreviewDocumentWithWenkaiInjectsFontFaceTokensAndPreservesCsp() {
+        val tokens = sampleThemeTokens(FONT_FAMILY_WENKAI)
+        val html = htmlPreviewDocument(
+            source = "<p>hello</p><code>x</code>",
+            resourceBaseUrl = "",
+            inline = true,
+            themeTokens = tokens,
+            enableOpenUiBridge = true,
+        )
+        val doc = Jsoup.parse(html)
+        val csp = doc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("font-src 'self' data:"))
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("default-src 'none'"))
+
+        val injectedStyle = doc.select("style").last()!!.data()
+        assertTrue(
+            injectedStyle.contains(
+                "@font-face{font-family:'CloverWenKai';src:url('$HTML_FONT_REGULAR_URL') format('truetype');font-weight:100 499;font-style:normal;font-display:swap}",
+            ),
+        )
+        assertTrue(
+            injectedStyle.contains(
+                "@font-face{font-family:'CloverWenKai';src:url('$HTML_FONT_MEDIUM_URL') format('truetype');font-weight:500 900;font-style:normal;font-display:swap}",
+            ),
+        )
+        val expectedWenkaiStack = "'CloverWenKai','Noto Serif CJK SC',system-ui,-apple-system,sans-serif"
+        val expectedMonoStack = "ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace"
+        assertTrue(injectedStyle.contains("--font-body:$expectedWenkaiStack;"))
+        assertTrue(injectedStyle.contains("--lucky-font-body:$expectedWenkaiStack;"))
+        assertTrue(injectedStyle.contains("--font-mono:$expectedMonoStack;"))
+        assertTrue(injectedStyle.contains("--lucky-font-mono:$expectedMonoStack;"))
+        assertTrue(injectedStyle.contains("body{color:var(--lucky-text);font-family:var(--lucky-font-body)}"))
+        assertTrue(injectedStyle.contains(":where(code,pre,kbd,samp){font-family:var(--lucky-font-mono)}"))
+
+        val json = Json.parseToJsonElement(tokens.toJsonString()).jsonObject
+        assertEquals(FONT_FAMILY_WENKAI, json["fontFamily"]!!.jsonPrimitive.content)
+        assertEquals(expectedWenkaiStack, json["fontBody"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun htmlPreviewDocumentWithSansSerifAndMonoOmitsWenkaiFontFaceAndUsesMatchingStack() {
+        val sansTokens = sampleThemeTokens(FONT_FAMILY_SANS)
+        val sansDoc = Jsoup.parse(htmlPreviewDocument("<p>sans</p>", "", themeTokens = sansTokens))
+        val sansStyle = sansDoc.select("style").last()!!.data()
+        assertFalse(sansStyle.contains("@font-face"))
+        assertFalse(sansStyle.contains("CloverWenKai"))
+        val expectedSansStack = "system-ui,-apple-system,'Noto Sans CJK SC',sans-serif"
+        assertTrue(sansStyle.contains("--lucky-font-body:$expectedSansStack;"))
+        assertTrue(sansStyle.contains("body{color:var(--lucky-text);font-family:var(--lucky-font-body)}"))
+        val sansJson = Json.parseToJsonElement(sansTokens.toJsonString()).jsonObject
+        assertEquals(FONT_FAMILY_SANS, sansJson["fontFamily"]!!.jsonPrimitive.content)
+        assertEquals(expectedSansStack, sansJson["fontBody"]!!.jsonPrimitive.content)
+
+        val serifTokens = sampleThemeTokens(FONT_FAMILY_SERIF)
+        val serifDoc = Jsoup.parse(htmlPreviewDocument("<p>serif</p>", "", themeTokens = serifTokens))
+        val serifStyle = serifDoc.select("style").last()!!.data()
+        assertFalse(serifStyle.contains("@font-face"))
+        assertFalse(serifStyle.contains("CloverWenKai"))
+        val expectedSerifStack = "'Noto Serif CJK SC',Georgia,serif"
+        assertTrue(serifStyle.contains("--lucky-font-body:$expectedSerifStack;"))
+        val serifJson = Json.parseToJsonElement(serifTokens.toJsonString()).jsonObject
+        assertEquals(FONT_FAMILY_SERIF, serifJson["fontFamily"]!!.jsonPrimitive.content)
+        assertEquals(expectedSerifStack, serifJson["fontBody"]!!.jsonPrimitive.content)
+
+        val monoTokens = sampleThemeTokens(FONT_FAMILY_MONO)
+        val monoDoc = Jsoup.parse(htmlPreviewDocument("<p>mono</p>", "", themeTokens = monoTokens))
+        val monoStyle = monoDoc.select("style").last()!!.data()
+        assertFalse(monoStyle.contains("@font-face"))
+        val expectedMonoStack = "ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace"
+        assertTrue(monoStyle.contains("--lucky-font-body:$expectedMonoStack;"))
     }
 }

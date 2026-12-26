@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.components
 
+import com.luckyagent.android.R
 import com.luckyagent.android.data.api.SharedHttpClient
 import com.luckyagent.android.ui.util.validatedArtifactPath
 import okhttp3.Call
@@ -24,7 +25,35 @@ internal const val HTML_DOCUMENT_LIMIT = 2 * 1024 * 1024
 internal const val HTML_EXTERNAL_IMAGE_LIMIT = 2 * 1024 * 1024
 internal const val HTML_EXTERNAL_IMAGE_CACHE_LIMIT = 4 * 1024 * 1024
 internal const val HTML_PREVIEW_ORIGIN = "https://html-preview.luckyagent.invalid/"
+internal const val HTML_FONT_REGULAR_URL = "${HTML_PREVIEW_ORIGIN}_lucky_fonts/clover_wenkai_regular.ttf"
+internal const val HTML_FONT_MEDIUM_URL = "${HTML_PREVIEW_ORIGIN}_lucky_fonts/clover_wenkai_medium.ttf"
 private val previewOrigin = HTML_PREVIEW_ORIGIN.toHttpUrlOrNull()!!
+private val unsafeRawFontPathRegex = Regex("%(?:25|2e|2f|5c|00)", RegexOption.IGNORE_CASE)
+
+internal fun parseBundledFontResourceId(requestUrl: String): Int? {
+    if (requestUrl.isBlank() || requestUrl != requestUrl.trim()) return null
+    val rawAfterScheme = requestUrl.substringAfter("://", missingDelimiterValue = "")
+    val rawPath = rawAfterScheme.substringAfter('/', missingDelimiterValue = "")
+    if ('\\' in requestUrl || rawPath.contains("..") || unsafeRawFontPathRegex.containsMatchIn(rawPath)) {
+        return null
+    }
+    val request = requestUrl.toHttpUrlOrNull() ?: return null
+    if (!sameHtmlOrigin(requestUrl, HTML_PREVIEW_ORIGIN) ||
+        !sameHtmlOrigin(request.toString(), HTML_PREVIEW_ORIGIN) ||
+        request.hasUserInfo() ||
+        !request.safePath() ||
+        request.encodedQuery != null ||
+        request.encodedFragment != null
+    ) {
+        return null
+    }
+    if (rawPath != request.encodedPath.removePrefix("/")) return null
+    return when (request.pathSegments) {
+        listOf("_lucky_fonts", "clover_wenkai_regular.ttf") -> R.font.clover_wenkai_regular
+        listOf("_lucky_fonts", "clover_wenkai_medium.ttf") -> R.font.clover_wenkai_medium
+        else -> null
+    }
+}
 
 private fun HttpUrl.isArtifactRoute() = encodedPath.endsWith("/api/v1/artifacts")
 private fun HttpUrl.artifactPath() = queryParameterValues("path").singleOrNull()?.let(::validatedArtifactPath)

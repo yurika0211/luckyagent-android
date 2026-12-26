@@ -377,6 +377,7 @@ class _PreferencesPageState extends State<PreferencesPage> {
                   spacing: 6,
                   children: [
                     for (final item in const {
+                      'wenkai': '温润文楷',
                       'serif': '典雅衬线',
                       'sans': '现代无衬线',
                     }.entries)
