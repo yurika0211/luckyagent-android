@@ -110,7 +110,8 @@ void main() {
     await tester.pumpWidget(page(data));
     expect(tester.widget<ListView>(find.byType(ListView)).shrinkWrap, isTrue);
     expect(tester.getTopLeft(find.text('上一条')), const Offset(12, 14));
-    expect(tester.getTopLeft(find.text('问题')).dx, 24);
+    expect(tester.getTopRight(find.text('问题')).dx,
+        tester.getTopRight(find.byType(ChatHistory)).dx - 24);
     expect(find.text('刷新对话'), findsNothing);
     expect(find.byTooltip('引用消息'), findsOneWidget);
     await tester.tap(find.byTooltip('引用消息'));
@@ -152,7 +153,7 @@ void main() {
       }),
     );
     expect(tester.getCenter(find.text('今天')).dx, 160);
-    expect(tester.getTopLeft(find.text('问题')).dx, 24);
+    expect(tester.getTopRight(find.text('问题')).dx, 320 - 24);
     await tester.tap(find.text('运行详情 · 13:28'));
     expect(calls.last, ('historyInfo', 'u'));
     const actions = ['Copy', 'Speak', 'Retry', 'Quote', 'Info', 'Delete'];

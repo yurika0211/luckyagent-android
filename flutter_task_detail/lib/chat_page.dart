@@ -53,13 +53,18 @@ class _ChatPageState extends State<ChatPage> {
       openSheet(name, value);
       return;
     }
-    if (name == 'historyRetry') {
+    if (name == 'historyRetry' || name == 'historyContinue') {
       final data = widget.data;
       final drafting = input.text.isNotEmpty ||
           (data['quote'] as String).isNotEmpty ||
           (data['quoteId'] as String? ?? '').isNotEmpty ||
           (data['media'] as List? ?? const []).isNotEmpty;
-      if (drafting || sending != null || data['busy'] == true) {
+      if (drafting ||
+          sending != null ||
+          data['busy'] == true ||
+          (data['recording'] as Map? ?? const {}).isNotEmpty ||
+          data['composerStatus']?['executing'] == true ||
+          data['composerStatus']?['expand'] == true) {
         ScaffoldMessenger.of(context)
           ..clearSnackBars()
           ..showSnackBar(SnackBar(
@@ -84,8 +89,11 @@ class _ChatPageState extends State<ChatPage> {
         child: ValueListenableBuilder<Map>(
           valueListenable: sheetData,
           builder: (context, data, _) {
-            void send(String name, [String value = '']) =>
-                widget.action(name, value);
+            void send(String name, [String value = '']) {
+              widget.action(name, value);
+              if (name == 'modelSelect') Navigator.pop(context);
+            }
+
             return switch (action) {
               'modelOpen' => ChatModelSheet(
                   data: data['models'] as Map? ?? const {}, action: send),
@@ -119,7 +127,9 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: buildPage);
+
+  Widget buildPage(BuildContext context, BoxConstraints bounds) {
     final data = widget.data;
     final quote = data['quote'] as String;
     final busy = data['busy'] == true;
@@ -138,7 +148,10 @@ class _ChatPageState extends State<ChatPage> {
     final chrome = data['chrome'] as Map?;
     final searching = (chrome?['search'] as Map? ?? const {}).isNotEmpty;
     final banner = data['banner'] as Map? ?? const {};
-    final recap = data['recap'] as String? ?? '';
+    final recap = data['recap'] as Map? ?? const {};
+    final activityMode = composerStatus['activity'];
+    final executing = activityMode == 'Executing';
+    final working = executing || activityMode == 'Generating';
     return Column(children: [
       if (chrome != null)
         FlutterChatChrome(
@@ -180,105 +193,133 @@ class _ChatPageState extends State<ChatPage> {
         thumbnails: data['thumbnails'] as Map? ?? const {},
       )),
       if (!searching) ...[
-        if (recap.isNotEmpty)
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 112),
+        // Leave the editor reachable with the IME up, even if a recap,
+        // approvals and multiple attachments arrive in the same snapshot.
+        ConstrainedBox(
+            constraints: BoxConstraints(
+                maxHeight:
+                    (bounds.maxHeight - 160).clamp(0.0, bounds.maxHeight * .6)),
             child: SingleChildScrollView(
-              child: ExpansionTile(
-                title: const Text('会话摘要'),
-                children: [
-                  Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: SelectableText(recap,
-                          style: CloverAppearance.of(context).prose.compact))
-                ],
-              ),
-            ),
-          ),
-        ChatApprovals(
-          rows: data['approvals'] as List? ?? const [],
-          hasError: data['approvalsError'] == true,
-          action: widget.action,
-        ),
-        if (data['standalone'] == true)
-          Row(children: [
-            const SizedBox(width: 16),
-            Expanded(
-                child: Text(
-                    data['notice'] == ''
-                        ? '独立聊天 · 约 ' + data['tokens'].toString() + ' token'
-                        : data['notice'],
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis)),
-            TextButton(
-                onPressed: busy ? null : () => widget.action('compact'),
-                child: const Text('压缩')),
-          ]),
-        if (quote.isNotEmpty)
-          Row(children: [
-            const SizedBox(width: 16),
-            Icon(Icons.format_quote, color: colors.primary, size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-                child:
-                    Text(quote, maxLines: 2, overflow: TextOverflow.ellipsis)),
-            IconButton(
-                tooltip: '取消引用',
-                onPressed: () => widget.action('clearQuote', data['quoteId']),
-                icon: const Icon(Icons.close)),
-          ]),
-        if (queued > 0 || (!busy && activity.isNotEmpty))
-          Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(children: [
-                Expanded(
-                    child: Text(busy ? '' : activity,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: cloverNumeric(theme.textTheme.labelSmall
-                            ?.copyWith(color: muted)))),
-                if (queued > 0)
-                  Text('待发 $queued',
-                      style: cloverNumeric(theme.textTheme.bodyMedium)),
-              ])),
-        ChatComposerStatus(data: composerStatus, action: widget.action),
-        if (captureHint.isNotEmpty) StateNotice(captureHint),
-        if (media.isNotEmpty)
-          PendingChatMedia(
-            items: media,
-            thumbnails: data['thumbnails'] as Map? ?? const {},
-            batch: data['mediaBatch'] as String? ?? '',
-            action: widget.action,
-          ),
-        if (attachmentMenu && recording.isEmpty)
-          ValueListenableBuilder(
-            valueListenable: input,
-            builder: (context, text, _) => ChatAttachmentMenu(
-              standalone: standalone,
-              canExpand: !standalone &&
-                  text.text.trim().isNotEmpty &&
-                  composerStatus['expand'] != true,
-              sessionCard: data['sessionCard'] == true,
-              luckyAvailable: data['luckyAvailable'] == true &&
-                  composerStatus['collecting'] != true,
-              action: (name, [value = '']) {
-                setState(() => attachmentMenu = false);
-                widget.action(name, value);
-              },
-            ),
-          ),
-        if (recording.isNotEmpty && lockedVoice)
-          ChatRecording(recording: recording, action: widget.action),
-        if (recording.isNotEmpty && !lockedVoice)
-          Column(children: [
-            StateNotice(data['voicePhase'] == 'CancelArmed'
-                ? '松开取消'
-                : '松开即发送 · 左滑取消 · 上滑锁定'),
-            LinearProgressIndicator(
-                value: (data['voiceLockProgress'] as num? ?? 0)
-                    .toDouble()
-                    .clamp(0, 1)),
-          ]),
+                reverse: true,
+                primary: false,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  if (recap.isNotEmpty)
+                    ChatRecap(data: recap, action: widget.action),
+                  ChatApprovals(
+                    rows: data['approvals'] as List? ?? const [],
+                    hasError: data['approvalsError'] == true,
+                    action: widget.action,
+                  ),
+                  if (data['standalone'] == true)
+                    Row(children: [
+                      const SizedBox(width: 16),
+                      Expanded(
+                          child: Text(
+                              '独立聊天 · 约 ' +
+                                  data['tokens'].toString() +
+                                  ' token',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis)),
+                      TextButton(
+                          onPressed:
+                              busy ? null : () => widget.action('compact'),
+                          child: const Text('压缩')),
+                    ]),
+                  if (standalone && (data['notice'] ?? '') != '')
+                    Text(data['notice'], style: theme.textTheme.labelSmall),
+                  if (quote.isNotEmpty || (data['quoteId'] ?? '') != '')
+                    Row(children: [
+                      const SizedBox(width: 16),
+                      Icon(Icons.format_quote, color: colors.primary, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: Text(quote,
+                              maxLines: 2, overflow: TextOverflow.ellipsis)),
+                      IconButton(
+                          tooltip: '取消引用',
+                          onPressed: () =>
+                              widget.action('clearQuote', data['quoteId']),
+                          icon: const Icon(Icons.close)),
+                    ]),
+                  if (queued > 0 ||
+                      working ||
+                      (!busy && activity.isNotEmpty && recording.isEmpty))
+                    Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Row(children: [
+                          if (working) ...[
+                            const SizedBox.square(
+                                dimension: 12,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2)),
+                            const SizedBox(width: 7),
+                          ],
+                          Expanded(
+                              child: Text(
+                                  working
+                                      ? (executing ? '执行中' : '生成中')
+                                      : busy || recording.isNotEmpty
+                                          ? ''
+                                          : activity,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: cloverNumeric(
+                                      theme.textTheme.labelSmall?.copyWith(
+                                          color: !working &&
+                                                  composerStatus[
+                                                          'activityFailed'] ==
+                                                      true
+                                              ? colors.error
+                                              : muted)))),
+                          if (queued > 0)
+                            Text('待发 $queued',
+                                style:
+                                    cloverNumeric(theme.textTheme.bodyMedium)),
+                        ])),
+                  ChatComposerStatus(
+                      data: composerStatus, action: widget.action),
+                  if (captureHint.isNotEmpty) StateNotice(captureHint),
+                  if (media.isNotEmpty)
+                    PendingChatMedia(
+                      items: media,
+                      thumbnails: data['thumbnails'] as Map? ?? const {},
+                      batch: data['mediaBatch'] as String? ?? '',
+                      action: widget.action,
+                    ),
+                  if (attachmentMenu && recording.isEmpty)
+                    ValueListenableBuilder(
+                      valueListenable: input,
+                      builder: (context, text, _) => ChatAttachmentMenu(
+                        standalone: standalone,
+                        canExpand: !standalone &&
+                            text.text.trim().isNotEmpty &&
+                            composerStatus['expand'] != true,
+                        sessionCard: data['sessionCard'] == true,
+                        luckyAvailable: data['luckyAvailable'] == true &&
+                            composerStatus['collecting'] != true,
+                        action: (name, [value = '']) {
+                          setState(() => attachmentMenu = false);
+                          widget.action(name, value);
+                        },
+                      ),
+                    ),
+                  if (recording.isNotEmpty && lockedVoice) ...[
+                    if (recording['paused'] == true &&
+                        data['pauseHint'] == true)
+                      const Text('暂停后可继续'),
+                    ChatRecording(recording: recording, action: widget.action),
+                  ],
+                  if (recording.isNotEmpty && !lockedVoice)
+                    Column(children: [
+                      Text(
+                          '${data['voicePhase'] == 'CancelArmed' ? '松手取消' : '松开即发送 · 左滑取消'} ${recordingTime(recording)}'),
+                      if (data['lockHint'] == true) const Text('上滑可锁定'),
+                      LinearProgressIndicator(
+                          value: (data['voiceLockProgress'] as num? ?? 0)
+                              .toDouble()
+                              .clamp(0, 1)),
+                    ]),
+                ]))),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           child: Container(
@@ -298,7 +339,7 @@ class _ChatPageState extends State<ChatPage> {
             ),
             child: Row(children: [
               control(
-                  '附件与语音',
+                  attachmentMenu ? '关闭附件选项' : '附件与语音',
                   attachmentMenu ? Icons.close : Icons.add,
                   recording.isEmpty
                       ? () => setState(() => attachmentMenu = !attachmentMenu)
@@ -319,9 +360,11 @@ class _ChatPageState extends State<ChatPage> {
                     isDense: true,
                     contentPadding:
                         const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
-                    hintText: data['standalone'] == true
-                        ? '直接问模型，/search 搜索'
-                        : '问 LuckyAgent',
+                    hintText: composerStatus['collecting'] == true
+                        ? '继续添加，提交时一起发给电脑'
+                        : data['standalone'] == true
+                            ? '直接问模型，/search 搜索'
+                            : '问 LuckyAgent',
                     hintMaxLines: 1,
                     hintStyle: TextStyle(
                         color: muted, overflow: TextOverflow.ellipsis),
@@ -329,39 +372,51 @@ class _ChatPageState extends State<ChatPage> {
                   ),
                 ),
               ),
-              if (data['contextVisible'] == true && !busy) usage(data),
-              if (busy && recording.isEmpty)
+              if (data['contextVisible'] == true) usage(data),
+              if (recording.isNotEmpty && lockedVoice)
+                control('停止录音', Icons.stop_circle_outlined,
+                    () => widget.action('voiceSend', recording['id']))
+              else if (busy && recording.isEmpty)
                 control('停止回复', Icons.stop_circle_outlined,
                     () => widget.action('stop', data['run'] ?? ''))
               else if (!standalone && (recording.isEmpty || !lockedVoice))
                 ChatHoldMic(
                     active: recording.isNotEmpty, action: widget.action),
-              ValueListenableBuilder(
-                valueListenable: input,
-                builder: (context, value, _) {
-                  final enabled = sending == null &&
-                      recording.isEmpty &&
-                      composerStatus['executing'] != true &&
-                      composerStatus['expand'] != true &&
-                      media.every((item) => item['ready'] == true) &&
-                      (value.text.trim().isNotEmpty ||
-                          quote.isNotEmpty ||
-                          (media.isNotEmpty && !standalone));
-                  return SizedBox.square(
-                      dimension: 44,
-                      child: IconButton.filled(
-                        tooltip: '发送',
-                        style: IconButton.styleFrom(
-                          backgroundColor: colors.primary,
-                          foregroundColor: colors.onPrimary,
-                          disabledBackgroundColor: colors.surfaceContainer,
-                          disabledForegroundColor: muted,
-                        ),
-                        onPressed: enabled ? submit : null,
-                        icon: const Icon(Icons.send_outlined),
-                      ));
-                },
-              ),
+              if (executing)
+                const SizedBox.square(
+                    dimension: 44,
+                    child: Center(
+                        child: SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2))))
+              else
+                ValueListenableBuilder(
+                  valueListenable: input,
+                  builder: (context, value, _) {
+                    final enabled = sending == null &&
+                        recording.isEmpty &&
+                        composerStatus['executing'] != true &&
+                        composerStatus['expand'] != true &&
+                        media.every((item) => item['ready'] == true) &&
+                        (value.text.trim().isNotEmpty ||
+                            quote.isNotEmpty ||
+                            (data['quoteId'] ?? '') != '' ||
+                            (media.isNotEmpty && !standalone));
+                    return SizedBox.square(
+                        dimension: 44,
+                        child: IconButton.filled(
+                          tooltip: '发送',
+                          style: IconButton.styleFrom(
+                            backgroundColor: colors.primary,
+                            foregroundColor: colors.onPrimary,
+                            disabledBackgroundColor: colors.surfaceContainer,
+                            disabledForegroundColor: muted,
+                          ),
+                          onPressed: enabled ? submit : null,
+                          icon: const Icon(Icons.send_outlined),
+                        ));
+                  },
+                ),
             ]),
           ),
         ),
@@ -421,5 +476,85 @@ class _ChatPageState extends State<ChatPage> {
             ]),
           ),
         ));
+  }
+}
+
+class ChatRecap extends StatelessWidget {
+  const ChatRecap({super.key, required this.data, required this.action});
+
+  final Map data;
+  final PageAction action;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final collapsed = data['collapsed'] == true;
+    final page = data['page'] as int? ?? 0;
+    final pages = data['pages'] as int? ?? 0;
+    final label = data['label'] as String;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Material(
+        color: colors.surface.withValues(
+            alpha: ((data['opacity'] as num) / 100).clamp(0.0, 1.0)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Semantics(
+              button: true,
+              expanded: !collapsed,
+              child: InkWell(
+                onTap: () => action('recapToggle'),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Row(children: [
+                    Expanded(
+                        child: Text('◇  $label',
+                            style: theme.textTheme.labelMedium
+                                ?.copyWith(color: colors.onSurfaceVariant))),
+                    Icon(collapsed ? Icons.expand_more : Icons.expand_less,
+                        color: colors.onSurfaceVariant),
+                  ]),
+                ),
+              ),
+            ),
+            if (!collapsed) ...[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 160),
+                child: SingleChildScrollView(
+                  key: ValueKey(page),
+                  primary: false,
+                  child: SelectableText(data['body'] as String,
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: colors.onSurfaceVariant)),
+                ),
+              ),
+              if (pages > 1)
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  IconButton(
+                      tooltip: '上一页回顾',
+                      onPressed: page > 0
+                          ? () => action('recapPage', '${page - 1}')
+                          : null,
+                      icon: const Icon(Icons.chevron_left)),
+                  Text('${page + 1} / $pages'),
+                  IconButton(
+                      tooltip: '下一页回顾',
+                      onPressed: page + 1 < pages
+                          ? () => action('recapPage', '${page + 1}')
+                          : null,
+                      icon: const Icon(Icons.chevron_right)),
+                ]),
+            ],
+          ]),
+        ),
+      ),
+    );
   }
 }

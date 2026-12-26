@@ -331,17 +331,23 @@ class _ChatModelSheetState extends State<ChatModelSheet> {
             leading: const Icon(Icons.schedule),
             title: const Text('推理强度'),
             subtitle: Text(
-              data['effortLoading'] == true
+              data['effortLoading'] == true && data['effortAvailable'] != true
                   ? '正在读取…'
                   : data['effortSupported'] != true
-                      ? '不可用或不支持'
+                      ? (data['effortAvailable'] == true ? '不支持' : '不可用')
                       : ((data['effort'] ?? '') == '' ||
                               data['effort'] == 'auto'
                           ? '自动'
                           : data['effort']),
             ),
-            trailing: const Icon(Icons.expand_more),
-            onTap: data['effortSupported'] == true && options.isNotEmpty
+            trailing: data['effortSaving'] == true
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : Icon(effortOpen ? Icons.expand_less : Icons.expand_more),
+            onTap: data['effortSupported'] == true &&
+                    options.isNotEmpty &&
+                    data['effortSaving'] != true
                 ? () => setState(() => effortOpen = !effortOpen)
                 : null,
           ),
@@ -353,15 +359,21 @@ class _ChatModelSheetState extends State<ChatModelSheet> {
                   onPressed: () => widget.action('effortRetry'),
                   child: const Text('重试')),
             ),
-          if (effortOpen)
+          if (effortOpen && data['effortSupported'] == true)
             for (final option in options)
               ListTile(
                 title: Text(option),
-                enabled:
-                    data['effortSaving'] != true && option != data['effort'],
-                trailing:
-                    option == data['effort'] ? const Icon(Icons.check) : null,
-                onTap: () => widget.action('effortSelect', option),
+                enabled: data['effortSaving'] != true &&
+                    option.toLowerCase() !=
+                        (data['effort'] as String?)?.toLowerCase(),
+                trailing: option.toLowerCase() ==
+                        (data['effort'] as String?)?.toLowerCase()
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () {
+                  setState(() => effortOpen = false);
+                  widget.action('effortSelect', option);
+                },
               ),
         ]);
   }
@@ -383,8 +395,13 @@ class _ChatModelSheetState extends State<ChatModelSheet> {
                   maxLines: 1, overflow: TextOverflow.ellipsis),
               subtitle: Text(model['vision'] == true ? 'GF · 多模态' : 'GF'),
               enabled: !current && model['selected'] != true,
-              trailing:
-                  model['selected'] == true ? const Icon(Icons.check) : null,
+              trailing: model['switching'] == true
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : model['selected'] == true
+                      ? const Icon(Icons.check, semanticLabel: '当前模型')
+                      : null,
               onTap: () => widget.action('modelSelect', model['key']),
             ),
         ]),
@@ -602,7 +619,37 @@ class ChatComposerStatus extends StatelessWidget {
     final collect = data['collectLabel'] as String? ?? '';
     final retry = data['collectFailed'] as String? ?? '';
     final error = data['expandError'] as String? ?? '';
+    final download = data['download'] as Map? ?? const {};
+    final percent = download['percent'] as int? ?? -1;
+    final notice = data['notice'] as String? ?? '';
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (download.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            LinearProgressIndicator(
+                minHeight: 3,
+                semanticsLabel: '附件下载进度',
+                value: percent < 0 ? null : percent.clamp(0, 100) / 100),
+            if (download['label'] != '')
+              Text(download['label'],
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall),
+          ]),
+        ),
+      if (notice.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(notice,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: data['noticeError'] == true
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.primary)),
+        ),
       if (failed.isNotEmpty)
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -681,7 +728,6 @@ class ChatComposerStatus extends StatelessWidget {
         const StateNotice('正在扩写…')
       else if (error.isNotEmpty)
         StateNotice(error, error: true),
-      if (data['executing'] == true) const StateNotice('执行中'),
     ]);
   }
 }

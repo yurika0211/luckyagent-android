@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'appearance.dart';
 
@@ -85,6 +86,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
 
     void flushCode() {
       if (code.isEmpty) return;
+      final source = code.join('\n');
       blocks.add(Container(
         width: double.infinity,
         padding: const EdgeInsets.all(8),
@@ -94,8 +96,24 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
               Border.all(color: tones.codeBorder, width: CloverRadii.hairline),
           borderRadius: BorderRadius.circular(CloverRadii.chip),
         ),
-        child: Text(code.join('\n'),
-            style: prose.code.copyWith(color: tones.codeFg)),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                tooltip: '复制代码',
+                icon: const Icon(Icons.content_copy, size: 18),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: source));
+                  if (mounted)
+                    ScaffoldMessenger.maybeOf(context)
+                        ?.showSnackBar(const SnackBar(content: Text('已复制代码')));
+                },
+              )),
+          SelectionArea(
+              child: Text(source,
+                  style: prose.code.copyWith(color: tones.codeFg))),
+        ]),
       ));
       code.clear();
     }
@@ -107,7 +125,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
         if (inCode) flushCode();
         inCode = !inCode;
       } else if (inCode) {
-        code.add(text);
+        code.add(raw);
       } else if (text.isEmpty) {
         flushParagraph();
       } else if (_heading.firstMatch(text) case final heading?) {

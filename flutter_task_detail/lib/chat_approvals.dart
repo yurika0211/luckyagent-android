@@ -55,8 +55,18 @@ class _ChatApprovalsState extends State<ChatApprovals> {
       ),
       child: ListView(
         shrinkWrap: true,
+        primary: false,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         children: [
+          if (widget.rows.length > 2)
+            Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(
+                    '共 ${widget.rows.length} 条待审批，还有 ${widget.rows.length - 2} 条在下面',
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelMedium
+                        ?.copyWith(color: colors.primary))),
           if (widget.hasError)
             Row(
               children: [
