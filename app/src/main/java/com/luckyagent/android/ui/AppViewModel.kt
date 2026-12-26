@@ -4780,13 +4780,18 @@ class AppViewModel(
                 )
             }
             val q = _ui.value.sessionQuery
-            val result = container.api.listSessions(q, connection)
+            val result = container.api.listSessionListing(q, connection)
             if (isStandaloneConnection()) return@launch
             if (!taskConnectionMatches(origin) || !currentCacheConnectionMatches(apiBase, apiKey)) return@launch
             if (result.isSuccess) {
-                val remote = dedupeSessions(result.getOrDefault(emptyList()))
+                val listing = result.getOrThrow()
+                val remote = dedupeSessions(listing.sessions)
                 if (q.isBlank()) {
-                    runCatching { container.sessionCache.saveSessionList(apiBase, remote, apiKey = apiKey) }
+                    runCatching {
+                        container.sessionCache.saveSessionList(
+                            apiBase, remote, apiKey = apiKey, pruneMissing = listing.canPruneCache,
+                        )
+                    }
                 }
                 if (!taskConnectionMatches(origin) || !currentCacheConnectionMatches(apiBase, apiKey)) return@launch
                 _ui.update {
