@@ -198,11 +198,10 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
         backgroundColor: data == null ||
                 backdrop.wallpaper ||
                 page == 'navigationRail' ||
-                page == 'navigation'
+                page == 'navigation' ||
+                page == 'sessions'
             ? Colors.transparent
-            : page == 'sessions'
-                ? theme.colorScheme.surfaceContainer
-                : theme.scaffoldBackgroundColor,
+            : theme.scaffoldBackgroundColor,
         body: data == null ? null : body(data),
       ),
     );
