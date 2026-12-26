@@ -430,6 +430,7 @@ class OpenUiSandboxE2ETest {
         )
         val tree = OpenUiDelta("host-confirm", "waiting_input", listOf(node))
         val calls = CopyOnWriteArrayList<String>()
+        val lifecycle = CopyOnWriteArrayList<String>()
         var writable by mutableStateOf(false)
         compose.setContent {
             SandboxHost {
@@ -441,11 +442,14 @@ class OpenUiSandboxE2ETest {
                     onOpenUiInvoke = { call ->
                         calls += call.operation
                         scope.launch {
+                            lifecycle += "prompt"
                             if (call.confirm("创建文件分享链接", call.paramsJson)) {
+                                lifecycle += "confirmed"
                                 // Compose's test clock can advance faster than the WebView's wall clock.
                                 withContext(Dispatchers.IO) { delay(31_000) }
                                 call.reply(Result.success("""{"id":"late"}"""))
                             } else {
+                                lifecycle += "cancelled"
                                 call.reply(Result.failure(IllegalStateException("cancelled")))
                             }
                         }
@@ -473,7 +477,12 @@ class OpenUiSandboxE2ETest {
         compose.runOnIdle { writable = true }
         compose.waitUntil(10_000) { javascript("window.LuckyOpenUi && window.LuckyOpenUi.canSendAction()") == "true" }
         assertEquals("true", javascript(invoke))
-        compose.waitUntil(5_000) { compose.onNodeWithText("确认执行").isDisplayed() }
+        compose.waitUntil(15_000) {
+            compose.onNodeWithText("确认执行").isDisplayed() || javascript("window.testReply") == "\"rejected\""
+        }
+        assertEquals(listOf("createDeliverableLink"), calls.toList())
+        assertEquals(listOf("prompt"), lifecycle.toList())
+        compose.onNodeWithText("确认执行").assertIsDisplayed()
         val started = android.os.SystemClock.elapsedRealtime()
         compose.onNodeWithText("确认执行").performClick()
         compose.waitUntil(50_000) { javascript("window.testReply") == "\"late\"" }

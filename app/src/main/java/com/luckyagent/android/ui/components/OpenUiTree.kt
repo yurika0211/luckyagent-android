@@ -472,13 +472,18 @@ private fun OpenUiNodeView(
                     gate.decide(false)
                 }
             }
-            fun invokeHost(op: String, params: String, reply: (Result<String>) -> Unit) {
-                if (onOpenUiInvoke == null) {
-                    reply(Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
-                    return
+            // Function references to a local function may compare equal after the node changes.
+            // Hand both WebViews a new callback carrying the current node and confirmation gate.
+            val invokeHost: (String, String, (Result<String>) -> Unit) -> Unit =
+                remember(node, gate, onOpenUiInvoke) {
+                    { op, params, reply ->
+                        if (onOpenUiInvoke == null) {
+                            reply(Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
+                        } else {
+                            onOpenUiInvoke(OpenUiHostCall(node, op, params, gate::confirm, reply))
+                        }
+                    }
                 }
-                onOpenUiInvoke(OpenUiHostCall(node, op, params, gate::confirm, reply))
-            }
             OpenUiHtmlSandbox(
                 treeId = treeId,
                 nodeId = node.id,
@@ -510,7 +515,7 @@ private fun OpenUiNodeView(
                     }
                 },
                 onNotice = onNotice,
-                onOpenUiInvoke = ::invokeHost,
+                onOpenUiInvoke = invokeHost,
             )
             gate.pending?.let { prompt ->
                 AlertDialog(
