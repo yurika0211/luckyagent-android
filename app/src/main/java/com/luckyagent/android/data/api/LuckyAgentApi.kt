@@ -33,6 +33,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.logging.HttpLoggingInterceptor
 import okio.BufferedSink
 import java.io.File
+import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
@@ -41,6 +44,41 @@ data class AttachmentDownload(
     val uri: Uri,
     val displayName: String,
 )
+
+/** API 26–28 has no MediaStore pending entries. Publish only to a name reserved by this request. */
+internal suspend fun saveLegacyDownload(
+    directory: File,
+    displayName: String,
+    write: suspend (OutputStream) -> Unit,
+): File {
+    require(displayName.isNotBlank() && displayName != "." && displayName != ".." &&
+        '/' !in displayName && '\\' !in displayName)
+    directory.mkdirs()
+    val partial = File.createTempFile(".download-", ".part", directory)
+    try {
+        partial.outputStream().use { write(it) }
+        currentCoroutineContext().ensureActive()
+        val dot = displayName.lastIndexOf('.').takeIf { it > 0 } ?: displayName.length
+        val stem = displayName.substring(0, dot)
+        val extension = displayName.substring(dot)
+        var target = File(directory, displayName)
+        var number = 1
+        while (!target.createNewFile()) {
+            currentCoroutineContext().ensureActive()
+            target = File(directory, "$stem-${number++}$extension")
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            Files.move(partial.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return target
+        } catch (error: Throwable) {
+            target.delete()
+            throw error
+        }
+    } finally {
+        partial.delete()
+    }
+}
 
 internal fun ClientSettings.sessionRequest(id: String? = null, query: String = ""): Request.Builder {
     val path = "/api/v1/sessions"
@@ -361,21 +399,10 @@ class LuckyAgentApi(
         }
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: error("应用下载目录不可用")
-        dir.mkdirs()
-        val target = File(dir, displayName)
-        val partial = File(dir, "$displayName.part")
-        try {
-            partial.outputStream().use { copyDownloadStream(source, it, contentLength, onProgress) }
-            if (target.exists()) target.delete()
-            check(partial.renameTo(target)) { "无法保存下载文件" }
-            return AttachmentDownload(Uri.fromFile(target), displayName)
-        } catch (cancelled: CancellationException) {
-            partial.delete()
-            throw cancelled
-        } catch (error: Throwable) {
-            partial.delete()
-            throw error
+        val target = saveLegacyDownload(dir, displayName) {
+            copyDownloadStream(source, it, contentLength, onProgress)
         }
+        return AttachmentDownload(Uri.fromFile(target), target.name)
     }
 
     private suspend fun copyDownloadStream(
@@ -408,13 +435,7 @@ class LuckyAgentApi(
         settingsRepository.snapshot().apiBase.trim().trimEnd('/')
 
     private fun uniqueDownloadName(context: Context, requested: String): String {
-        val taken = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            mediaStoreDownloadExists(context, requested)
-        } else {
-            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            dir != null && File(dir, requested).exists()
-        }
-        if (!taken) return requested
+        if (!mediaStoreDownloadExists(context, requested)) return requested
         val dot = requested.lastIndexOf('.')
         val stem = if (dot > 0) requested.substring(0, dot) else requested
         val ext = if (dot > 0) requested.substring(dot) else ""
