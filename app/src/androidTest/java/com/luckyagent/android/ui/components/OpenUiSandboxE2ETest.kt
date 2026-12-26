@@ -90,7 +90,7 @@ class OpenUiSandboxE2ETest {
                     )
                 }
             }
-            compose.onNodeWithText("二分查找边界实验室").assertIsDisplayed()
+            assertSingleSandbox("二分查找边界实验室")
             compose.onNodeWithText("解释 mid 取整").assertIsDisplayed()
             compose.waitUntil(15_000) {
                 webView() != null && javascript("document.getElementById('status')?.textContent")?.contains("第 0 步") == true
@@ -132,7 +132,7 @@ class OpenUiSandboxE2ETest {
                 )
             }
         }
-        compose.onNodeWithText("和弦节拍器").assertIsDisplayed()
+        assertSingleSandbox("和弦节拍器")
         compose.onNodeWithText("Lo-Fi 风格").assertIsDisplayed()
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('submit-beat') != null") == "true"
@@ -167,7 +167,7 @@ class OpenUiSandboxE2ETest {
                 )
             }
         }
-        compose.onNodeWithText("井字策略棋盘").assertIsDisplayed()
+        assertSingleSandbox("井字策略棋盘")
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('move-status')?.textContent")?.contains("已落子 1 步") == true
         }
@@ -196,7 +196,7 @@ class OpenUiSandboxE2ETest {
                 OpenUiTree(tree = currentTree, interactive = true, onAction = { _, _ -> })
             }
         }
-        compose.onNodeWithText("霓虹雨夜：第七区档案").assertIsDisplayed()
+        assertSingleSandbox("霓虹雨夜：第七区档案")
         compose.onNodeWithText("骇入电网").assertIsEnabled()
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('act-badge')?.textContent")?.contains("第 1 幕") == true
@@ -213,7 +213,7 @@ class OpenUiSandboxE2ETest {
 
         // Now render multi-round 05_dynamic_logic sequence and verify 3 rounds without WebView reload
         compose.runOnIdle { currentTree = logicFrames[0] }
-        compose.onNodeWithText("风控与优惠规则引擎").assertIsDisplayed()
+        assertSingleSandbox("风控与优惠规则引擎")
         compose.onNodeWithText("叠加会员券").assertIsEnabled()
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('pipeline-status')?.textContent")?.contains("阶段 1") == true
@@ -524,6 +524,12 @@ class OpenUiSandboxE2ETest {
             webView() != null && javascript("window.LuckyOpenUi && window.LuckyOpenUi.getTheme().isDark") == "true"
         }
         compose.onNodeWithContentDescription("关闭 HTML 预览").performClick()
+    }
+
+    private fun assertSingleSandbox(title: String) {
+        // HTML widgets own their content. The surrounding Compose card must not repeat the title.
+        compose.onNodeWithText(title).assertDoesNotExist()
+        compose.onNodeWithContentDescription("全屏查看").assertIsDisplayed()
     }
 
     private fun loadFixtureDelta(name: String): OpenUiDelta {
