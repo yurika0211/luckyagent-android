@@ -911,4 +911,156 @@ class HtmlPreviewTest {
         val expectedMonoStack = "ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace"
         assertTrue(monoStyle.contains("--lucky-font-body:$expectedMonoStack;"))
     }
+
+    @Test fun openUiBridgeShimReMeasuresAfterFontsReadyWithoutRelaxingCsp() {
+        val html = htmlPreviewDocument(
+            source = "<p>hello</p>",
+            resourceBaseUrl = "",
+            inline = true,
+            themeTokens = sampleThemeTokens(FONT_FAMILY_WENKAI),
+            enableOpenUiBridge = true,
+        )
+        val doc = Jsoup.parse(html)
+        val csp = doc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("default-src 'none'"))
+        assertTrue(csp.contains("font-src 'self' data:"))
+
+        val shim = doc.head().selectFirst("script")!!.data()
+        assertTrue(shim.contains("if(document.fonts&&document.fonts.ready){document.fonts.ready.then(scheduleHeight);}"))
+    }
+
+    @Test fun luckyOpenUiBridgeReportsInFlightCountOnSuccessFailureAndIgnoresAfterRetirement() {
+        val counts = mutableListOf<Int>()
+        val results = mutableListOf<Pair<String, Result<String>>>()
+        val pending = mutableMapOf<String, (Result<String>) -> Unit>()
+        var nextKey = 0
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            isMainThread = { true },
+            postToMain = { task ->
+                task.run()
+                true
+            },
+            onInvoke = { _, _, reply ->
+                pending["req_${++nextKey}"] = reply
+            },
+            resolveInvoke = { callId, result ->
+                results += callId to result
+            },
+            onInFlightCountChanged = { count ->
+                counts += count
+            },
+        )
+
+        // Synchronous validation error before incrementing does not emit count changes.
+        bridge.invoke("bad_op", "   ", "{}")
+        assertTrue(counts.isEmpty())
+        assertEquals(1, results.size)
+        assertTrue(results.single().second.isFailure)
+        results.clear()
+
+        // Success reply: 1 -> 0
+        bridge.invoke("c1", "models.list", "{}")
+        assertEquals(listOf(1), counts)
+        pending.remove("req_1")!!.invoke(Result.success("""{"ok":true}"""))
+        assertEquals(listOf(1, 0), counts)
+        assertEquals("c1", results.single().first)
+        assertTrue(results.single().second.isSuccess)
+
+        // Duplicate reply does not emit another count or go negative.
+        bridge.invoke("c2", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1), counts)
+        val failReply = pending.remove("req_2")!!
+        failReply(Result.failure(IllegalStateException("boom")))
+        failReply(Result.failure(IllegalStateException("duplicate")))
+        assertEquals(listOf(1, 0, 1, 0), counts)
+        assertEquals("c2", results.last().first)
+        assertTrue(results.last().second.isFailure)
+
+        // Retirement suppresses any subsequent notifications and resolves.
+        bridge.invoke("c3", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1, 0, 1), counts)
+        val retiredReply = pending.remove("req_3")!!
+        bridge.invalidateDocument()
+        retiredReply(Result.success("""{"late":true}"""))
+        bridge.invoke("c4", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1, 0, 1), counts)
+        assertEquals(2, results.size)
+    }
+
+    @Test fun luckyOpenUiBridgeDispatchesInFlightCountOnMainThreadAndCleansUpWhenPostFails() {
+        val counts = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val pendingReplies = java.util.concurrent.CopyOnWriteArrayList<(Result<String>) -> Unit>()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t1",
+                nodeId = "w1",
+                readState = { null },
+                writeState = { true },
+                canSendActionCheck = { true },
+                onAction = { true },
+                isMainThread = { false },
+                postToMain = { task ->
+                    worker.execute(task)
+                    true
+                },
+                onInvoke = { _, _, reply ->
+                    pendingReplies += reply
+                },
+                onInFlightCountChanged = { count ->
+                    counts += count
+                },
+            )
+            bridge.invoke("async_1", "models.list", "{}")
+            val waitStart = System.currentTimeMillis() + 2_000
+            while (pendingReplies.isEmpty() && System.currentTimeMillis() < waitStart) {
+                Thread.sleep(10)
+            }
+            assertEquals(1, pendingReplies.size)
+            assertEquals(listOf(1), counts.toList())
+
+            pendingReplies.removeAt(0)(Result.success("{}"))
+            val waitEnd = System.currentTimeMillis() + 2_000
+            while (counts.size < 2 && System.currentTimeMillis() < waitEnd) {
+                Thread.sleep(10)
+            }
+            assertEquals(listOf(1, 0), counts.toList())
+        } finally {
+            worker.shutdownNow()
+        }
+
+        // If postToMain rejects dispatch, inFlightInvokes decrements cleanly back to 0.
+        val failCounts = mutableListOf<Int>()
+        var dispatchAttempts = 0
+        val failingBridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            isMainThread = { false },
+            postToMain = { task ->
+                dispatchAttempts += 1
+                // Let notify run, reject the dispatch task, then let reply notify run.
+                if (dispatchAttempts == 2) {
+                    false
+                } else {
+                    task.run()
+                    true
+                }
+            },
+            onInvoke = { _, _, _ -> fail("handler must not run when dispatch post fails") },
+            onInFlightCountChanged = { failCounts += it },
+        )
+        failingBridge.invoke("fail_post", "models.list", "{}")
+        assertEquals(listOf(1, 0), failCounts)
+    }
 }

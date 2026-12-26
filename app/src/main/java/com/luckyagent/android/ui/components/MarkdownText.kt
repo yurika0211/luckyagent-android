@@ -23,8 +23,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -134,18 +137,42 @@ private fun MarkdownBlock(
     richNodes: Map<String, List<HtmlNode>>,
     detailsContext: HtmlDetailsContext,
 ) {
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val screenWidthDp = configuration.screenWidthDp
+    val viewport = configuration.screenHeightDp.toFloat()
             when (block) {
                 is MdBlock.Mermaid -> if (active) {
                     MermaidView(source = block.source)
                 } else {
-                    HeavyBlockPlaceholder("图表离屏，滚回来再画")
+                    val reserved = LazyUiHeightCache.get(
+                        LazyUiHeightCache.mermaidKey(block.source, screenWidthDp, density.fontScale),
+                    )?.coerceAtMost(480f)?.dp
+                    HeavyBlockPlaceholder("图表离屏，滚回来再画", reservedHeight = reserved)
                 }
                 is MdBlock.Html -> {
                     // The static drawing was projected off the UI thread with the
                     // rest of the block, so recomposition never re-parses it.
                     val heavy = svg != null || block.showPreview || requiresHtmlPage(block.source)
                     if (!active && heavy) {
-                        HeavyBlockPlaceholder("预览离屏，滚回来再画")
+                        if (svg != null) {
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val reservedDp = if (svg.frame != null) {
+                                    svgCardHeight(svg.frame, maxWidth.value.takeIf { it > 0f } ?: 320f, viewport)
+                                } else {
+                                    LazyUiHeightCache.get(
+                                        LazyUiHeightCache.svgKey(block.source, screenWidthDp, configuration.screenHeightDp),
+                                    )
+                                }
+                                HeavyBlockPlaceholder("预览离屏，滚回来再画", reservedHeight = reservedDp?.dp)
+                            }
+                        } else {
+                            val cached = LazyUiHeightCache.get(
+                                LazyUiHeightCache.inlineHtmlKey(block.source, imageBaseUrl, screenWidthDp, density.fontScale),
+                            )
+                            val reserved = resolveHtmlPlaceholderHeightDp(block.source, cached, viewport)?.dp
+                            HeavyBlockPlaceholder("预览离屏，滚回来再画", reservedHeight = reserved)
+                        }
                     } else if (svg != null) {
                         InlineSvgPreview(source = block.source, svg = svg)
                     } else if (block.showPreview || requiresHtmlPage(block.source)) {
@@ -337,19 +364,31 @@ private fun MarkdownTable(
 }
 
 @Composable
-private fun HeavyBlockPlaceholder(label: String) {
+internal fun HeavyBlockPlaceholder(
+    label: String,
+    reservedHeight: Dp? = null,
+    modifier: Modifier = Modifier,
+) {
     val cloverColors = CloverTheme.colors
-    Text(
-        label,
-        color = cloverColors.textSecondary,
-        style = MaterialTheme.typography.bodySmall,
-        maxLines = 2,
-        modifier = Modifier
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .background(cloverColors.surfaceAlt, RoundedCornerShape(8.dp))
+            .then(if (reservedHeight != null) Modifier.height(reservedHeight) else Modifier)
+            .clip(shape)
+            .background(cloverColors.surfaceAlt)
+            .border(1.dp, cloverColors.border, shape)
             .padding(10.dp),
-    )
+        contentAlignment = if (reservedHeight != null) Alignment.Center else Alignment.CenterStart,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = cloverColors.textTertiary,
+            maxLines = 2,
+        )
+    }
 }
 
 @Composable
@@ -426,15 +465,32 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: Strin
 @Composable
 internal fun MarkdownImage(source: String, alt: String, headers: Map<String, String>, baseUrl: String) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
     val resolved = remember(source, baseUrl) { resolveHtmlUrl(source, baseUrl) }
+    val imageCacheKey = remember(resolved, source, configuration.screenWidthDp) {
+        LazyUiHeightCache.imageKey(resolved ?: source, configuration.screenWidthDp)
+    }
+    var cachedHeightDp by remember(imageCacheKey) {
+        mutableStateOf(LazyUiHeightCache.get(imageCacheKey))
+    }
+    val placeholderHeight = (cachedHeightDp ?: 120f).coerceIn(48f, 480f).dp
     val artifact = resolved != null && isArtifactResourceUrl(resolved, baseUrl)
     var approved by remember(resolved) { mutableStateOf(false) }
     var failed by remember(resolved, source, headers, baseUrl) { mutableStateOf(false) }
     val loader = remember(resolved, headers, baseUrl) { HtmlResourceLoader(headers, baseUrl) }
     DisposableEffect(loader) { onDispose { loader.close() } }
-    val bitmap by produceState<android.graphics.Bitmap?>(null, source) {
-        value = withContext(Dispatchers.IO) { if (source.startsWith("data:image/")) decodeMarkdownImage(source) else null }
+    val isDataImage = source.startsWith("data:image/")
+    var dataImageState by remember(source) {
+        mutableStateOf<Pair<Boolean, android.graphics.Bitmap?>>((!isDataImage) to null)
     }
+    LaunchedEffect(source) {
+        if (isDataImage) {
+            val decoded = withContext(Dispatchers.IO) { decodeMarkdownImage(source) }
+            dataImageState = true to decoded
+        }
+    }
+    val (dataImageDone, bitmap) = dataImageState
     val artifactBytes by produceState<ByteArray?>(null, resolved, artifact, loader) {
         value = null
         if (artifact) {
@@ -446,16 +502,35 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
     val imageShape = RoundedCornerShape(CloverRadii.Nested)
     when {
         bitmap != null -> Image(
-            bitmap!!.asImageBitmap(),
+            bitmap.asImageBitmap(),
             alt,
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .padding(vertical = 6.dp)
                 .widthIn(max = 420.dp)
                 .heightIn(max = 480.dp)
+                .onSizeChanged { size ->
+                    if (size.height > 0) {
+                        val dp = with(density) { size.height.toDp().value }
+                        cachedHeightDp = dp
+                        LazyUiHeightCache.put(imageCacheKey, dp)
+                    }
+                }
                 .clip(imageShape)
                 .cloverImageOutline(imageShape),
         )
+        isDataImage && !dataImageDone -> Box(
+            modifier = Modifier
+                .padding(vertical = 6.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .height(placeholderHeight)
+                .clip(imageShape)
+                .background(CloverTheme.colors.surfaceAlt),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
         resolved != null && !artifact && !approved -> TextButton(onClick = { approved = true }) {
             Text(alt.takeIf { it.isNotBlank() }?.let { "$it · 加载远程图片" } ?: "加载远程图片")
         }
@@ -464,7 +539,7 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
                 .padding(vertical = 6.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .height(120.dp)
+                .height(placeholderHeight)
                 .clip(imageShape)
                 .background(CloverTheme.colors.surfaceAlt),
             contentAlignment = Alignment.Center,
@@ -496,7 +571,7 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
                             modifier = Modifier
                                 .widthIn(max = 420.dp)
                                 .fillMaxWidth()
-                                .height(120.dp)
+                                .height(placeholderHeight)
                                 .clip(imageShape)
                                 .background(CloverTheme.colors.surfaceAlt),
                             contentAlignment = Alignment.Center,
@@ -512,6 +587,13 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
                             Modifier
                                 .widthIn(max = 420.dp)
                                 .heightIn(max = 480.dp)
+                                .onSizeChanged { size ->
+                                    if (size.height > 0) {
+                                        val dp = with(density) { size.height.toDp().value }
+                                        cachedHeightDp = dp
+                                        LazyUiHeightCache.put(imageCacheKey, dp)
+                                    }
+                                }
                                 .clip(imageShape)
                                 .cloverImageOutline(imageShape)
                         } else {
