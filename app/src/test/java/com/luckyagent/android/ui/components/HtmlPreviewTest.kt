@@ -1132,66 +1132,27 @@ class HtmlPreviewTest {
         assertFalse(plainFullscreen.select("style").last()!!.data().contains("overflow-y:hidden!important"))
     }
 
-    @Test fun luckyOpenUiBridgeSetTouchCaptureUpdatesFlagAndNotifiesOnMainThread() {
-        // Off main thread: updates AtomicBoolean synchronously and dispatches listener via postToMain
-        val offMainFlag = AtomicBoolean(false)
-        val offMainEvents = mutableListOf<Boolean>()
-        val postedTasks = ArrayDeque<Runnable>()
-        val offMainBridge = LuckyOpenUiBridge(
+    @Test fun luckyOpenUiBridgeTouchCaptureUpdatesFlagSynchronouslyAndIgnoresRetiredDocument() {
+        val flag = AtomicBoolean(false)
+        val bridge = LuckyOpenUiBridge(
             treeId = "t1",
             nodeId = "w1",
             readState = { null },
             writeState = { true },
             canSendActionCheck = { true },
             onAction = { true },
-            touchCaptured = offMainFlag,
-            onTouchCaptureChanged = { offMainEvents += it },
+            touchCaptured = flag,
             isMainThread = { false },
-            postToMain = { task ->
-                postedTasks.addLast(task)
-                true
-            },
+            postToMain = { error("Touch capture must be available before the next native input event") },
         )
 
-        offMainBridge.setTouchCapture(true)
-        assertTrue(offMainFlag.get())
-        assertTrue(offMainEvents.isEmpty())
-        assertEquals(1, postedTasks.size)
-        postedTasks.removeFirst().run()
-        assertEquals(listOf(true), offMainEvents)
+        bridge.setTouchCapture(true)
+        assertTrue(flag.get())
+        bridge.setTouchCapture(false)
+        assertFalse(flag.get())
 
-        offMainBridge.setTouchCapture(false)
-        assertFalse(offMainFlag.get())
-        assertEquals(listOf(true), offMainEvents)
-        assertEquals(1, postedTasks.size)
-        postedTasks.removeFirst().run()
-        assertEquals(listOf(true, false), offMainEvents)
-
-        // Already on main thread: updates AtomicBoolean and notifies synchronously without posting
-        val onMainFlag = AtomicBoolean(false)
-        val onMainEvents = mutableListOf<Boolean>()
-        val onMainBridge = LuckyOpenUiBridge(
-            treeId = "t1",
-            nodeId = "w1",
-            readState = { null },
-            writeState = { true },
-            canSendActionCheck = { true },
-            onAction = { true },
-            touchCaptured = onMainFlag,
-            onTouchCaptureChanged = { onMainEvents += it },
-            isMainThread = { true },
-            postToMain = {
-                fail("postToMain should not be called when already on main thread")
-                false
-            },
-        )
-
-        onMainBridge.setTouchCapture(true)
-        assertTrue(onMainFlag.get())
-        assertEquals(listOf(true), onMainEvents)
-
-        onMainBridge.setTouchCapture(false)
-        assertFalse(onMainFlag.get())
-        assertEquals(listOf(true, false), onMainEvents)
+        bridge.invalidateDocument()
+        bridge.setTouchCapture(true)
+        assertFalse(flag.get())
     }
 }

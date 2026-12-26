@@ -518,12 +518,14 @@ class OpenUiSandboxE2ETest {
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('txt')?.textContent") == "\"Dark mode text\""
         }
+        val inlineView = requireNotNull(webView())
         compose.onNodeWithContentDescription("全屏查看").performClick()
-        compose.onNodeWithContentDescription("关闭 HTML 预览").assertIsDisplayed()
+        val closePreview = compose.onNodeWithContentDescription("关闭 HTML 预览")
         compose.waitUntil(15_000) {
-            webView() != null && javascript("window.LuckyOpenUi && window.LuckyOpenUi.getTheme().isDark") == "true"
+            closePreview.isDisplayed() && webView()?.let { it !== inlineView } == true &&
+                javascript("window.LuckyOpenUi && window.LuckyOpenUi.getTheme().isDark") == "true"
         }
-        compose.onNodeWithContentDescription("关闭 HTML 预览").performClick()
+        closePreview.performClick()
     }
 
     private fun assertSingleSandbox(title: String) {

@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.screens
 
+import android.content.ClipboardManager
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -18,15 +19,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.luckyagent.android.ui.ChatBubble
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -50,6 +57,31 @@ class MarkdownFenceInstrumentedTest {
         compose.onNodeWithText(code, useUnmergedTree = true).assertTextEquals(code).assertIsDisplayed()
         compose.onNodeWithText("代码之前", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("代码之后", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test fun longDiffFenceWrapsUntilOriginalLinesAreSelectedAndCopiesExactly() {
+        val code = "@@ -1 +1 @@\n-  old\n+  " + "longIdentifier".repeat(16)
+        showBubble { ChatBubble("long-diff", "assistant", "```diff\n$code\n```") }
+        awaitCode(code)
+
+        fun lineCount(): Int {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(code, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single().lineCount
+        }
+
+        compose.onNodeWithText("原始行").assertIsDisplayed()
+        assertTrue(lineCount() > 3)
+        compose.onNodeWithText("原始行").performClick()
+        assertEquals(3, lineCount())
+        compose.onNodeWithText("复制").performClick()
+        val clipboard = InstrumentationRegistry.getInstrumentation().targetContext
+            .getSystemService(ClipboardManager::class.java)
+        compose.runOnIdle { assertEquals(code, clipboard?.primaryClip?.getItemAt(0)?.text?.toString()) }
+
+        compose.onNodeWithText("自动换行").performClick()
+        assertTrue(lineCount() > 3)
     }
 
     @Test fun streamingBubbleKeepsTheCompletedFenceAfterItsFinalBlankLinesArrive() {

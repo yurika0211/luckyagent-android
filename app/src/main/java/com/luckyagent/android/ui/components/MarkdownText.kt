@@ -260,9 +260,6 @@ internal fun markdownTableDisplayColumnWidths(rows: List<List<String>>, columns:
 internal fun markdownTableTotalWidthDp(widths: List<Dp>, dividerDp: Dp = 1.dp): Dp =
     tableTotalWidthDp(widths, dividerDp)
 
-internal fun codeBlockNeedsHorizontalScroll(source: String, thresholdChars: Int = 36): Boolean =
-    source.lineSequence().any { it.length > thresholdChars }
-
 /** Latin letters count as 1. CJK and fullwidth count as 2. */
 internal fun markdownTableDisplayUnits(text: String): Int {
     var units = 0
@@ -393,8 +390,10 @@ internal fun HeavyBlockPlaceholder(
 
 @Composable
 internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: String = "") {
-    val wide = remember(source) { codeBlockNeedsHorizontalScroll(source) }
-    val scroll = if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+    var wrapLines by rememberSaveable(source) { mutableStateOf(true) }
+    var wrapsOnScreen by remember(source) { mutableStateOf(false) }
+    val sourceLineCount = remember(source) { source.lineSequence().count() }
+    val scroll = if (wrapLines) Modifier else Modifier.horizontalScroll(rememberScrollState())
     val clipboard = LocalClipboardManager.current
     var copied by remember(source) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -423,6 +422,19 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: Strin
                 color = cloverColors.codeFg.copy(alpha = 0.72f),
                 modifier = Modifier.weight(1f),
             )
+            if (wrapsOnScreen || !wrapLines) {
+                TextButton(
+                    onClick = { wrapLines = !wrapLines },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 32.dp),
+                ) {
+                    Text(
+                        if (wrapLines) "原始行" else "自动换行",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cloverColors.codeFg,
+                    )
+                }
+            }
             TextButton(
                 onClick = {
                     clipboard.setText(AnnotatedString(source))
@@ -449,6 +461,10 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: Strin
         SelectionContainer {
             Text(
                 source,
+                softWrap = wrapLines,
+                onTextLayout = { layout ->
+                    if (wrapLines) wrapsOnScreen = layout.lineCount > sourceLineCount || layout.didOverflowWidth
+                },
                 style = CloverTheme.prose.code.copy(
                     fontFamily = FontFamily.Monospace,
                     color = cloverColors.codeFg,
