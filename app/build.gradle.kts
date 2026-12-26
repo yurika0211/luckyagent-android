@@ -61,6 +61,14 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
+        create("qa") {
+            val release = getByName("release")
+            initWith(release)
+            isShrinkResources = release.isShrinkResources
+            applicationIdSuffix = ".qa"
+            versionNameSuffix = "-qa"
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     compileOptions {
@@ -83,6 +91,13 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().withBuildType("qa")) { variant ->
+        // Keep QA on the test certificate when AGP receives a release signing override.
+        variant.signingConfig.setConfig(android.signingConfigs.getByName("debug"))
+    }
+}
+
 // The standalone preview has its own Android app. Only build the plugin-free detail
 // entrypoint here, using the engine revision of the SDK that compiles the Dart code.
 if (flutterTrial) {
@@ -97,10 +112,14 @@ if (flutterTrial) {
         commandLine(flutter, "--no-version-check", "pub", "get")
         if (gradle.startParameter.isOffline) args("--offline")
     }
-    for (mode in listOf("debug", "release")) {
-        val variant = mode.replaceFirstChar { it.uppercase() }
+    val buildTypesByMode = mapOf(
+        "debug" to listOf("debug"),
+        "release" to listOf("release", "qa"),
+    )
+    for ((mode, buildTypes) in buildTypesByMode) {
+        val capitalizedMode = mode.replaceFirstChar { it.uppercase() }
         val output = layout.buildDirectory.dir("flutterDetail/$mode").get().asFile
-        val assemble = tasks.register<Exec>("compileFlutterDetail$variant") {
+        val assemble = tasks.register<Exec>("compileFlutterDetail$capitalizedMode") {
             dependsOn(packages)
             workingDir(dart)
             val targets = if (mode == "debug") listOf("debug_android_application")
@@ -109,7 +128,7 @@ if (flutterTrial) {
                 "-dTargetFile=lib/main.dart", "-dTargetPlatform=android", "-dBuildMode=$mode",
                 "-dAndroidArchs=${arches.joinToString(" ")}", "-dMinSdkVersion=26") + targets)
         }
-        val bundle = tasks.register<Sync>("bundleFlutterDetail$variant") {
+        val bundle = tasks.register<Sync>("bundleFlutterDetail$capitalizedMode") {
             dependsOn(assemble)
             from(output) {
                 include("flutter_assets/**")
@@ -122,11 +141,14 @@ if (flutterTrial) {
             }
             into(layout.buildDirectory.dir("flutterBundle/$mode"))
         }
-        android.sourceSets[mode].assets.srcDir(layout.buildDirectory.dir("flutterBundle/$mode/assets"))
-        android.sourceSets[mode].jniLibs.srcDir(layout.buildDirectory.dir("flutterBundle/$mode/jni"))
-        tasks.matching { it.name == "pre${variant}Build" }.configureEach { dependsOn(bundle) }
-        for (artifact in listOf("flutter_embedding") + abiArtifacts) {
-            dependencies.add("${mode}Implementation", "io.flutter:${artifact}_$mode:1.0.0-$engine")
+        for (buildType in buildTypes) {
+            val variant = buildType.replaceFirstChar { it.uppercase() }
+            android.sourceSets[buildType].assets.srcDir(layout.buildDirectory.dir("flutterBundle/$mode/assets"))
+            android.sourceSets[buildType].jniLibs.srcDir(layout.buildDirectory.dir("flutterBundle/$mode/jni"))
+            tasks.matching { it.name == "pre${variant}Build" }.configureEach { dependsOn(bundle) }
+            for (artifact in listOf("flutter_embedding") + abiArtifacts) {
+                dependencies.add("${buildType}Implementation", "io.flutter:${artifact}_$mode:1.0.0-$engine")
+            }
         }
     }
 }
