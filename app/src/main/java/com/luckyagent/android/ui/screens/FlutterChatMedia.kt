@@ -197,6 +197,7 @@ internal fun FlutterChatMediaViewer(
                                 onDownload = { if (vm.chatCurrent(state)) vm.downloadAttachment(context, it) },
                                 onCancelDownload = { if (vm.chatCurrent(state)) vm.cancelAttachmentDownload(it) },
                                 onOpenFile = { if (vm.chatCurrent(state)) openSavedFile(context, vm, it) },
+                                onLoadShareLinks = if (vm.chatCurrent(state)) vm::loadDeliverableShareLinks else null,
                                 onCreateShareLink = if (vm.chatCurrent(state)) vm::createDeliverableShareLink else null,
                                 onRevokeShareLink = if (vm.chatCurrent(state)) vm::revokeDeliverableShareLink else null,
                                 onCopiedNotice = vm::notifyCopied,

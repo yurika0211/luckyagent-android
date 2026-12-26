@@ -257,7 +257,6 @@ import com.luckyagent.android.data.api.ContextInspectResponse
 import com.luckyagent.android.data.api.ContextSection
 import com.luckyagent.android.data.api.CompactTraceRecord
 import com.luckyagent.android.data.api.TokenUsage
-import com.luckyagent.android.data.api.DeliverableLinkResponse
 import com.luckyagent.android.data.api.SocketState
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppDestination
@@ -275,7 +274,10 @@ import com.luckyagent.android.ui.AttachmentDownloadUi
 import com.luckyagent.android.ui.PendingMedia
 import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.FileDeliveryBundleBar
+import com.luckyagent.android.ui.components.CreateShareLink
 import com.luckyagent.android.ui.components.FileDeliveryCard
+import com.luckyagent.android.ui.components.LoadShareLinks
+import com.luckyagent.android.ui.components.RevokeShareLink
 import com.luckyagent.android.ui.components.MarkdownText
 import com.luckyagent.android.ui.OpenUiHostCall
 import com.luckyagent.android.ui.components.OpenUiTree
@@ -2234,6 +2236,7 @@ private fun ChatConversation(
                                 },
                                 onOpenUiStructuredAction = vm::sendOpenUiStructuredAction,
                                 onOpenUiInvoke = { call -> vm.invokeOpenUiRpc(state, item.bubble, call) },
+                                onLoadShareLinks = vm::loadDeliverableShareLinks,
                                 onCreateShareLink = vm::createDeliverableShareLink,
                                 onRevokeShareLink = vm::revokeDeliverableShareLink,
                                 onBundleDownload = { targets, onDone ->
@@ -2502,6 +2505,7 @@ private fun ChatConversation(
                 },
                 onExpand = vm::expandTruncatedMessage,
                 expandingHistoryIndex = state.expandingHistoryIndex,
+                onLoadShareLinks = vm::loadDeliverableShareLinks,
                 onCreateShareLink = vm::createDeliverableShareLink,
                 onRevokeShareLink = vm::revokeDeliverableShareLink,
                 onBundleDownload = { targets, onDone ->
@@ -3084,8 +3088,9 @@ internal fun BubbleRow(
     onWriteOpenUiWidgetState: (treeId: String, widgetId: String, stateJson: String) -> Boolean = { _, _, _ -> true },
     onOpenUiStructuredAction: (OpenUiAction) -> Boolean = { false },
     onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
-    onCreateShareLink: ((deliverable: String, ttlSeconds: Long?, onResult: (Result<DeliverableLinkResponse>) -> Unit) -> Unit)? = null,
-    onRevokeShareLink: ((token: String, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
     onBundleDownload: ((deliverables: List<String>, onDone: () -> Unit) -> Unit)? = null,
     onCopiedNotice: () -> Unit = {},
     chartServerError: String? = null,
@@ -3271,6 +3276,7 @@ internal fun BubbleRow(
                                     download = downloadFor(media),
                                     onCancelDownload = onCancelDownload,
                                     onOpenFile = onOpenFile,
+                                    onLoadShareLinks = onLoadShareLinks,
                                     onCreateShareLink = onCreateShareLink,
                                     onRevokeShareLink = onRevokeShareLink,
                                     onCopiedNotice = onCopiedNotice,
@@ -4036,8 +4042,9 @@ private fun ThinkingSheet(
     onCopy: (ChatBubble) -> Unit,
     onExpand: (ChatBubble) -> Unit = {},
     expandingHistoryIndex: Int = -1,
-    onCreateShareLink: ((deliverable: String, ttlSeconds: Long?, onResult: (Result<DeliverableLinkResponse>) -> Unit) -> Unit)? = null,
-    onRevokeShareLink: ((token: String, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
     onBundleDownload: ((deliverables: List<String>, onDone: () -> Unit) -> Unit)? = null,
     onCopiedNotice: () -> Unit = {},
 ) {
@@ -4112,6 +4119,7 @@ private fun ThinkingSheet(
                         onCopy,
                         onExpand,
                         expanding = expandingHistoryIndex >= 0 && expandingHistoryIndex == step.historyIndex,
+                        onLoadShareLinks = onLoadShareLinks,
                         onCreateShareLink = onCreateShareLink,
                         onRevokeShareLink = onRevokeShareLink,
                         onBundleDownload = onBundleDownload,
@@ -4164,8 +4172,9 @@ private fun ToolPart(
     onCopy: (ChatBubble) -> Unit,
     onExpand: (ChatBubble) -> Unit = {},
     expanding: Boolean = false,
-    onCreateShareLink: ((deliverable: String, ttlSeconds: Long?, onResult: (Result<DeliverableLinkResponse>) -> Unit) -> Unit)? = null,
-    onRevokeShareLink: ((token: String, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
     onBundleDownload: ((deliverables: List<String>, onDone: () -> Unit) -> Unit)? = null,
     onCopiedNotice: () -> Unit = {},
 ) {
@@ -4254,6 +4263,7 @@ private fun ToolPart(
                     media, imageHeaders, imageBaseUrl, onDownload, downloadFor(media),
                     onCancelDownload = onCancelDownload,
                     onOpenFile = onOpenFile,
+                    onLoadShareLinks = onLoadShareLinks,
                     onCreateShareLink = onCreateShareLink,
                     onRevokeShareLink = onRevokeShareLink,
                     onCopiedNotice = onCopiedNotice,
@@ -6058,8 +6068,9 @@ internal fun ChatMediaPreview(
     compact: Boolean = false,
     onCancelDownload: (ChatMedia) -> Unit = {},
     onOpenFile: (ChatMedia) -> Unit = {},
-    onCreateShareLink: ((deliverable: String, ttlSeconds: Long?, onResult: (Result<DeliverableLinkResponse>) -> Unit) -> Unit)? = null,
-    onRevokeShareLink: ((token: String, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
     onCopiedNotice: () -> Unit = {},
 ) {
     val descriptor = media.descriptor
@@ -6167,6 +6178,7 @@ internal fun ChatMediaPreview(
             } else {
                 null
             },
+            onLoadShareLinks = onLoadShareLinks,
             onCreateShareLink = onCreateShareLink,
             onRevokeShareLink = onRevokeShareLink,
             onCopiedNotice = onCopiedNotice,
@@ -6183,6 +6195,7 @@ internal fun ChatMediaPreview(
             } else {
                 null
             },
+            onLoadShareLinks = onLoadShareLinks,
             onCreateShareLink = onCreateShareLink,
             onRevokeShareLink = onRevokeShareLink,
             onCopiedNotice = onCopiedNotice,

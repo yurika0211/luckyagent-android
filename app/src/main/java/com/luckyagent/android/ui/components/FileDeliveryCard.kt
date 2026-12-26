@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.DeliverableLinkResponse
+import com.luckyagent.android.data.api.DeliverableLinkSummary
 import com.luckyagent.android.ui.AttachmentDownloadPhase
 import com.luckyagent.android.ui.AttachmentDownloadUi
 import com.luckyagent.android.ui.ChatMedia
@@ -69,6 +70,7 @@ import com.luckyagent.android.ui.screens.attachmentKind
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.util.FileBubbleAction
+import com.luckyagent.android.ui.util.artifactDownloadUrl
 import com.luckyagent.android.ui.util.canDownloadAttachment
 import com.luckyagent.android.ui.util.fileBubbleAction
 import com.luckyagent.android.ui.util.fileBubbleSubtitle
@@ -76,13 +78,17 @@ import com.luckyagent.android.ui.util.fileTypeLabel
 import com.luckyagent.android.ui.util.formatTransferSize
 import com.luckyagent.android.ui.util.lockDownloadTotal
 import com.luckyagent.android.ui.util.middleEllipsisFileName
+import com.luckyagent.android.ui.util.resolveAttachmentDownloadUrl
 import com.luckyagent.android.ui.util.sanitizeFileName
+import com.luckyagent.android.ui.util.validatedArtifactPath
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.time.Instant
 
 internal data class ResolvedDeliverableShareLink(
     val token: String,
     val url: String,
     val expiresAt: String?,
+    val id: String = token,
 )
 
 internal fun formatDeliveryFileSize(bytes: Long?): String =
@@ -91,24 +97,42 @@ internal fun formatDeliveryFileSize(bytes: Long?): String =
 internal fun formatMimeBadge(fileName: String, mimeType: String?): String =
     fileTypeLabel(sanitizeFileName(fileName), mimeType)
 
-internal fun deliverableIdentifier(media: ChatMedia): String? =
-    listOf(
-        media.descriptor.fileId,
-        media.descriptor.filePath,
-        media.descriptor.fileUrl,
-        media.descriptor.fileName,
-    ).firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotEmpty) }
+internal fun deliverableStoredName(fileUrl: String, apiBase: String): String? {
+    val endpoint = (apiBase.trim().trimEnd('/') + "/api/v1/artifacts").toHttpUrlOrNull() ?: return null
+    if (endpoint.username.isNotEmpty() || endpoint.password.isNotEmpty()) return null
+    val rawUrl = fileUrl.trim()
+    if (rawUrl.startsWith("//") || '\\' in rawUrl) return null
+    val url = resolveAttachmentDownloadUrl(rawUrl, apiBase)?.toHttpUrlOrNull() ?: return null
+    if (url.newBuilder().query(null).build() != endpoint) return null
+    val relative = url.queryParameterValues("path").singleOrNull()?.let(::validatedArtifactPath) ?: return null
+    if (!relative.startsWith("workspace/deliverables/")) return null
+    val storedName = relative.removePrefix("workspace/deliverables/")
+    if ('/' in storedName || storedName.startsWith('.') || storedName != storedName.trim()) return null
+    return storedName
+}
+
+/** file_id is also used by uploads. Only accept the stored name of a local deliverable. */
+internal fun deliverableIdentifier(media: ChatMedia, apiBase: String): String? {
+    if (media.localUri != null) return null
+    val descriptor = media.descriptor
+    val path = descriptor.filePath.orEmpty().trim().replace('\\', '/')
+    if ("://" in path || path.split('/').any { it == "." || it == ".." }) return null
+    val url = descriptor.fileUrl?.takeIf { it.isNotBlank() } ?: artifactDownloadUrl(path, apiBase) ?: return null
+    val storedName = deliverableStoredName(url, apiBase) ?: return null
+    val relative = "workspace/deliverables/$storedName"
+    if (path.isNotEmpty() && path != relative && !path.endsWith("/$relative")) return null
+    // Legacy events may omit file_id or use the tools ID without the extension.
+    val id = descriptor.fileId
+    return storedName.takeIf { id.isNullOrBlank() || id == storedName || id == storedName.substringBeforeLast('.') }
+}
 
 internal fun bundleDeliverableTargets(
     attachments: List<ChatMedia>,
     apiBase: String,
 ): List<String> = attachments
     .asSequence()
-    .filter { media ->
-        attachmentKind(media.descriptor) != "image" &&
-            canDownloadAttachment(media.descriptor.fileUrl, media.descriptor.filePath, apiBase)
-    }
-    .mapNotNull(::deliverableIdentifier)
+    .filter { attachmentKind(it.descriptor) != "image" }
+    .mapNotNull { deliverableIdentifier(it, apiBase) }
     .distinct()
     .toList()
 
@@ -137,7 +161,9 @@ internal fun resolveDeliverableShareLink(
         ?: response.expiresAt?.trim()?.takeIf { it.isNotEmpty() }
     if (rawUrl.isEmpty()) return null
     val resolvedUrl = resolveShareUrlAgainstBase(rawUrl, apiBase) ?: return null
-    return ResolvedDeliverableShareLink(token = token, url = resolvedUrl, expiresAt = expiresAt)
+    val id = response.link?.id?.trim()?.takeIf { it.isNotEmpty() }
+        ?: response.id.trim().ifEmpty { token }
+    return ResolvedDeliverableShareLink(token = token, url = resolvedUrl, expiresAt = expiresAt, id = id)
 }
 
 private fun resolveShareUrlAgainstBase(rawUrl: String, apiBase: String): String? {
@@ -155,6 +181,75 @@ private fun resolveShareUrlAgainstBase(rawUrl: String, apiBase: String): String?
     if (parsed.scheme != "http" && parsed.scheme != "https") return null
     if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
     return parsed.toString()
+}
+
+internal typealias LoadShareLinks = (onResult: (Result<List<DeliverableLinkSummary>>) -> Unit) -> Unit
+internal typealias CreateShareLink = (deliverable: String, ttlSeconds: Long?, onResult: (Result<DeliverableLinkResponse>) -> Unit) -> Unit
+internal typealias RevokeShareLink = (id: String, onResult: (Result<Unit>) -> Unit) -> Unit
+
+/** The server only returns the secret URL once. On reopen we can still revoke by public ID. */
+internal class DeliverableShares(private val deliverable: String, private val apiBase: String) {
+    var links by mutableStateOf(emptyList<ResolvedDeliverableShareLink>())
+        private set
+    var loading by mutableStateOf(false)
+        private set
+    var creating by mutableStateOf(false)
+        private set
+    var revokingId by mutableStateOf<String?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    val busy get() = loading || creating || revokingId != null
+
+    fun load(loader: LoadShareLinks) {
+        if (busy) return
+        loading = true
+        error = null
+        loader { result ->
+            loading = false
+            result.onSuccess { summaries ->
+                val known = links.associateBy { it.id }
+                val now = Instant.now()
+                links = summaries.asReversed().mapNotNull { summary ->
+                    if (summary.deliverable != deliverable || summary.revoked || summary.id.isBlank()) return@mapNotNull null
+                    val expires = summary.expiresAt ?: return@mapNotNull null
+                    val expiry = runCatching { Instant.parse(expires) }.getOrNull() ?: return@mapNotNull null
+                    if (!expiry.isAfter(now)) return@mapNotNull null
+                    known[summary.id]?.copy(expiresAt = expires)
+                        ?: ResolvedDeliverableShareLink(token = "", url = "", expiresAt = expires, id = summary.id)
+                }.distinctBy { it.id }
+            }.onFailure { error = it.message ?: "读取分享链接失败" }
+        }
+    }
+
+    fun create(ttlSeconds: Long, creator: CreateShareLink) {
+        if (busy) return
+        creating = true
+        error = null
+        creator(deliverable, ttlSeconds) { result ->
+            creating = false
+            result.onSuccess { response ->
+                val link = resolveDeliverableShareLink(response, apiBase)
+                if (link == null || link.id.isBlank()) {
+                    error = "返回的分享链接无效"
+                } else {
+                    links = listOf(link) + links.filterNot { it.id == link.id }
+                }
+            }.onFailure { error = it.message ?: "生成链接失败" }
+        }
+    }
+
+    fun revoke(id: String, revoker: RevokeShareLink) {
+        if (busy || links.none { it.id == id }) return
+        revokingId = id
+        error = null
+        revoker(id) { result ->
+            revokingId = null
+            result.onSuccess {
+                links = links.filterNot { it.id == id }
+            }.onFailure { error = it.message ?: "撤销链接失败" }
+        }
+    }
 }
 
 private data class ShareTtlOption(val label: String, val seconds: Long)
@@ -180,8 +275,9 @@ internal fun FileDeliveryCard(
     onOpen: (ChatMedia) -> Unit,
     download: AttachmentDownloadUi? = null,
     onPreview: (() -> Unit)? = null,
-    onCreateShareLink: ((deliverable: String, ttlSeconds: Long?, onResult: (Result<DeliverableLinkResponse>) -> Unit) -> Unit)? = null,
-    onRevokeShareLink: ((token: String, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
+    onLoadShareLinks: LoadShareLinks? = null,
+    onCreateShareLink: CreateShareLink? = null,
+    onRevokeShareLink: RevokeShareLink? = null,
     onCopiedNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -193,7 +289,7 @@ internal fun FileDeliveryCard(
     val mimeBadge = formatMimeBadge(safeName, descriptor.mimeType)
     val sizeLabel = formatDeliveryFileSize(descriptor.fileSize)
     val action = fileBubbleAction(download)
-    val deliverableId = remember(media) { deliverableIdentifier(media) }
+    val deliverableId = remember(media, imageBaseUrl) { deliverableIdentifier(media, imageBaseUrl) }
     val downloadable = canDownloadAttachment(descriptor.fileUrl, descriptor.filePath, imageBaseUrl)
     val openReady = action == FileBubbleAction.Open
     var lockedTotal by remember(descriptor.fileUrl, descriptor.filePath, safeName) { mutableStateOf<Long?>(null) }
@@ -206,10 +302,9 @@ internal fun FileDeliveryCard(
 
     var shareExpanded by remember(deliverableId, imageBaseUrl) { mutableStateOf(false) }
     var selectedTtlSeconds by remember(deliverableId, imageBaseUrl) { mutableLongStateOf(3600L) }
-    var creatingLink by remember(deliverableId, imageBaseUrl) { mutableStateOf(false) }
-    var revokingLink by remember(deliverableId, imageBaseUrl) { mutableStateOf(false) }
-    var activeLink by remember(deliverableId, imageBaseUrl) { mutableStateOf<ResolvedDeliverableShareLink?>(null) }
-    var shareError by remember(deliverableId, imageBaseUrl) { mutableStateOf<String?>(null) }
+    val shares = remember(deliverableId, imageBaseUrl) {
+        deliverableId?.let { DeliverableShares(it, imageBaseUrl) }
+    }
 
     val cardShape = RoundedCornerShape(CloverRadii.Nested)
     Surface(
@@ -316,7 +411,7 @@ internal fun FileDeliveryCard(
                 }
             }
 
-            val canShare = onCreateShareLink != null && deliverableId != null && downloadable
+            val canShare = onCreateShareLink != null && shares != null && downloadable
             if (onPreview != null || canShare || openReady) {
                 HorizontalDivider(thickness = 1.dp, color = colors.border)
                 FlowRow(
@@ -354,7 +449,10 @@ internal fun FileDeliveryCard(
                     }
                     if (canShare) {
                         TextButton(
-                            onClick = { shareExpanded = !shareExpanded },
+                            onClick = {
+                                shareExpanded = !shareExpanded
+                                if (shareExpanded && onLoadShareLinks != null) shares?.load(onLoadShareLinks)
+                            },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             Icon(
@@ -374,7 +472,8 @@ internal fun FileDeliveryCard(
                 }
             }
 
-            AnimatedVisibility(visible = shareExpanded && onCreateShareLink != null && deliverableId != null) {
+            AnimatedVisibility(visible = shareExpanded && canShare) {
+                if (shares == null || onCreateShareLink == null) return@AnimatedVisibility
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -416,31 +515,12 @@ internal fun FileDeliveryCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
-                            onClick = {
-                                val target = deliverableId ?: return@OutlinedButton
-                                val creator = onCreateShareLink ?: return@OutlinedButton
-                                creatingLink = true
-                                shareError = null
-                                creator(target, selectedTtlSeconds) { result ->
-                                    creatingLink = false
-                                    result.onSuccess { response ->
-                                        val resolved = resolveDeliverableShareLink(response, imageBaseUrl)
-                                        if (resolved == null) {
-                                            shareError = "返回的分享链接无效"
-                                        } else {
-                                            activeLink = resolved
-                                            shareError = null
-                                        }
-                                    }.onFailure { err ->
-                                        shareError = err.message ?: "生成链接失败"
-                                    }
-                                }
-                            },
-                            enabled = !creatingLink && !revokingLink,
+                            onClick = { shares.create(selectedTtlSeconds, onCreateShareLink) },
+                            enabled = !shares.busy,
                             border = BorderStroke(1.dp, colors.borderStrong),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
-                            if (creatingLink) {
+                            if (shares.creating || shares.loading) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(14.dp),
                                     strokeWidth = 1.5.dp,
@@ -449,20 +529,24 @@ internal fun FileDeliveryCard(
                                 Spacer(Modifier.width(6.dp))
                             }
                             Text(
-                                if (activeLink == null) "生成链接" else "重新生成",
+                                when {
+                                    shares.loading -> "读取分享链接中"
+                                    shares.links.isEmpty() -> "生成链接"
+                                    else -> "新增链接"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.text,
                             )
                         }
                     }
-                    shareError?.let { err ->
+                    shares.error?.let { err ->
                         Text(
                             text = err,
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.danger,
                         )
                     }
-                    activeLink?.let { link ->
+                    shares.links.forEach { link ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -473,7 +557,7 @@ internal fun FileDeliveryCard(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = link.url,
+                                text = link.url.ifEmpty { "分享链接 ${link.id}" },
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 color = colors.text,
                                 maxLines = 2,
@@ -492,7 +576,7 @@ internal fun FileDeliveryCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                TextButton(
+                                if (link.url.isNotEmpty()) TextButton(
                                     onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         cm.setPrimaryClip(ClipData.newPlainText("luckyagent-share-link", link.url))
@@ -509,21 +593,10 @@ internal fun FileDeliveryCard(
                                     Spacer(Modifier.width(4.dp))
                                     Text("复制链接", style = MaterialTheme.typography.labelSmall, color = colors.accent)
                                 }
-                                if (onRevokeShareLink != null && link.token.isNotBlank()) {
+                                if (onRevokeShareLink != null) {
                                     TextButton(
-                                        onClick = {
-                                            revokingLink = true
-                                            shareError = null
-                                            onRevokeShareLink(link.token) { result ->
-                                                revokingLink = false
-                                                result.onSuccess {
-                                                    activeLink = null
-                                                }.onFailure { err ->
-                                                    shareError = err.message ?: "撤销链接失败"
-                                                }
-                                            }
-                                        },
-                                        enabled = !revokingLink,
+                                        onClick = { shares.revoke(link.id, onRevokeShareLink) },
+                                        enabled = !shares.busy,
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     ) {
                                         Icon(
@@ -534,7 +607,7 @@ internal fun FileDeliveryCard(
                                         )
                                         Spacer(Modifier.width(4.dp))
                                         Text(
-                                            if (revokingLink) "撤销中" else "撤销",
+                                            if (shares.revokingId == link.id) "撤销中" else "撤销",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.danger,
                                         )

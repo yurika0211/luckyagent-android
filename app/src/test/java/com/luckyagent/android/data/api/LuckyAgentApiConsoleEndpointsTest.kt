@@ -219,6 +219,29 @@ class LuckyAgentApiConsoleEndpointsTest {
     }
 
     @Test
+    fun deliverableHistoryCanBeRevokedByIdWithoutReceivingTheSecretToken() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            """{"deliverables":[],"links":[
+                {"id":"dl_a","deliverable":"10ab.pdf","expires_at":"2099-01-01T00:00:00Z","revoked":false},
+                {"id":"dl_b","deliverable":"10ab.pdf","expires_at":"2099-01-01T00:00:01Z","revoked":false}
+            ]}""",
+        ))
+        val links = api.listDeliverables(origin).getOrThrow().links
+        assertEquals("/api/v1/deliverables", server.takeRequest().path)
+        assertEquals(listOf("dl_a", "dl_b"), links.map { it.id })
+        links.forEach { link ->
+            assertTrue(link.token.isEmpty() && link.url.isEmpty())
+            assertEquals("10ab.pdf", link.deliverable)
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            api.revokeDeliverableLink(link.id, origin).getOrThrow()
+            val request = server.takeRequest()
+            assertEquals("DELETE", request.method)
+            assertEquals("/api/v1/deliverables/links/${link.id}", request.path)
+            assertEquals("Bearer secret-token", request.getHeader("Authorization"))
+        }
+    }
+
+    @Test
     fun deliverablesToolDownloadsAndSkillsEndpointsWorkWithAuthAndErrors() = runBlocking {
         val xApiKeyOrigin = origin.copy(useBearer = false, apiKey = "raw-key")
         val bundleBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04)

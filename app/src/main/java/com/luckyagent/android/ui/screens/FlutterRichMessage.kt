@@ -378,7 +378,7 @@ internal fun rememberFlutterRichMessage(
                 "kind" to attachmentKind(media.descriptor),
                 "mime" to formatMimeBadge(fileName, media.descriptor.mimeType),
                 "sizeLabel" to formatDeliveryFileSize(media.descriptor.fileSize),
-                "deliverableId" to deliverableIdentifier(media).orEmpty(),
+                "deliverableId" to deliverableIdentifier(media, base).orEmpty(),
                 "thumb" to chatHistoryThumbnailId(bubble.id, index),
                 "phase" to (download?.phase ?: AttachmentDownloadPhase.Idle).name,
                 "progress" to (download?.percent ?: -1),
@@ -469,6 +469,7 @@ internal fun rememberFlutterRichMessage(
                 }
             }
             "richBundleZip" -> {
+                if (latest.attachments != bubble.attachments) return@action
                 val targets = bundleDeliverableTargets(latest.attachments, current.settings.apiBase)
                 if (targets.size >= 2) {
                     vm.downloadDeliverablesZip(context, targets)

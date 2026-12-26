@@ -45,6 +45,7 @@ import com.luckyagent.android.data.api.AttachmentDownload
 import com.luckyagent.android.data.api.CompactSessionResult
 import com.luckyagent.android.data.api.DeliverableEntry
 import com.luckyagent.android.data.api.DeliverableLinkResponse
+import com.luckyagent.android.data.api.DeliverableLinkSummary
 import com.luckyagent.android.data.api.LuckyAgentApi
 import com.luckyagent.android.data.api.MediaAttachment
 import com.luckyagent.android.data.media.ChatImageUpload
@@ -3575,6 +3576,22 @@ class AppViewModel(
                 backend = { openUiHostBackendFor(origin) },
             )
             call.reply(result)
+        }
+    }
+
+    fun loadDeliverableShareLinks(onResult: (Result<List<DeliverableLinkSummary>>) -> Unit) {
+        val origin = _ui.value
+        if (isStandaloneConnection() || !taskConnectionMatches(origin)) {
+            onResult(Result.failure(IllegalStateException("请先连接电脑")))
+            return
+        }
+        viewModelScope.launch {
+            val result = container.api.listDeliverables(origin.settings).map { it.links }
+            if (!taskConnectionMatches(origin)) {
+                onResult(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            onResult(result)
         }
     }
 
