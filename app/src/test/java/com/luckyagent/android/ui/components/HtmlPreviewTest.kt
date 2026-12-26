@@ -21,6 +21,7 @@ import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class HtmlPreviewTest {
@@ -771,5 +772,135 @@ class HtmlPreviewTest {
         val injectedFullStyle = fullDoc.select("style").last()!!.data()
         assertTrue(injectedFullStyle.contains(":where(body){font-size:14px;line-height:1.6"))
         assertFalse(injectedFullStyle.contains("height:auto!important"))
+    }
+
+    @Test fun openUiInlineHtmlHeightExpandsPastViewportCapUpToSafetyLimit() {
+        val viewport = 800f
+        assertEquals(48f, openUiInlineHtmlHeight(0, viewport), 0.01f)
+        assertEquals(48f, openUiInlineHtmlHeight(-12, viewport), 0.01f)
+        assertEquals(24f, openUiInlineHtmlHeight(10, viewport), 0.01f)
+
+        // Expands past the 72% viewport cap used by plain InlineHtmlPreview
+        val tallMeasured = 1200
+        assertEquals(viewport * 0.72f, inlineHtmlCardHeight(tallMeasured, viewport), 0.01f)
+        assertEquals(1200f, openUiInlineHtmlHeight(tallMeasured, viewport), 0.01f)
+
+        // Coerced at OPENUI_INLINE_MAX_HEIGHT_DP safety limit
+        assertEquals(4096f, OPENUI_INLINE_MAX_HEIGHT_DP, 0.01f)
+        assertEquals(OPENUI_INLINE_MAX_HEIGHT_DP, openUiInlineHtmlHeight(8000, viewport), 0.01f)
+    }
+
+    @Test fun openUiInlineDocumentHidesRootVerticalOverflowWhileFullscreenAndPlainInlineKeepScroll() {
+        val source = "<p>widget</p>"
+
+        val openUiInline = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = true,
+                enableOpenUiBridge = true,
+            ),
+        )
+        val openUiInlineStyle = openUiInline.select("style").last()!!.data()
+        assertTrue(openUiInlineStyle.contains("html,body{min-height:0!important;height:auto!important;overflow-y:hidden!important}"))
+        val csp = openUiInline.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+
+        val plainInline = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = true,
+                enableOpenUiBridge = false,
+            ),
+        )
+        val plainInlineStyle = plainInline.select("style").last()!!.data()
+        assertTrue(plainInlineStyle.contains("html,body{min-height:0!important;height:auto!important}"))
+        assertFalse(plainInlineStyle.contains("overflow-y:hidden!important"))
+
+        val openUiFullscreen = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = false,
+                enableOpenUiBridge = true,
+            ),
+        )
+        val openUiFullscreenStyle = openUiFullscreen.select("style").last()!!.data()
+        assertFalse(openUiFullscreenStyle.contains("overflow-y:hidden!important"))
+        assertFalse(openUiFullscreenStyle.contains("height:auto!important"))
+
+        val plainFullscreen = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = false,
+                enableOpenUiBridge = false,
+            ),
+        )
+        assertFalse(plainFullscreen.select("style").last()!!.data().contains("overflow-y:hidden!important"))
+    }
+
+    @Test fun luckyOpenUiBridgeSetTouchCaptureUpdatesFlagAndNotifiesOnMainThread() {
+        // Off main thread: updates AtomicBoolean synchronously and dispatches listener via postToMain
+        val offMainFlag = AtomicBoolean(false)
+        val offMainEvents = mutableListOf<Boolean>()
+        val postedTasks = ArrayDeque<Runnable>()
+        val offMainBridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            touchCaptured = offMainFlag,
+            onTouchCaptureChanged = { offMainEvents += it },
+            isMainThread = { false },
+            postToMain = { task ->
+                postedTasks.addLast(task)
+                true
+            },
+        )
+
+        offMainBridge.setTouchCapture(true)
+        assertTrue(offMainFlag.get())
+        assertTrue(offMainEvents.isEmpty())
+        assertEquals(1, postedTasks.size)
+        postedTasks.removeFirst().run()
+        assertEquals(listOf(true), offMainEvents)
+
+        offMainBridge.setTouchCapture(false)
+        assertFalse(offMainFlag.get())
+        assertEquals(listOf(true), offMainEvents)
+        assertEquals(1, postedTasks.size)
+        postedTasks.removeFirst().run()
+        assertEquals(listOf(true, false), offMainEvents)
+
+        // Already on main thread: updates AtomicBoolean and notifies synchronously without posting
+        val onMainFlag = AtomicBoolean(false)
+        val onMainEvents = mutableListOf<Boolean>()
+        val onMainBridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            touchCaptured = onMainFlag,
+            onTouchCaptureChanged = { onMainEvents += it },
+            isMainThread = { true },
+            postToMain = {
+                fail("postToMain should not be called when already on main thread")
+                false
+            },
+        )
+
+        onMainBridge.setTouchCapture(true)
+        assertTrue(onMainFlag.get())
+        assertEquals(listOf(true), onMainEvents)
+
+        onMainBridge.setTouchCapture(false)
+        assertFalse(onMainFlag.get())
+        assertEquals(listOf(true, false), onMainEvents)
     }
 }
