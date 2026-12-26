@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,16 +75,21 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
     var dialogChangeCount by rememberSaveable { mutableStateOf(0) }
     val busy = manager.operation != null
     val canManage = manager.loaded && manager.loadError == null && !manager.loading && !busy
-    val selected = manager.plugins.firstOrNull { it.name == selectedName }
-    val filtered = manager.plugins.filter { plugin ->
-        val matchesFilter = when (filter) {
-            "已启用" -> plugin.enabled
-            "已停用" -> !plugin.enabled
-            "异常" -> !plugin.error.isNullOrBlank()
-            else -> true
+    val selected = remember(manager.plugins, selectedName) { manager.plugins.firstOrNull { it.name == selectedName } }
+    val needle = query.trim()
+    val filtered = remember(manager.plugins, filter, needle) {
+        manager.plugins.filter { plugin ->
+            val matchesFilter = when (filter) {
+                "已启用" -> plugin.enabled
+                "已停用" -> !plugin.enabled
+                "异常" -> !plugin.error.isNullOrBlank()
+                else -> true
+            }
+            matchesFilter && (plugin.name.contains(needle, ignoreCase = true) ||
+                plugin.description.contains(needle, ignoreCase = true) ||
+                plugin.source.contains(needle, ignoreCase = true) ||
+                plugin.version.contains(needle, ignoreCase = true))
         }
-        matchesFilter && listOf(plugin.name, plugin.description, plugin.source, plugin.version)
-            .any { it.contains(query.trim(), ignoreCase = true) }
     }
     fun openDialog(kind: String, name: String = "") {
         vm.clearPluginOperationError()

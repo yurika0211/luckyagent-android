@@ -164,12 +164,24 @@ internal fun htmlSpanStyle(node: HtmlNode.Element, colors: Map<String, Color>, l
     )
 }
 
+private val namedHtmlColors = mapOf(
+    "red" to 0xFFFF0000,
+    "green" to 0xFF008000,
+    "blue" to 0xFF0000FF,
+    "black" to 0xFF000000,
+    "white" to 0xFFFFFFFF,
+    "gray" to 0xFF808080,
+    "grey" to 0xFF808080,
+    "orange" to 0xFFFFA500,
+    "yellow" to 0xFFFFFF00,
+    "purple" to 0xFF800080,
+    "transparent" to 0L,
+)
+private val rgbColorRegex = Regex("""rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)""")
+
 internal fun parseHtmlColor(value: String?): Color? {
     val text = value?.trim()?.lowercase() ?: return null
-    val named = mapOf("red" to 0xFFFF0000, "green" to 0xFF008000, "blue" to 0xFF0000FF,
-        "black" to 0xFF000000, "white" to 0xFFFFFFFF, "gray" to 0xFF808080, "grey" to 0xFF808080,
-        "orange" to 0xFFFFA500, "yellow" to 0xFFFFFF00, "purple" to 0xFF800080, "transparent" to 0L)
-    named[text]?.let { return Color(it) }
+    namedHtmlColors[text]?.let { return Color(it) }
     if (text.startsWith('#')) {
         val hex = text.drop(1)
         val expanded = if (hex.length == 3 || hex.length == 4) hex.map { "$it$it" }.joinToString("") else hex
@@ -180,7 +192,7 @@ internal fun parseHtmlColor(value: String?): Color? {
             else -> null
         }
     }
-    val rgb = Regex("""rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)""").matchEntire(text) ?: return null
+    val rgb = rgbColorRegex.matchEntire(text) ?: return null
     val components = (1..3).map { rgb.groupValues[it].toIntOrNull()?.coerceIn(0, 255) ?: return null }
     return Color(components[0], components[1], components[2],
         ((rgb.groupValues[4].toFloatOrNull() ?: 1f).coerceIn(0f, 1f) * 255).toInt())

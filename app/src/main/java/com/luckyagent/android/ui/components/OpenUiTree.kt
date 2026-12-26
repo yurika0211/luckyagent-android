@@ -37,12 +37,14 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -134,6 +136,8 @@ import com.luckyagent.android.ui.theme.IonText2
 import com.luckyagent.android.ui.theme.IonText3
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonPrimitive
 
 private val IonControlShape = RoundedCornerShape(8.dp)
@@ -201,6 +205,7 @@ fun OpenUiTree(
     onNotice: (String) -> Unit = {},
     onChartApply: (widgetId: String, values: Map<String, String>, chart: OpenUiAction?) -> Boolean = { _, _, _ -> false },
     chartServerError: String? = null,
+    surfaceActive: Boolean = true,
 ) {
     if (tree.nodes.isEmpty()) return
     val ion = ionPalette()
@@ -239,6 +244,7 @@ fun OpenUiTree(
                         onNotice = onNotice,
                         onChartApply = onChartApply,
                         chartServerError = chartServerError,
+                        surfaceActive = surfaceActive,
                     )
                 }
                 if (actionsWaiting) {
@@ -288,6 +294,7 @@ private fun OpenUiNodeView(
     onNotice: (String) -> Unit = {},
     onChartApply: (widgetId: String, values: Map<String, String>, chart: OpenUiAction?) -> Boolean = { _, _, _ -> false },
     chartServerError: String? = null,
+    surfaceActive: Boolean = true,
 ) {
     when (node.type) {
         "Table" -> OpenUiTable(node, ion)
@@ -314,7 +321,15 @@ private fun OpenUiNodeView(
         }
         "Svg" -> {
             val markup = node.props.string("markup").orEmpty()
-            val svg = staticSvgDocument(markup)
+            var parsed by remember(markup) { mutableStateOf(false) }
+            var document by remember(markup) { mutableStateOf<SvgDocument?>(null) }
+            LaunchedEffect(markup, surfaceActive) {
+                if (surfaceActive && !parsed) {
+                    document = withContext(Dispatchers.Default) { staticSvgDocument(markup) }
+                    parsed = true
+                }
+            }
+            val svg = document
             if (svg != null) {
                 Box(
                     Modifier
@@ -323,13 +338,20 @@ private fun OpenUiNodeView(
                         .background(ion.header)
                         .padding(8.dp),
                 ) {
-                    InlineSvgPreview(source = markup, svg = svg)
+                    if (surfaceActive) {
+                        InlineSvgPreview(source = markup, svg = svg)
+                    } else {
+                        Text("示意图离屏，滚回来再画", color = ion.text2, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             } else {
                 Text("示意图", color = ion.text2, style = MaterialTheme.typography.bodySmall)
             }
         }
-        "Markdown" -> MarkdownText(markdown = node.props.string("text").orEmpty())
+        "Markdown" -> MarkdownText(
+            markdown = node.props.string("text").orEmpty(),
+            active = surfaceActive,
+        )
         "Actions" -> OpenUiActions(node, interactive, selectedWidgetId, onAction, ion)
         else -> {}
     }
@@ -529,18 +551,22 @@ private fun OpenUiChart(
     }
     var chartPhase by remember(node.id, contract?.dataVersion) { mutableStateOf("complete") }
     var chartMessage by remember(node.id, contract?.dataVersion) { mutableStateOf("") }
-    val chartScreen = contract?.let { current ->
-        OpenUiChartScreen(
-            chart = current,
-            draft = chartDraft,
-            phase = chartPhase,
-            message = chartMessage,
-        ).onServerFrame(OpenUiDelta(treeId = "", state = "complete", nodes = listOf(node)), chartServerError)
+    val chartScreen = remember(node, contract, chartDraft, chartPhase, chartMessage, chartServerError) {
+        contract?.let { current ->
+            OpenUiChartScreen(
+                chart = current,
+                draft = chartDraft,
+                phase = chartPhase,
+                message = chartMessage,
+            ).onServerFrame(OpenUiDelta(treeId = "", state = "complete", nodes = listOf(node)), chartServerError)
+        }
     }
-    if (chartScreen != null && (chartScreen.phase != chartPhase || chartScreen.message != chartMessage || chartScreen.draft != chartDraft)) {
-        chartPhase = chartScreen.phase
-        chartMessage = chartScreen.message
-        chartDraft = chartScreen.draft
+    androidx.compose.runtime.LaunchedEffect(chartScreen) {
+        if (chartScreen != null && (chartScreen.phase != chartPhase || chartScreen.message != chartMessage || chartScreen.draft != chartDraft)) {
+            chartPhase = chartScreen.phase
+            chartMessage = chartScreen.message
+            chartDraft = chartScreen.draft
+        }
     }
     val unit = node.props.string("unit").orEmpty()
     val fullLabels = node.props.stringList("labels").ifEmpty { node.props.stringList("categories") }
@@ -854,17 +880,37 @@ private fun OpenUiChartCanvas(
     onBrush: (span: Pair<Int, Int>?, released: Boolean) -> Unit = { _, _ -> },
 ) {
     val pie = kinds.firstOrNull() == "pie" && kinds.size <= 1
-    val leftSeries = series.filterIndexed { i, _ -> kinds.getOrElse(i) { "bar" } != "pie" && series.getOrNull(i)?.yAxis != "right" }
-    val rightSeries = series.filterIndexed { i, _ -> kinds.getOrElse(i) { "bar" } != "pie" && series.getOrNull(i)?.yAxis == "right" }
-    val leftFinite = (if (rightSeries.isEmpty()) series else leftSeries.ifEmpty { series }).flatMap { it.values }.filter { !it.isNaN() }
-    val rightFinite = rightSeries.flatMap { it.values }.filter { !it.isNaN() }
-    val leftMax = (leftFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
-    val leftMin = (leftFinite.minOrNull() ?: 0f).coerceAtMost(0f)
-    val leftSpan = (leftMax - leftMin).let { if (it == 0f) 1f else it }
-    val rightMax = (rightFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
-    val rightMin = (rightFinite.minOrNull() ?: 0f).coerceAtMost(0f)
-    val rightSpan = (rightMax - rightMin).let { if (it == 0f) 1f else it }
-    val groups = series.maxOf { it.values.size }.coerceAtLeast(1)
+    val rightSeries = remember(series, kinds) {
+        series.filterIndexed { i, _ -> kinds.getOrElse(i) { "bar" } != "pie" && series.getOrNull(i)?.yAxis == "right" }
+    }
+    val leftScale = remember(series, kinds, rightSeries) {
+        val leftSeries = series.filterIndexed { i, _ -> kinds.getOrElse(i) { "bar" } != "pie" && series.getOrNull(i)?.yAxis != "right" }
+        val leftFinite = (if (rightSeries.isEmpty()) series else leftSeries.ifEmpty { series }).flatMap { it.values }.filter { !it.isNaN() }
+        val lMax = (leftFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
+        val lMin = (leftFinite.minOrNull() ?: 0f).coerceAtMost(0f)
+        val lSpan = (lMax - lMin).let { if (it == 0f) 1f else it }
+        Triple(lMin, lMax, lSpan)
+    }
+    val rightScale = remember(rightSeries) {
+        val rightFinite = rightSeries.flatMap { it.values }.filter { !it.isNaN() }
+        val rMax = (rightFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
+        val rMin = (rightFinite.minOrNull() ?: 0f).coerceAtMost(0f)
+        val rSpan = (rMax - rMin).let { if (it == 0f) 1f else it }
+        Triple(rMin, rMax, rSpan)
+    }
+    val (leftMin, leftMax, leftSpan) = leftScale
+    val (rightMin, rightMax, rightSpan) = rightScale
+    val groups = remember(series) { series.maxOf { it.values.size }.coerceAtLeast(1) }
+    val barIndexes = remember(kinds) { kinds.mapIndexedNotNull { i, kind -> if (kind == "bar") i else null } }
+    val scatterIndexes = remember(kinds) { kinds.mapIndexedNotNull { i, kind -> if (kind == "scatter") i else null } }
+    val pathIndexes = remember(kinds) { kinds.mapIndexedNotNull { i, kind -> if (kind == "line" || kind == "area") i else null } }
+    val density = LocalDensity.current
+    val crosshairDash = remember(density) {
+        val segment = with(density) { 4.dp.toPx() }
+        PathEffect.dashPathEffect(floatArrayOf(segment, segment))
+    }
+    val chartLinePaths = remember(pathIndexes.size) { List(pathIndexes.size) { Path() } }
+    val chartFillPaths = remember(pathIndexes.size) { List(pathIndexes.size) { Path().apply { fillType = PathFillType.NonZero } } }
     val colors = ion.series
     val mid = leftMin + leftSpan / 2f
     Row(Modifier.fillMaxWidth().height(148.dp)) {
@@ -987,7 +1033,6 @@ private fun OpenUiChartCanvas(
                     start += sweep
                 }
             } else {
-                val barIndexes = kinds.mapIndexedNotNull { i, kind -> if (kind == "bar") i else null }
                 val slot = w / groups
                 val inner = slot * 0.72f
                 val gap = 2.dp.toPx()
@@ -1007,7 +1052,6 @@ private fun OpenUiChartCanvas(
                         drawRoundRect(if (marked) ion.clayEmphasis else colorAt(s), Offset(x, top), Size(barW, bh), radius)
                     }
                 }
-                val scatterIndexes = kinds.mapIndexedNotNull { i, kind -> if (kind == "scatter") i else null }
                 if (scatterIndexes.isNotEmpty()) {
                     val finiteX = scatterIndexes.flatMap { s ->
                         val ser = series.getOrNull(s) ?: return@flatMap emptyList()
@@ -1033,15 +1077,14 @@ private fun OpenUiChartCanvas(
                         }
                     }
                 }
-                val pathIndexes = kinds.mapIndexedNotNull { i, kind -> if (kind == "line" || kind == "area") i else null }
                 val denom = (groups - 1).coerceAtLeast(1)
-                pathIndexes.forEach { s ->
-                    val ser = series.getOrNull(s) ?: return@forEach
+                pathIndexes.forEachIndexed { pathSlot, s ->
+                    val ser = series.getOrNull(s) ?: return@forEachIndexed
                     val kind = kinds.getOrElse(s) { "line" }
                     val (sMin, _, sSpan) = scaleOf(s)
                     val sZero = originY - ((0f - sMin) / sSpan) * h
-                    val path = Path()
-                    val fill = Path().apply { fillType = PathFillType.NonZero }
+                    val path = chartLinePaths[pathSlot].apply { reset() }
+                    val fill = chartFillPaths[pathSlot].apply { reset() }
                     ser.values.forEachIndexed { i, v ->
                         val value = if (v.isNaN()) sMin else v
                         val x = originX + w * i / denom
@@ -1087,7 +1130,7 @@ private fun OpenUiChartCanvas(
                         Offset(x, pad),
                         Offset(x, originY),
                         strokeWidth = 1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
+                        pathEffect = crosshairDash,
                     )
                 }
             }

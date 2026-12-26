@@ -7,10 +7,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,10 +21,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -35,7 +37,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.luckyagent.android.ui.theme.CloverAccent
 import com.luckyagent.android.ui.theme.CloverLeaf
 import com.luckyagent.android.ui.theme.CloverText2
@@ -123,6 +127,19 @@ internal fun cloverBoxesOverlap(a: CloverLeafSeat, b: CloverLeafSeat): Boolean {
 fun startupSpokenPhase(phase: String, timedOut: Boolean): String =
     if (timedOut) startupTimedOutCopy(phase) else phase
 
+@Composable
+internal fun rememberSystemReducedMotion(): Boolean? {
+    val context = LocalContext.current
+    return produceState<Boolean?>(initialValue = null, context) {
+        value = withContext(Dispatchers.IO) {
+            val scale = runCatching {
+                Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            }.getOrDefault(1f)
+            startupMotionReduced(scale)
+        }
+    }.value
+}
+
 /**
  * Three leaves, 120 degrees apart. While waiting, one leaf is bright and the
  * highlight walks around. Reduced motion keeps every leaf at the same weight.
@@ -134,17 +151,11 @@ fun CloverMark(
     animate: Boolean = true,
     contentDescription: String? = null,
 ) {
-    val context = LocalContext.current
-    val scale = runCatching {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-    }.getOrDefault(1f)
-    val still = !animate || startupMotionReduced(scale)
+    val still = !animate || rememberSystemReducedMotion() != false
     // A still mark must not keep an infinite clock running.
-    val step = if (still) {
-        0f
-    } else {
+    val step = if (still) null else {
         val transition = rememberInfiniteTransition(label = "clover")
-        val animated by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 3f,
             animationSpec = infiniteRepeatable(
@@ -153,37 +164,40 @@ fun CloverMark(
             ),
             label = "clover-step",
         )
-        animated
     }
-    Canvas(
+    Spacer(
         modifier
             .size(size)
             .then(
                 if (contentDescription == null) Modifier
                 else Modifier.semantics { this.contentDescription = contentDescription },
-            ),
-    ) {
-        val geometry = cloverGeometry(this.size.minDimension)
-        val active = if (still) -1 else step.toInt().mod(3)
-        geometry.leaves.forEachIndexed { index, leaf ->
-            rotate(degrees = leaf.rotationDegrees, pivot = leaf.center) {
-                drawOval(
-                    color = if (still || index == active) CloverAccent else CloverLeaf,
-                    topLeft = Offset(
-                        leaf.center.x - leaf.size.width / 2f,
-                        leaf.center.y - leaf.size.height / 2f,
-                    ),
-                    size = leaf.size,
-                )
-            }
-        }
-        drawLine(
-            color = CloverAccent,
-            start = center,
-            end = geometry.stemEnd,
-            strokeWidth = this.size.minDimension * 0.06f,
-        )
-    }
+            )
+            .drawWithCache {
+                val side = this.size.minDimension
+                val geometry = cloverGeometry(side)
+                onDrawBehind {
+                    val active = step?.value?.toInt()?.mod(3) ?: -1
+                    geometry.leaves.forEachIndexed { index, leaf ->
+                        rotate(degrees = leaf.rotationDegrees, pivot = leaf.center) {
+                            drawOval(
+                                color = if (still || index == active) CloverAccent else CloverLeaf,
+                                topLeft = Offset(
+                                    leaf.center.x - leaf.size.width / 2f,
+                                    leaf.center.y - leaf.size.height / 2f,
+                                ),
+                                size = leaf.size,
+                            )
+                        }
+                    }
+                    drawLine(
+                        color = CloverAccent,
+                        start = center,
+                        end = geometry.stemEnd,
+                        strokeWidth = side * 0.06f,
+                    )
+                }
+            },
+    )
 }
 
 /** A thin reconciliation strip. Cached content stays underneath. */

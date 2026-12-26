@@ -27,6 +27,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -36,6 +38,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -49,6 +52,12 @@ import com.luckyagent.android.data.api.executionSession
 import com.luckyagent.android.ui.graph.*
 import kotlin.math.max
 
+private data class BoardLabelLayouts(
+    val badge: TextLayoutResult,
+    val title: TextLayoutResult?,
+    val subtitle: TextLayoutResult?,
+)
+
 /** A read-only projection of the existing autonomy dashboard, with the shared graph camera. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +70,8 @@ fun BackgroundBlackboardCanvas(
     modifier: Modifier = Modifier,
 ) {
     val graph = remember(dashboard, tasks) { buildBackgroundBoardGraph(dashboard, tasks) }
+    val nodeMap = remember(graph) { graph.nodes.associateBy { it.id } }
+    val nodeIds = remember(graph) { graph.nodes.map { it.id } }
     var camera by remember { mutableStateOf(GraphCamera()) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var autoFit by remember { mutableStateOf(true) }
@@ -70,17 +81,27 @@ fun BackgroundBlackboardCanvas(
     val density = LocalDensity.current
     val padding = with(density) { 18.dp.toPx() }
     val latestGraph by rememberUpdatedState(graph)
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 128)
+    val edgePath = remember { Path() }
+    val gridPoints = remember { mutableListOf<Offset>() }
+    val dashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) }
+    }
     val colors = MaterialTheme.colorScheme
     val titleStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold, color = colors.onSurface)
     val secondaryStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant)
+    val labelScale = remember { derivedStateOf { camera.scale } }
+    val scale = labelScale.value
+    val labels = remember(graph.nodes, scale, colors, titleStyle, secondaryStyle, density, textMeasurer) {
+        HashMap<String, BoardLabelLayouts>()
+    }
 
     LaunchedEffect(graph.bounds, viewport, autoFit, padding) {
         if (autoFit && viewport.width > 0 && viewport.height > 0) {
             camera = GraphCamera.fit(graph.bounds, viewport.width.toFloat(), viewport.height.toFloat(), padding)
         }
     }
-    LaunchedEffect(graph.nodes.map { it.id }) {
+    LaunchedEffect(nodeIds) {
         autoFit = true
         if (selectedId != null && selected == null) selectedId = null
     }
@@ -137,19 +158,30 @@ fun BackgroundBlackboardCanvas(
                             size.width.toFloat(), size.height.toFloat())
                     }
                 }) {
-                fun screen(point: GraphPoint): Offset = camera.toScreen(point, size.width, size.height).let { Offset(it.x, it.y) }
-                val grid = (24f * camera.scale).coerceAtLeast(12.dp.toPx())
+                val current = camera
+                val frameCamera = if (current.scale == scale) current else current.copy(scale = scale)
+                fun screen(point: GraphPoint): Offset = frameCamera.toScreen(point, size.width, size.height).let { Offset(it.x, it.y) }
+                val grid = (24f * scale).coerceAtLeast(12.dp.toPx())
                 val origin = screen(GraphPoint(0f, 0f))
+                gridPoints.clear()
                 var x = ((origin.x % grid) + grid) % grid
                 while (x < size.width) {
                     var y = ((origin.y % grid) + grid) % grid
                     while (y < size.height) {
-                        drawCircle(colors.outlineVariant.copy(alpha = .65f), .8.dp.toPx(), Offset(x, y))
+                        gridPoints += Offset(x, y)
                         y += grid
                     }
                     x += grid
                 }
-                val nodeMap = graph.nodes.associateBy { it.id }
+                if (gridPoints.isNotEmpty()) {
+                    drawPoints(
+                        points = gridPoints,
+                        pointMode = PointMode.Points,
+                        color = colors.outlineVariant.copy(alpha = .65f),
+                        strokeWidth = 1.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
                 graph.edges.forEach { edge ->
                     val from = nodeMap[edge.from] ?: return@forEach
                     val to = nodeMap[edge.to] ?: return@forEach
@@ -163,20 +195,23 @@ fun BackgroundBlackboardCanvas(
                     )) else screen(GraphPoint(to.position.x + to.width / 2, to.position.y))
                     val middle = (start.y + end.y) / 2
                     val color = boardStatusColor(to.status, colors).copy(alpha = if (edge.historical) .5f else .7f)
-                    val path = Path().apply {
+                    edgePath.reset()
+                    edgePath.apply {
                         moveTo(start.x, start.y)
                         if (isTask) {
                             // Route through the gap (or outer margin for unclaimed work), never through another card.
                             val bus = screen(GraphPoint(if (unassigned) { if (left) 0f else 552f } else 276f, 0f)).x
-                            val departure = start.y + 12f * camera.scale
+                            val departure = start.y + 12f * scale
                             cubicTo(start.x, departure, bus, departure, bus, departure)
                             lineTo(bus, end.y)
                             lineTo(end.x, end.y)
                         } else cubicTo(start.x, middle, end.x, middle, end.x, end.y)
                     }
-                    drawPath(path,
-                        color, style = Stroke(1.3.dp.toPx(), pathEffect = if (edge.historical)
-                            PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) else null))
+                    drawPath(
+                        edgePath,
+                        color,
+                        style = Stroke(1.3.dp.toPx(), pathEffect = if (edge.historical) dashEffect else null),
+                    )
                     val arrow = 4.dp.toPx()
                     if (isTask) {
                         val direction = if (unassigned == left) -1 else 1
@@ -189,8 +224,8 @@ fun BackgroundBlackboardCanvas(
                 }
                 graph.nodes.forEach { node ->
                     val top = screen(node.position)
-                    val width = node.width * camera.scale
-                    val height = node.height * camera.scale
+                    val width = node.width * scale
+                    val height = node.height * scale
                     if (top.x + width < 0 || top.y + height < 0 || top.x > size.width || top.y > size.height) return@forEach
                     val color = boardStatusColor(node.status, colors)
                     val radius = CornerRadius(minOf(10.dp.toPx(), width / 8))
@@ -202,32 +237,45 @@ fun BackgroundBlackboardCanvas(
                         radius, style = Stroke(if (node.id == selectedId) 2.dp.toPx() else 1.dp.toPx()))
                     if (width < 72.dp.toPx() || height < 38.dp.toPx()) return@forEach
                     val inset = 8.dp.toPx()
-                    val textWidth = (width - inset * 2).toInt().coerceAtLeast(1)
-                    val label = when (node.kind) {
-                        BackgroundNodeKind.Blackboard -> "BLACKBOARD"
-                        BackgroundNodeKind.Worker -> "WORKER · ${backgroundStatusLabel(node.status)}"
-                        BackgroundNodeKind.Task -> backgroundStatusLabel(node.status)
-                    }
-                    val badge = textMeasurer.measure(label, secondaryStyle.copy(color = color), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = textWidth))
-                    var textY = top.y + inset
-                    drawText(badge, topLeft = Offset(top.x + inset, textY))
-                    textY += badge.size.height + 2.dp.toPx()
-                    val remaining = height - (textY - top.y) - inset
-                    if (remaining < 12.dp.toPx()) return@forEach
-                    val title = textMeasurer.measure(node.title, titleStyle, maxLines = if (node.kind == BackgroundNodeKind.Task) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
-                        constraints = Constraints(maxWidth = textWidth, maxHeight = remaining.toInt().coerceAtLeast(1)))
-                    drawText(title, topLeft = Offset(top.x + inset, textY))
-                    textY += title.size.height + 2.dp.toPx()
-                    val bodyHeight = top.y + height - inset - textY
-                    if (bodyHeight >= with(density) { secondaryStyle.lineHeight.toPx() }) {
-                        val body = textMeasurer.measure(node.subtitle, secondaryStyle,
-                            maxLines = if (node.kind == BackgroundNodeKind.Blackboard) 2 else 1,
+                    val layout = labels.getOrPut(node.id) {
+                        val textWidth = (width - inset * 2).toInt().coerceAtLeast(1)
+                        val label = when (node.kind) {
+                            BackgroundNodeKind.Blackboard -> "BLACKBOARD"
+                            BackgroundNodeKind.Worker -> "WORKER · ${backgroundStatusLabel(node.status)}"
+                            BackgroundNodeKind.Task -> backgroundStatusLabel(node.status)
+                        }
+                        val badge = textMeasurer.measure(
+                            label, secondaryStyle.copy(color = color), maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            constraints = Constraints(maxWidth = textWidth, maxHeight = bodyHeight.toInt().coerceAtLeast(1)))
-                        drawText(body, topLeft = Offset(top.x + inset, textY))
+                            constraints = Constraints(maxWidth = textWidth),
+                        )
+                        val remaining = height - inset * 2 - badge.size.height - 2.dp.toPx()
+                        val title = if (remaining >= 12.dp.toPx()) {
+                            textMeasurer.measure(
+                                node.title, titleStyle, maxLines = if (node.kind == BackgroundNodeKind.Task) 2 else 1,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = Constraints(maxWidth = textWidth, maxHeight = remaining.toInt().coerceAtLeast(1)),
+                            )
+                        } else null
+                        val bodyHeight = remaining - (title?.size?.height ?: 0) - 2.dp.toPx()
+                        val subtitle = if (title != null && bodyHeight >= secondaryStyle.lineHeight.toPx()) {
+                            textMeasurer.measure(
+                                node.subtitle, secondaryStyle,
+                                maxLines = if (node.kind == BackgroundNodeKind.Blackboard) 2 else 1,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = Constraints(maxWidth = textWidth, maxHeight = bodyHeight.toInt().coerceAtLeast(1)),
+                            )
+                        } else null
+                        BoardLabelLayouts(badge, title, subtitle)
                     }
+                    var textY = top.y + inset
+                    drawText(layout.badge, topLeft = Offset(top.x + inset, textY))
+                    textY += layout.badge.size.height + 2.dp.toPx()
+                    layout.title?.let { title ->
+                        drawText(title, topLeft = Offset(top.x + inset, textY))
+                        textY += title.size.height + 2.dp.toPx()
+                    }
+                    layout.subtitle?.let { drawText(it, topLeft = Offset(top.x + inset, textY)) }
                 }
             }
             if (loading && dashboard == null && tasks.isEmpty()) {

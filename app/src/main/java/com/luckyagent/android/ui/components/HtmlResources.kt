@@ -1,6 +1,8 @@
 package com.luckyagent.android.ui.components
 
+import com.luckyagent.android.data.api.SharedHttpClient
 import com.luckyagent.android.ui.util.validatedArtifactPath
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -8,6 +10,7 @@ import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
@@ -123,8 +126,8 @@ internal class HtmlResourceLoader(
     private val authBaseUrl: String,
     private val budget: HtmlResourceBudget = HtmlResourceBudget(),
 ) : AutoCloseable {
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+    private val client: OkHttpClient = sharedClient
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     @Volatile private var closed = false
 
     data class Resource(val bytes: ByteArray, val mimeType: String, val charset: String, val url: String)
@@ -143,19 +146,29 @@ internal class HtmlResourceLoader(
                         headers.forEach { (name, value) -> header(name, value) }
                     }
                 }.build()
-                client.newCall(request).execute().use { response ->
-                    if (response.code in setOf(301, 302, 303, 307, 308)) {
-                        url = response.header("Location")?.let { resolveHtmlUrl(it, url) }
-                            ?: throw IOException("重定向地址无效")
-                        // The next iteration checks the complete policy before making a request.
-                    } else {
-                        if (!response.isSuccessful) throw IOException("服务器返回 ${response.code}")
-                        val body = response.body ?: throw IOException("文件内容为空")
-                        val type = body.contentType()
-                        return Resource(body.byteStream().use { it.readHtmlLimited(limit, budget::consume) },
-                            type?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream",
-                            type?.charset()?.name() ?: "UTF-8", url)
+                val call = client.newCall(request)
+                activeCalls.add(call)
+                try {
+                    if (closed) {
+                        call.cancel()
+                        throw IOException("预览已关闭")
                     }
+                    call.execute().use { response ->
+                        if (response.code in setOf(301, 302, 303, 307, 308)) {
+                            url = response.header("Location")?.let { resolveHtmlUrl(it, url) }
+                                ?: throw IOException("重定向地址无效")
+                            // The next iteration checks the complete policy before making a request.
+                        } else {
+                            if (!response.isSuccessful) throw IOException("服务器返回 ${response.code}")
+                            val body = response.body ?: throw IOException("文件内容为空")
+                            val type = body.contentType()
+                            return Resource(body.byteStream().use { it.readHtmlLimited(limit, budget::consume) },
+                                type?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream",
+                                type?.charset()?.name() ?: "UTF-8", url)
+                        }
+                    }
+                } finally {
+                    activeCalls.remove(call)
                 }
             }
             throw IOException("重定向次数过多")
@@ -164,8 +177,19 @@ internal class HtmlResourceLoader(
 
     override fun close() {
         closed = true
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
+        activeCalls.forEach { it.cancel() }
+        activeCalls.clear()
+    }
+
+    private companion object {
+        val sharedClient: OkHttpClient by lazy {
+            SharedHttpClient.base.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
     }
 }
 

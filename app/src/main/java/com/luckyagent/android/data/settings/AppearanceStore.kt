@@ -8,13 +8,39 @@ import android.net.Uri
 import android.os.Build
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.max
 
 object AppearanceStore {
     const val BACKGROUND_FILE = "chat-background.jpg"
     const val AVATAR_FILE = "avatar.jpg"
 
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+    internal data class ImageFile(val file: File, val lastModified: Long?)
+    private val imageFiles = ConcurrentHashMap<String, ImageFile>()
+
     fun file(context: Context, name: String): File = File(context.filesDir, name)
+
+    /** Call on an IO dispatcher because resolving the app's files directory can touch disk. */
+    internal fun resolveImageFile(context: Context, name: String, revision: Int): ImageFile {
+        val key = "$revision:$name"
+        imageFiles[key]?.let { return it }
+        val target = file(context, name)
+        val image = ImageFile(target, target.takeIf(File::exists)?.lastModified())
+        if (_revision.value == revision) imageFiles[key] = image
+        return image
+    }
+
+    internal fun peekImageFile(name: String, revision: Int): ImageFile? = imageFiles["$revision:$name"]
+
+    private fun bumpRevision() {
+        _revision.value += 1
+        imageFiles.clear()
+    }
 
     fun importImage(context: Context, source: Uri, name: String, maxEdge: Int): Boolean {
         val bitmap = decode(context, source, maxEdge) ?: return false
@@ -27,7 +53,9 @@ object AppearanceStore {
                 if (!scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)) return false
             }
             if (target.exists() && !target.delete()) return false
-            temp.renameTo(target)
+            val moved = temp.renameTo(target)
+            if (moved) bumpRevision()
+            moved
         } finally {
             scaled.recycle()
             if (temp.exists()) temp.delete()
@@ -64,6 +92,7 @@ object AppearanceStore {
 
     fun clear(context: Context, name: String) {
         file(context, name).delete()
+        bumpRevision()
     }
 
     private fun sampleSize(width: Int, height: Int, maxEdge: Int): Int {

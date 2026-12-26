@@ -206,7 +206,19 @@ private fun StandaloneComputerPage(dest: AppDestination, vm: AppViewModel) {
 
 @Composable
 fun LuckyAgentAppRoot(vm: AppViewModel) {
-    val state by vm.ui.collectAsStateWithLifecycle()
+    val state by vm.shellUi.collectAsStateWithLifecycle()
+    if (!state.settingsReady) {
+        Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverBg)) {
+            if (state.settingsLoadFailed) {
+                EmptyState(
+                    title = "无法读取本机设置",
+                    body = "请重新打开应用后再试。",
+                    centered = true,
+                )
+            }
+        }
+        return
+    }
     val navigationPager = rememberPagerState(initialPage = 1, pageCount = { 2 })
     val compactNavigationDiagnosticsEnabled = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 700
     SideEffect {
@@ -315,6 +327,17 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
 }
 
 @Composable
+private fun ChatRoute(
+    vm: AppViewModel,
+    railOccupied: Boolean,
+    onOpenSettings: () -> Unit,
+    navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)?,
+) {
+    val state by vm.ui.collectAsStateWithLifecycle()
+    ChatScreen(state, vm, railOccupied, onOpenSettings, navigationContent)
+}
+
+@Composable
 private fun AppScaffold(
     state: AppUiState,
     vm: AppViewModel,
@@ -408,8 +431,7 @@ private fun AppScaffold(
                         } else if (state.settings.connectionMode == "standalone" && state.destination.readsFromComputer()) {
                             StandaloneComputerPage(state.destination, vm)
                         } else when (state.destination) {
-                            AppDestination.Chat -> ChatScreen(
-                                state = state,
+                            AppDestination.Chat -> ChatRoute(
                                 vm = vm,
                                 railOccupied = useRail,
                                 onOpenSettings = { vm.navigate(AppDestination.Settings) },
@@ -473,21 +495,13 @@ private fun AppScaffold(
 
 @Composable
 private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.ClientSettings) {
-    val context = LocalContext.current
-    val file = settings.chatBackgroundFile.takeIf { it.isNotBlank() }?.let {
-        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
-    }?.takeIf { it.exists() }
-    if (file == null) {
+    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile)
+    if (model == null) {
         Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverBg))
         return
     }
     AsyncImage(
-        model = ImageRequest.Builder(context)
-            .data(file)
-            .memoryCacheKey(file.absolutePath + file.lastModified())
-            .diskCacheKey(file.absolutePath + file.lastModified())
-            .crossfade(true)
-            .build(),
+        model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
@@ -624,18 +638,10 @@ private fun NavigationPage(
 
 @Composable
 private fun BrandMark(avatarFile: String, size: androidx.compose.ui.unit.Dp, corner: androidx.compose.ui.unit.Dp) {
-    val context = LocalContext.current
-    val file = avatarFile.takeIf { it.isNotBlank() }?.let {
-        com.luckyagent.android.data.settings.AppearanceStore.file(context, it)
-    }?.takeIf { it.exists() }
-    if (file != null) {
+    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(avatarFile)
+    if (model != null) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(file)
-                .memoryCacheKey(file.absolutePath + file.lastModified())
-                .diskCacheKey(file.absolutePath + file.lastModified())
-                .crossfade(true)
-                .build(),
+            model = model,
             contentDescription = "设置头像",
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(size).clip(CircleShape),

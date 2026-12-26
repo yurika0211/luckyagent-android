@@ -264,6 +264,8 @@ fun LoadFailedState(what: String, onRetry: () -> Unit, modifier: Modifier = Modi
     )
 }
 
+private val prettyDisclosureJson = Json { prettyPrint = true }
+
 /** Collapsed by default; the full value remains selectable and copyable. */
 @Composable
 fun DetailDisclosure(label: String, value: String?, json: Boolean = false, previewLines: Int = 0) {
@@ -272,7 +274,7 @@ fun DetailDisclosure(label: String, value: String?, json: Boolean = false, previ
     val clipboard = LocalClipboardManager.current
     val formatted = remember(value, json) {
         if (json) runCatching {
-            Json { prettyPrint = true }.encodeToString(JsonElement.serializer(), Json.parseToJsonElement(value))
+            prettyDisclosureJson.encodeToString(JsonElement.serializer(), prettyDisclosureJson.parseToJsonElement(value))
         }.getOrDefault(value) else value
     }
     Column(Modifier.fillMaxWidth()) {

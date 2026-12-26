@@ -23,6 +23,10 @@ import android.widget.TextView
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -38,6 +42,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.withContext
 import ru.noties.jlatexmath.JLatexMathDrawable
 import kotlin.math.ceil
 import kotlin.math.max
@@ -84,9 +89,28 @@ internal fun InlineMathText(
         } else {
             Int.MAX_VALUE
         }
-        val spannable = remember(runs, style, colorArgb, textSizePx, maxFormulaWidthPx) {
-            buildInlineMathSpannable(runs, textSizePx, colorArgb, maxFormulaWidthPx)
+        var rendered by remember(runs, colorArgb, textSizePx, maxFormulaWidthPx) {
+            mutableStateOf<SpannableStringBuilder?>(null)
         }
+        LaunchedEffect(runs, colorArgb, textSizePx, maxFormulaWidthPx) {
+            rendered = withContext(latexDispatcher) {
+                buildInlineMathSpannable(runs, textSizePx, colorArgb, maxFormulaWidthPx)
+            }
+        }
+        val spannable = rendered
+        if (spannable == null) {
+            val plain = remember(runs) {
+                buildString {
+                    for (run in runs) when (run) {
+                        is InlineMathRun.Text -> append(run.value.text)
+                        is InlineMathRun.Math -> append(run.latex)
+                    }
+                }
+            }
+            androidx.compose.material3.Text(plain, style = style, color = color)
+            return@BoxWithConstraints
+        }
+        val typeface = remember(style) { baseTypeface(style) }
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
             factory = { context ->
@@ -99,16 +123,16 @@ internal fun InlineMathText(
                 }
             },
             update = { view ->
-                view.includeFontPadding = false
-                view.setTextColor(colorArgb)
-                view.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
-                view.typeface = baseTypeface(style)
+                if (view.currentTextColor != colorArgb) view.setTextColor(colorArgb)
+                if (view.textSize != textSizePx) view.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
+                if (view.typeface != typeface) view.typeface = typeface
                 val naturalLineHeight = view.paint.fontMetricsInt.let { it.descent - it.ascent }
-                view.setLineSpacing(
-                    (lineHeightPx?.minus(naturalLineHeight)?.coerceAtLeast(0f) ?: 0f),
-                    1f,
-                )
-                view.setText(spannable, TextView.BufferType.SPANNABLE)
+                val extra = lineHeightPx?.minus(naturalLineHeight)?.coerceAtLeast(0f) ?: 0f
+                if (view.lineSpacingExtra != extra) view.setLineSpacing(extra, 1f)
+                if (view.tag !== spannable) {
+                    view.tag = spannable
+                    view.setText(spannable, TextView.BufferType.SPANNABLE)
+                }
             },
         )
     }

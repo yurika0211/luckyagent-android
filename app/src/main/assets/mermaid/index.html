@@ -14,9 +14,10 @@
 <div id="out"></div>
 <script src="mermaid.min.js"></script>
 <script>
-  window.__ready = true;
+  var latestRenderId = 0;
   window.renderMermaid = function (payload) {
     var data = (typeof payload === "string") ? JSON.parse(payload) : payload;
+    latestRenderId = data.id;
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
@@ -29,6 +30,7 @@
     });
     var id = "m" + Math.random().toString(36).slice(2);
     return mermaid.render(id, data.source).then(function (res) {
+      if (data.id !== latestRenderId) return false;
       var out = document.getElementById("out");
       out.className = data.fit === false ? "" : "fit";
       out.innerHTML = res.svg;
@@ -37,10 +39,10 @@
       out.onclick = function () {
         if (window.MermaidBridge && window.MermaidBridge.onTapped) window.MermaidBridge.onTapped();
       };
-      if (window.MermaidBridge) window.MermaidBridge.onRendered(height);
+      if (window.MermaidBridge) window.MermaidBridge.onRendered(data.id, height);
       return true;
     }).catch(function () {
-      if (window.MermaidBridge) window.MermaidBridge.onFailed();
+      if (data.id === latestRenderId && window.MermaidBridge) window.MermaidBridge.onFailed(data.id);
       return false;
     });
   };

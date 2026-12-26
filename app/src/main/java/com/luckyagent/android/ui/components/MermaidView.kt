@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -51,6 +52,15 @@ import org.json.JSONObject
 private const val RENDER_TIMEOUT_MS = 3_000L
 
 private val BRIDGE_KEY = "mermaid-bridge".hashCode()
+private const val MERMAID_DOCUMENT_URL = "file:///android_asset/mermaid/index.html"
+
+private data class MermaidRenderSpec(
+    val source: String,
+    val background: Int,
+    val foreground: Int,
+    val line: Int,
+    val fit: Boolean,
+)
 
 /**
  * Draws one mermaid block with the bundled mermaid 11 build.
@@ -155,6 +165,13 @@ private fun MermaidWebView(
     onFailed: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val spec = remember(source, background, foreground, line, fit) {
+        MermaidRenderSpec(source, background, foreground, line, fit)
+    }
+    val latestSpec by rememberUpdatedState(spec)
+    val latestOnRendered by rememberUpdatedState(onRendered)
+    val latestOnFailed by rememberUpdatedState(onFailed)
+    val latestOnClick by rememberUpdatedState(onClick)
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -170,15 +187,15 @@ private fun MermaidWebView(
                 }
                 isClickable = false
                 val bridge = MermaidBridge(
-                    onRendered = onRendered,
-                    onFailed = onFailed,
-                    onClick = onClick,
+                    onRendered = { latestOnRendered(it) },
+                    onFailed = { latestOnFailed() },
+                    onClick = { latestOnClick() },
                 )
                 addJavascriptInterface(bridge, "MermaidBridge")
                 setTag(BRIDGE_KEY, bridge)
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String) {
-                        view.render(source, background, foreground, line, fit, bridge)
+                        if (url == MERMAID_DOCUMENT_URL) bridge.pageLoaded(view, latestSpec)
                     }
 
                     override fun shouldInterceptRequest(
@@ -190,36 +207,19 @@ private fun MermaidWebView(
                         return WebResourceResponse("text/plain", "utf-8", null)
                     }
                 }
-                loadUrl("file:///android_asset/mermaid/index.html")
+                loadUrl(MERMAID_DOCUMENT_URL)
             }
         },
         update = { webView ->
-            val bridge = webView.getTag(BRIDGE_KEY) as? MermaidBridge ?: return@AndroidView
-            webView.evaluateJavascript("window.__ready === true") { ready ->
-                if (ready == "true") webView.render(source, background, foreground, line, fit, bridge)
-            }
+            (webView.getTag(BRIDGE_KEY) as? MermaidBridge)?.renderIfChanged(webView, spec)
         },
-        onRelease = { it.destroy() },
+        onRelease = { webView ->
+            (webView.getTag(BRIDGE_KEY) as? MermaidBridge)?.dispose()
+            webView.stopLoading()
+            webView.removeJavascriptInterface("MermaidBridge")
+            webView.destroy()
+        },
     )
-}
-
-private fun WebView.render(
-    source: String,
-    background: Int,
-    foreground: Int,
-    line: Int,
-    fit: Boolean,
-    bridge: MermaidBridge,
-) {
-    val payload = JSONObject()
-        .put("source", source)
-        .put("background", hex(background))
-        .put("foreground", hex(foreground))
-        .put("line", hex(line))
-        .put("fit", fit)
-        .toString()
-    bridge.arm()
-    evaluateJavascript("window.renderMermaid($payload)", null)
 }
 
 private class MermaidBridge(
@@ -229,38 +229,60 @@ private class MermaidBridge(
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private var pending: Runnable? = null
+    private var disposed = false
+    private var ready = false
+    private var renderedSpec: MermaidRenderSpec? = null
+    private var renderId = 0
 
-    fun arm() {
+    fun pageLoaded(view: WebView, spec: MermaidRenderSpec) {
+        ready = true
+        renderIfChanged(view, spec)
+    }
+
+    fun renderIfChanged(view: WebView, spec: MermaidRenderSpec) {
+        if (!ready || disposed || spec == renderedSpec) return
+        renderedSpec = spec
+        val id = ++renderId
+        val payload = JSONObject()
+            .put("id", id)
+            .put("source", spec.source)
+            .put("background", hex(spec.background))
+            .put("foreground", hex(spec.foreground))
+            .put("line", hex(spec.line))
+            .put("fit", spec.fit)
         pending?.let { handler.removeCallbacks(it) }
-        val task = Runnable {
-            pending = null
-            onFailed()
-        }
-        pending = task
-        handler.postDelayed(task, RENDER_TIMEOUT_MS)
+        val timeout = Runnable { finish(id, onFailed) }
+        pending = timeout
+        handler.postDelayed(timeout, RENDER_TIMEOUT_MS)
+        view.evaluateJavascript("window.renderMermaid($payload)", null)
+    }
+
+    private fun finish(id: Int, report: () -> Unit) {
+        if (disposed || id != renderId || pending == null) return
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
+        report()
+    }
+
+    fun dispose() {
+        disposed = true
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
     }
 
     @JavascriptInterface
-    fun onRendered(heightPx: Int) {
-        handler.post {
-            pending?.let { handler.removeCallbacks(it) }
-            pending = null
-            onRendered(heightPx)
-        }
+    fun onRendered(id: Int, heightPx: Int) {
+        handler.post { finish(id) { onRendered(heightPx) } }
     }
 
     @JavascriptInterface
-    fun onFailed() {
-        handler.post {
-            pending?.let { handler.removeCallbacks(it) }
-            pending = null
-            onFailed()
-        }
+    fun onFailed(id: Int) {
+        handler.post { finish(id, onFailed) }
     }
 
     @JavascriptInterface
     fun onTapped() {
-        handler.post { onClick() }
+        handler.post { if (!disposed) onClick() }
     }
 }
 

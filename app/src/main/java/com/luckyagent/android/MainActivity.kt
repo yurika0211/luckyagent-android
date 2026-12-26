@@ -8,14 +8,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.getValue
 import com.luckyagent.android.ui.LuckyAgentAppRoot
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.AppViewModelFactory
 import com.luckyagent.android.ui.theme.CloverTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private lateinit var appViewModel: AppViewModel
+    private var notificationRoute: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Drop the starting window as soon as Compose can draw. Do not hold it for the session API.
@@ -31,10 +36,10 @@ class MainActivity : ComponentActivity() {
         appViewModel = ViewModelProvider(this, AppViewModelFactory(app.container))[AppViewModel::class.java]
         handleIntent(intent)
         setContent {
-            val uiState by appViewModel.ui.collectAsStateWithLifecycle()
+            val settings by app.container.settingsRepository.settings.collectAsStateWithLifecycle()
             CloverTheme(
-                fontScale = uiState.settings.fontScale,
-                fontFamily = uiState.settings.fontFamily,
+                fontScale = settings.fontScale,
+                fontFamily = settings.fontFamily,
             ) {
                 LuckyAgentAppRoot(vm = appViewModel)
             }
@@ -62,18 +67,24 @@ class MainActivity : ComponentActivity() {
         val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty()
         val taskId = intent?.getStringExtra(EXTRA_TASK_ID).orEmpty()
         val executionId = intent?.getStringExtra(EXTRA_EXECUTION_ID).orEmpty()
-        when {
-            executionId.isNotBlank() && taskId.isNotBlank() ->
-                appViewModel.openCronExecutionFromNotification(taskId, executionId)
-            // A linked execution session opens that chat. The task id still
-            // rides along so the card stays the return target.
-            sessionId.isNotBlank() && taskId.isNotBlank() -> {
-                appViewModel.openWorkCardFromNotification(taskId, destination == "background")
-                appViewModel.openSessionFromNotification(sessionId)
+        if (destination.isBlank() && sessionId.isBlank() && taskId.isBlank()) return
+        notificationRoute?.cancel()
+        notificationRoute = lifecycleScope.launch {
+            val startup = appViewModel.ui.first { it.settingsReady || it.settingsLoadFailed }
+            if (!startup.settingsReady) return@launch
+            when {
+                executionId.isNotBlank() && taskId.isNotBlank() ->
+                    appViewModel.openCronExecutionFromNotification(taskId, executionId)
+                // A linked execution session opens that chat. The task id still
+                // rides along so the card stays the return target.
+                sessionId.isNotBlank() && taskId.isNotBlank() -> {
+                    appViewModel.openWorkCardFromNotification(taskId, destination == "background")
+                    appViewModel.openSessionFromNotification(sessionId)
+                }
+                sessionId.isNotBlank() -> appViewModel.openSessionFromNotification(sessionId)
+                taskId.isNotBlank() -> appViewModel.openWorkCardFromNotification(taskId, destination == "background")
+                destination.isNotBlank() -> appViewModel.openDestinationFromNotification(destination)
             }
-            sessionId.isNotBlank() -> appViewModel.openSessionFromNotification(sessionId)
-            taskId.isNotBlank() -> appViewModel.openWorkCardFromNotification(taskId, destination == "background")
-            destination.isNotBlank() -> appViewModel.openDestinationFromNotification(destination)
         }
     }
 

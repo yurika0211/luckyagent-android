@@ -26,7 +26,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -73,33 +72,39 @@ data class PerfCaptureManifest(
 internal data class PendingPerfCapture(
     val directory: File,
     val manifest: PerfCaptureManifest,
-    val lines: List<String>,
+    val eventsFile: File,
 )
 
 private const val PERF_DIAGNOSTICS_DIR = "perf-diagnostics"
 private const val MANIFEST_FILE = "manifest.json"
 private const val EVENTS_FILE = "events.jsonl"
 private const val PERF_UPLOAD_WORK = "luckyagent-perf-diagnostics-upload"
+private const val MAX_CAPTURE_BYTES = 4L * 1024L * 1024L
 
 class PerfDiagnosticsManager(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
 ) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val _active = MutableStateFlow(false)
     private var activeCapture: ActiveCapture? = null
+    private var captureFinalization: Job? = null
+    private var cleanup: Job? = null
 
     @Volatile
     var contextProvider: (() -> Map<String, String>)? = null
 
     init {
-        recoverInterruptedCaptures()
-        val settings = settingsRepository.snapshot()
-        if (settings.performanceDiagnosticsEnabled) {
-            scheduleUpload(context, settings.performanceDiagnosticsWifiOnly)
-        } else {
-            deletePendingCaptures()
+        scope.launch {
+            val settings = settingsRepository.awaitSettingsOrNull() ?: return@launch
+            recoverInterruptedCaptures()
+            if (settings.performanceDiagnosticsEnabled) {
+                scheduleUploadIfEnabled()
+            } else if (!settingsRepository.snapshot().performanceDiagnosticsEnabled) {
+                deletePendingCaptures()
+                cancelUpload(context)
+            }
         }
     }
 
@@ -112,7 +117,6 @@ class PerfDiagnosticsManager(
         val settings = settingsRepository.snapshot()
         val id = UUID.randomUUID().toString()
         val dir = File(context.filesDir, "$PERF_DIAGNOSTICS_DIR/$id")
-        if (!dir.mkdirs() && !dir.isDirectory) return false
         val manifest = PerfCaptureManifest(
             captureId = id,
             endpointHash = stableHash(settings.apiBase),
@@ -122,13 +126,23 @@ class PerfDiagnosticsManager(
             screenClass = if (context.resources.configuration.screenWidthDp >= 700) "wide" else "narrow",
             startedAt = Instant.now().toString(),
         )
-        writeManifest(dir, manifest)
         val channel = Channel<PerfSample>(capacity = 256)
         val closed = AtomicBoolean(false)
+        val pendingCleanup = cleanup
         val writer = scope.launch {
+            pendingCleanup?.join()
+            if (!dir.mkdirs() && !dir.isDirectory) return@launch
+            writeManifest(dir, manifest)
             val file = File(dir, EVENTS_FILE)
-            for (sample in channel) {
-                file.appendText(json.encodeToString(sample.toWire()) + "\n")
+            var bytesWritten = 0L
+            file.bufferedWriter().use { out ->
+                for (sample in channel) {
+                    if (bytesWritten >= MAX_CAPTURE_BYTES) continue
+                    val line = json.encodeToString(sample.toWire())
+                    bytesWritten += line.length + 1
+                    out.write(line)
+                    out.newLine()
+                }
             }
         }
         activeCapture = ActiveCapture(dir, manifest, channel, writer, closed)
@@ -144,38 +158,62 @@ class PerfDiagnosticsManager(
             }
         }
         _active.value = true
-        scheduleUpload(context, settings.performanceDiagnosticsWifiOnly)
+        scope.launch { scheduleUploadIfEnabled() }
         return true
     }
 
     @Synchronized
     fun stopCapture() {
+        finishCapture()
+    }
+
+    // Called under the manager lock. The writer drains on IO without holding it.
+    private fun finishCapture() {
         val capture = activeCapture ?: return
         activeCapture = null
         PerfProbe.shared.sink = null
         PerfProbe.shared.enabled = false
         capture.closed.set(true)
         capture.channel.close()
-        runBlocking { capture.writer.join() }
-        val lines = File(capture.directory, EVENTS_FILE).takeIf { it.exists() }?.useLines { it.count().toLong() } ?: 0L
-        writeManifest(
-            capture.directory,
-            capture.manifest.copy(endedAt = Instant.now().toString(), sampleCount = lines),
-        )
         _active.value = false
-        scheduleUpload(context, settingsRepository.snapshot().performanceDiagnosticsWifiOnly)
+        val previous = captureFinalization
+        captureFinalization = scope.launch {
+            previous?.join()
+            capture.writer.join()
+            val lines = File(capture.directory, EVENTS_FILE).takeIf { it.exists() }?.useLines { it.count().toLong() } ?: 0L
+            if (capture.directory.isDirectory) {
+                writeManifest(
+                    capture.directory,
+                    capture.manifest.copy(endedAt = Instant.now().toString(), sampleCount = lines),
+                )
+            }
+            scheduleUploadIfEnabled()
+        }
     }
 
+    @Synchronized
     fun onSettingsChanged(previous: ClientSettings, next: ClientSettings) {
         if (previous.performanceDiagnosticsEnabled && !next.performanceDiagnosticsEnabled) {
-            stopCapture()
-            deletePendingCaptures()
-            cancelUpload(context)
-        } else if (!previous.performanceDiagnosticsEnabled && next.performanceDiagnosticsEnabled) {
-            scheduleUpload(context, next.performanceDiagnosticsWifiOnly)
-        } else if (next.performanceDiagnosticsWifiOnly != previous.performanceDiagnosticsWifiOnly) {
-            scheduleUpload(context, next.performanceDiagnosticsWifiOnly)
+            finishCapture()
+            val finalization = captureFinalization
+            val earlierCleanup = cleanup
+            cleanup = scope.launch {
+                earlierCleanup?.join()
+                finalization?.join()
+                deletePendingCaptures()
+                if (settingsRepository.snapshot().performanceDiagnosticsEnabled) scheduleUploadIfEnabled()
+                else cancelUpload(context)
+            }
+        } else if (next.performanceDiagnosticsEnabled &&
+            (!previous.performanceDiagnosticsEnabled || next.performanceDiagnosticsWifiOnly != previous.performanceDiagnosticsWifiOnly)
+        ) {
+            scope.launch { scheduleUploadIfEnabled() }
         }
+    }
+
+    private fun scheduleUploadIfEnabled() {
+        val settings = settingsRepository.snapshot()
+        if (settings.performanceDiagnosticsEnabled) scheduleUpload(context, settings.performanceDiagnosticsWifiOnly)
     }
 
     internal fun pendingCaptures(): List<PendingPerfCapture> {
@@ -187,7 +225,7 @@ class PerfDiagnosticsManager(
             val eventsFile = File(dir, EVENTS_FILE)
             val manifest = runCatching { json.decodeFromString<PerfCaptureManifest>(manifestFile.readText()) }.getOrNull()
             if (manifest == null || manifest.endedAt.isBlank() || !eventsFile.exists()) null
-            else PendingPerfCapture(dir, manifest, eventsFile.readLines())
+            else PendingPerfCapture(dir, manifest, eventsFile)
         }
     }
 
