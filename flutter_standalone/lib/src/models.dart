@@ -178,7 +178,8 @@ class CronJob {
       : id = text(value['id']) ?? (throw const FormatException()),
         name = text(value['name']) ?? text(value['title']) ?? '定时任务',
         enabled = value['enabled'] == true ||
-            const {'active', 'scheduled', 'running'}.contains(value['status']);
+            const {'idle', 'active', 'scheduled', 'running'}
+                .contains(value['status']);
 
   final String id;
   final String name;

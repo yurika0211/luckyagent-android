@@ -120,6 +120,10 @@ void main() {
     expect((await right.sessions()).single.title, '电脑 B');
     expect(a.cronEnabled, isTrue);
     expect(b.cronEnabled, isFalse);
+    expect((await left.cronJobs()).single.enabled, isTrue);
+    expect((await right.cronJobs()).single.enabled, isFalse);
+    await right.setCronEnabled('cron-1', true);
+    expect((await right.cronJobs()).single.enabled, isTrue);
 
     a.requireApproval = true;
     await first.enqueue('等审批');
