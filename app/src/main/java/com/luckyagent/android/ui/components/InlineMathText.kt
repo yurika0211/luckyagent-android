@@ -1,9 +1,11 @@
 package com.luckyagent.android.ui.components
 
+import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
@@ -21,6 +23,7 @@ import android.text.style.UnderlineSpan
 import android.util.TypedValue
 import android.view.View
 import android.widget.TextView
+import androidx.annotation.FontRes
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -33,10 +36,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -45,9 +50,13 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.res.ResourcesCompat
+import com.luckyagent.android.R
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.CloverWenKaiFontFamily
 import kotlinx.coroutines.withContext
 import ru.noties.jlatexmath.JLatexMathDrawable
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -68,10 +77,11 @@ internal sealed class InlineMathRun {
 @Composable
 internal fun InlineMathText(
     runs: List<InlineMathRun>,
-    style: androidx.compose.ui.text.TextStyle,
+    style: TextStyle,
     color: Color,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val uriHandler = LocalUriHandler.current
     var browserUrl by remember { mutableStateOf<String?>(null) }
@@ -92,6 +102,11 @@ internal fun InlineMathText(
     val lineHeightPx = with(density) {
         runCatching { style.lineHeight.toPx() }.getOrNull()
     }?.takeIf { it.isFinite() && it > 0f }
+    val isWenKaiParagraph = style.fontFamily == CloverWenKaiFontFamily
+    val typeface = remember(context, style) { resolveBaseTypeface(context, style) }
+    val wenKaiMediumTypeface = remember(context, isWenKaiParagraph) {
+        if (isWenKaiParagraph) loadBundledTypeface(context, R.font.clover_wenkai_medium) else null
+    }
 
     BoxWithConstraints(modifier = modifier) {
         // BoxWithConstraints has the parent's final width on the first pass.
@@ -101,12 +116,18 @@ internal fun InlineMathText(
         } else {
             Int.MAX_VALUE
         }
-        var rendered by remember(runs, colorArgb, textSizePx, maxFormulaWidthPx) {
+        var rendered by remember(runs, colorArgb, textSizePx, maxFormulaWidthPx, wenKaiMediumTypeface) {
             mutableStateOf<SpannableStringBuilder?>(null)
         }
-        LaunchedEffect(runs, colorArgb, textSizePx, maxFormulaWidthPx) {
+        LaunchedEffect(runs, colorArgb, textSizePx, maxFormulaWidthPx, wenKaiMediumTypeface) {
             rendered = withContext(latexDispatcher) {
-                buildInlineMathSpannable(runs, textSizePx, colorArgb, maxFormulaWidthPx) { url ->
+                buildInlineMathSpannable(
+                    runs = runs,
+                    textSizePx = textSizePx,
+                    colorArgb = colorArgb,
+                    maxFormulaWidthPx = maxFormulaWidthPx,
+                    wenKaiMediumTypeface = wenKaiMediumTypeface,
+                ) { url ->
                     openUrl(url)
                 }
             }
@@ -124,7 +145,6 @@ internal fun InlineMathText(
             androidx.compose.material3.Text(plain, style = style, color = color)
             return@BoxWithConstraints
         }
-        val typeface = remember(style) { baseTypeface(style) }
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
             factory = { context ->
@@ -163,12 +183,13 @@ internal fun buildInlineMathSpannable(
     textSizePx: Float,
     colorArgb: Int,
     maxFormulaWidthPx: Int,
+    wenKaiMediumTypeface: Typeface? = null,
     onOpenUrl: ((String) -> Unit)? = null,
 ): SpannableStringBuilder {
     val out = SpannableStringBuilder()
     runs.forEach { run ->
         when (run) {
-            is InlineMathRun.Text -> appendAnnotatedText(out, run.value, onOpenUrl)
+            is InlineMathRun.Text -> appendAnnotatedText(out, run.value, wenKaiMediumTypeface, onOpenUrl)
             is InlineMathRun.Math -> {
                 val start = out.length
                 out.append('\uFFFC')
@@ -193,6 +214,7 @@ internal fun buildInlineMathSpannable(
 private fun appendAnnotatedText(
     out: SpannableStringBuilder,
     value: AnnotatedString,
+    wenKaiMediumTypeface: Typeface? = null,
     onOpenUrl: ((String) -> Unit)? = null,
 ) {
     val start = out.length
@@ -203,7 +225,9 @@ private fun appendAnnotatedText(
     value.spanStyles.forEach { range ->
         val spanStart = (start + range.start).coerceIn(start, end)
         val spanEnd = (start + range.end).coerceIn(spanStart, end)
-        if (spanStart < spanEnd) applyNativeSpan(out, range.item, spanStart, spanEnd)
+        if (spanStart < spanEnd) {
+            applyNativeSpan(out, range.item, spanStart, spanEnd, wenKaiMediumTypeface)
+        }
     }
     value.getStringAnnotations("url", 0, value.length).forEach { range ->
         val spanStart = (start + range.start).coerceIn(start, end)
@@ -228,17 +252,32 @@ private fun applyNativeSpan(
     style: SpanStyle,
     start: Int,
     end: Int,
+    wenKaiMediumTypeface: Typeface? = null,
 ) {
     val fontWeight = style.fontWeight
-    val typefaceStyle = when {
-        fontWeight != null && fontWeight.weight >= FontWeight.SemiBold.weight &&
-            style.fontStyle == FontStyle.Italic -> Typeface.BOLD_ITALIC
-        fontWeight != null && fontWeight.weight >= FontWeight.SemiBold.weight -> Typeface.BOLD
-        style.fontStyle == FontStyle.Italic -> Typeface.ITALIC
-        fontWeight != null -> Typeface.NORMAL
-        else -> null
+    val isBoldWeight = (fontWeight?.weight ?: 0) >= FontWeight.SemiBold.weight
+    val isItalic = style.fontStyle == FontStyle.Italic
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+        wenKaiMediumTypeface != null &&
+        style.fontFamily != FontFamily.Monospace &&
+        isBoldWeight
+    ) {
+        out.setSpan(TypefaceSpan(wenKaiMediumTypeface), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (isItalic) {
+            out.setSpan(StyleSpan(Typeface.ITALIC), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    } else {
+        val typefaceStyle = when {
+            isBoldWeight && isItalic -> Typeface.BOLD_ITALIC
+            isBoldWeight -> Typeface.BOLD
+            isItalic -> Typeface.ITALIC
+            fontWeight != null -> Typeface.NORMAL
+            else -> null
+        }
+        if (typefaceStyle != null) {
+            out.setSpan(StyleSpan(typefaceStyle), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
     }
-    if (typefaceStyle != null) out.setSpan(StyleSpan(typefaceStyle), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     if (style.fontFamily == FontFamily.Monospace) {
         out.setSpan(TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
@@ -263,13 +302,30 @@ private fun applyNativeSpan(
     }
 }
 
-private fun baseTypeface(style: androidx.compose.ui.text.TextStyle): Typeface {
+private val bundledTypefaceCache = ConcurrentHashMap<Int, Typeface>()
+
+private fun loadBundledTypeface(context: Context, @FontRes resId: Int): Typeface? {
+    bundledTypefaceCache[resId]?.let { return it }
+    val appContext = context.applicationContext ?: context
+    val loaded = runCatching { ResourcesCompat.getFont(appContext, resId) }.getOrNull() ?: return null
+    return bundledTypefaceCache.putIfAbsent(resId, loaded) ?: loaded
+}
+
+private fun resolveBaseTypeface(context: Context, style: TextStyle): Typeface {
     val fontWeight = style.fontWeight
+    val isItalic = style.fontStyle == FontStyle.Italic
+    if (style.fontFamily == CloverWenKaiFontFamily) {
+        val isMediumOrHeavier = (fontWeight?.weight ?: FontWeight.Normal.weight) >= FontWeight.Medium.weight
+        val resId = if (isMediumOrHeavier) R.font.clover_wenkai_medium else R.font.clover_wenkai_regular
+        val bundled = loadBundledTypeface(context, resId)
+        if (bundled != null) {
+            return if (isItalic) Typeface.create(bundled, Typeface.ITALIC) else bundled
+        }
+    }
     val weightStyle = when {
-        fontWeight != null && fontWeight.weight >= FontWeight.SemiBold.weight &&
-            style.fontStyle == FontStyle.Italic -> Typeface.BOLD_ITALIC
+        fontWeight != null && fontWeight.weight >= FontWeight.SemiBold.weight && isItalic -> Typeface.BOLD_ITALIC
         fontWeight != null && fontWeight.weight >= FontWeight.SemiBold.weight -> Typeface.BOLD
-        style.fontStyle == FontStyle.Italic -> Typeface.ITALIC
+        isItalic -> Typeface.ITALIC
         else -> Typeface.NORMAL
     }
     val family = when (style.fontFamily) {

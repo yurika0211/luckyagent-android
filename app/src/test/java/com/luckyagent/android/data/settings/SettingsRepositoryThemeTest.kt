@@ -128,6 +128,7 @@ class SettingsRepositoryThemeTest {
         val prefs = InMemorySharedPreferences()
         val repo = openSettings(prefs)
         assertEquals("system", repo.snapshot().themeMode)
+        assertEquals("wenkai", repo.snapshot().fontFamily)
 
         repo.update { it.copy(themeMode = "light") }
         assertEquals("light", repo.snapshot().themeMode)
@@ -162,8 +163,18 @@ class SettingsRepositoryThemeTest {
         assertEquals(99L, reloadedMedia.snapshot().chatBackgroundVersion)
         assertEquals("serif", reloadedMedia.snapshot().fontFamily)
 
-        reloadedMedia.update { it.copy(fontFamily = "comic-sans") }
-        assertEquals("sans", reloadedMedia.snapshot().fontFamily)
+        reloadedMedia.update { it.copy(fontFamily = "sans") }
+        val reloadedSans = openSettings(prefs)
+        assertEquals("sans", reloadedSans.snapshot().fontFamily)
+
+        reloadedSans.update { it.copy(fontFamily = "mono") }
+        val reloadedMono = openSettings(prefs)
+        assertEquals("mono", reloadedMono.snapshot().fontFamily)
+
+        reloadedMono.update { it.copy(fontFamily = "comic-sans") }
+        assertEquals("wenkai", reloadedMono.snapshot().fontFamily)
+        val reloadedFallback = openSettings(prefs)
+        assertEquals("wenkai", reloadedFallback.snapshot().fontFamily)
     }
 
     private suspend fun openSettings(prefs: SharedPreferences): SettingsRepository =

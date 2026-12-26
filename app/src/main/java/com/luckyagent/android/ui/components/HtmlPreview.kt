@@ -43,7 +43,13 @@ import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
 import com.luckyagent.android.data.openui.parseWebWidgetAction
 import com.luckyagent.android.ui.theme.CloverLightColors
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.DEFAULT_FONT_FAMILY
+import com.luckyagent.android.ui.theme.FONT_FAMILY_MONO
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SERIF
+import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
 import com.luckyagent.android.ui.theme.ionPalette
+import com.luckyagent.android.ui.theme.normalizeFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -59,6 +65,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.DataNode
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -86,8 +93,23 @@ internal data class HtmlThemeTokens(
     val danger: String,
     val info: String,
     val series: List<String>,
+    val fontFamily: String = DEFAULT_FONT_FAMILY,
 ) {
+    fun normalizedFontFamily(): String = normalizeFontFamily(fontFamily)
+
+    fun fontBodyCssStack(): String = when (normalizedFontFamily()) {
+        FONT_FAMILY_WENKAI -> "'CloverWenKai','Noto Serif CJK SC',system-ui,-apple-system,sans-serif"
+        FONT_FAMILY_SERIF -> "'Noto Serif CJK SC',Georgia,serif"
+        FONT_FAMILY_MONO -> fontMonoCssStack()
+        FONT_FAMILY_SANS -> "system-ui,-apple-system,'Noto Sans CJK SC',sans-serif"
+        else -> "'CloverWenKai','Noto Serif CJK SC',system-ui,-apple-system,sans-serif"
+    }
+
+    fun fontMonoCssStack(): String = "ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace"
+
     fun toCssVariables(): String = buildString {
+        val bodyFont = fontBodyCssStack()
+        val monoFont = fontMonoCssStack()
         append(":root{")
         append("color-scheme:").append(if (isDark) "dark" else "light").append(';')
         append("--bg:").append(bg).append(';')
@@ -107,6 +129,8 @@ internal data class HtmlThemeTokens(
         append("--warning:").append(warning).append(';')
         append("--danger:").append(danger).append(';')
         append("--info:").append(info).append(';')
+        append("--font-body:").append(bodyFont).append(';')
+        append("--font-mono:").append(monoFont).append(';')
         append("--lucky-bg:").append(bg).append(';')
         append("--lucky-surface:").append(surface).append(';')
         append("--lucky-surface-alt:").append(surfaceAlt).append(';')
@@ -124,6 +148,8 @@ internal data class HtmlThemeTokens(
         append("--lucky-warning:").append(warning).append(';')
         append("--lucky-danger:").append(danger).append(';')
         append("--lucky-info:").append(info).append(';')
+        append("--lucky-font-body:").append(bodyFont).append(';')
+        append("--lucky-font-mono:").append(monoFont).append(';')
         append('}')
     }
 
@@ -147,6 +173,8 @@ internal data class HtmlThemeTokens(
         put("danger", danger)
         put("info", info)
         put("series", JsonArray(series.map(::JsonPrimitive)))
+        put("fontFamily", normalizedFontFamily())
+        put("fontBody", fontBodyCssStack())
     }.toString()
 }
 
@@ -157,7 +185,8 @@ internal fun rememberHtmlThemeTokens(): HtmlThemeTokens {
     val colors = CloverTheme.colors
     val isDark = CloverTheme.isDark
     val ion = ionPalette(isDark)
-    return remember(colors, isDark, ion) {
+    val fontFamily = CloverTheme.fontFamilyId
+    return remember(colors, isDark, ion, fontFamily) {
         HtmlThemeTokens(
             isDark = isDark,
             bg = colors.bg.toCssHex(),
@@ -178,6 +207,7 @@ internal fun rememberHtmlThemeTokens(): HtmlThemeTokens {
             danger = colors.danger.toCssHex(),
             info = colors.info.toCssHex(),
             series = ion.series.map { it.toCssHex() },
+            fontFamily = fontFamily,
         )
     }
 }
@@ -476,17 +506,26 @@ internal fun htmlPreviewDocument(
             "body{display:block!important;padding-bottom:8px;box-sizing:border-box}" +
             "body *{min-height:0!important}"
     } else ""
+    val fontFaceCss = if (themeTokens != null && themeTokens.normalizedFontFamily() == FONT_FAMILY_WENKAI) {
+        "@font-face{font-family:'CloverWenKai';src:url('$HTML_FONT_REGULAR_URL') format('truetype');font-weight:100 499;font-style:normal;font-display:swap}" +
+            "@font-face{font-family:'CloverWenKai';src:url('$HTML_FONT_MEDIUM_URL') format('truetype');font-weight:500 900;font-style:normal;font-display:swap}"
+    } else ""
     val themeCss = themeTokens?.toCssVariables().orEmpty()
     val bodyTextCss = if (themeTokens != null) {
-        "body{color:var(--lucky-text);font-family:system-ui,-apple-system,sans-serif}"
+        "body{color:var(--lucky-text);font-family:var(--lucky-font-body)}"
     } else ""
     val editorialBaseCss =
         ":where(body){font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-variant-numeric:tabular-nums}" +
             ":where(*,::before,::after){box-sizing:border-box}" +
             ":where(button,input,select,textarea){font:inherit;color:inherit}"
+    val monoBaseCss = if (themeTokens != null) {
+        ":where(code,pre,kbd,samp){font-family:var(--lucky-font-mono)}"
+    } else {
+        ":where(code,pre,kbd,samp){font-family:var(--lucky-font-mono,ui-monospace,monospace)}"
+    }
     doc.head().appendElement("style").appendText(
-        "${themeCss}html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}$bodyTextCss" +
-            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss",
+        "${fontFaceCss}${themeCss}html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}$bodyTextCss" +
+            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss$monoBaseCss",
     )
     return doc.outerHtml()
 }
@@ -784,12 +823,29 @@ private fun interceptSandboxResource(
     documentUrl: String,
     resourceLoader: HtmlResourceLoader,
     allowExternalImages: Boolean,
+    bundledFontProvider: ((Int) -> InputStream?)? = null,
 ): WebResourceResponse? {
     val url = request.url?.toString().orEmpty()
     if (request.method != "GET") return blockedHtmlResource()
     val scheme = request.url?.scheme?.lowercase()
     // data/blob/about stay inside the WebView engine; never proxy them through OkHttp.
     if (scheme == "data" || scheme == "blob" || scheme == "about") return null
+    val fontResId = parseBundledFontResourceId(url)
+    if (fontResId != null) {
+        val stream = runCatching { bundledFontProvider?.invoke(fontResId) }.getOrNull()
+        return if (stream != null) {
+            WebResourceResponse(
+                "font/ttf",
+                null,
+                200,
+                "OK",
+                mapOf("Cache-Control" to "public, max-age=31536000, immutable"),
+                stream,
+            )
+        } else {
+            blockedHtmlResource()
+        }
+    }
     if (allowExternalImages) {
         val externalImageUrl = parseExternalImageProxyUrl(url)
         if (externalImageUrl != null) {
@@ -883,6 +939,7 @@ internal fun OpenUiHtmlSandbox(
         Text("无可渲染内容", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         return
     }
+    val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var showFull by remember(treeId, nodeId) { mutableStateOf(false) }
     var crashed by remember(treeId, nodeId) { mutableStateOf(false) }
@@ -1007,7 +1064,13 @@ internal fun OpenUiHtmlSandbox(
                         addJavascriptInterface(heightBridge, "LuckyHtmlBridge")
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                                interceptSandboxResource(request, currentBase, currentLoader, currentAllowExternalImages)
+                                interceptSandboxResource(
+                                    request = request,
+                                    documentUrl = currentBase,
+                                    resourceLoader = currentLoader,
+                                    allowExternalImages = currentAllowExternalImages,
+                                    bundledFontProvider = { resId -> appContext.resources.openRawResource(resId) },
+                                )
 
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                                 handleSandboxUrlOverride(view, request, currentBase)
@@ -1387,6 +1450,7 @@ private fun HtmlPageView(
     onContentHeight: ((Int) -> Unit)? = null,
     onRenderCrashed: () -> Unit = {},
 ) {
+    val appContext = LocalContext.current.applicationContext
     val themeTokens = sandboxConfig?.themeTokens
     val allowExternalImages = sandboxConfig?.allowExternalImages == true
     val enableOpenUiBridge = sandboxConfig != null
@@ -1467,10 +1531,11 @@ private fun HtmlPageView(
         webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 interceptSandboxResource(
-                    request,
-                    currentBase,
-                    currentLoader,
+                    request = request,
+                    documentUrl = currentBase,
+                    resourceLoader = currentLoader,
                     allowExternalImages = currentSandbox?.allowExternalImages == true,
+                    bundledFontProvider = { resId -> appContext.resources.openRawResource(resId) },
                 )
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =

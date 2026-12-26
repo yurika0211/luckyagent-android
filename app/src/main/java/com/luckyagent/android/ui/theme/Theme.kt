@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 val LocalCloverColors = staticCompositionLocalOf { CloverLightColors }
 val LocalCloverIsDark = staticCompositionLocalOf { false }
 val LocalCloverProseTypography = staticCompositionLocalOf { cloverProseTypography() }
+val LocalCloverFontFamilyId = staticCompositionLocalOf { DEFAULT_FONT_FAMILY }
 
 private val LightColors = lightColorScheme(
     primary = CloverLightColors.accent,
@@ -108,25 +109,33 @@ object CloverTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalCloverProseTypography.current
+
+    val fontFamilyId: String
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalCloverFontFamilyId.current
 }
 
 @Composable
 fun CloverTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     fontScale: Float = 1f,
-    fontFamily: String = "sans",
+    fontFamily: String = DEFAULT_FONT_FAMILY,
     content: @Composable () -> Unit,
 ) {
+    val normalizedFont = normalizeFontFamily(fontFamily)
     val cloverColors = if (darkTheme) CloverDarkColors else CloverLightColors
-    val proseTypography = cloverProseTypography(fontScale, cloverProseFontFamily(fontFamily))
+    val uiTypography = cloverTypography(fontScale, cloverUiFontFamily(normalizedFont))
+    val proseTypography = cloverProseTypography(fontScale, cloverProseFontFamily(normalizedFont))
     CompositionLocalProvider(
         LocalCloverColors provides cloverColors,
         LocalCloverIsDark provides darkTheme,
         LocalCloverProseTypography provides proseTypography,
+        LocalCloverFontFamilyId provides normalizedFont,
     ) {
         MaterialTheme(
             colorScheme = cloverColorScheme(darkTheme),
-            typography = cloverTypography(fontScale),
+            typography = uiTypography,
             shapes = CloverShapes,
             content = content,
         )

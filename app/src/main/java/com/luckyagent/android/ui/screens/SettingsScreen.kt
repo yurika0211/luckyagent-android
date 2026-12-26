@@ -9,6 +9,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,6 +87,10 @@ import com.luckyagent.android.ui.theme.CloverText
 import com.luckyagent.android.ui.theme.CloverText2
 import com.luckyagent.android.ui.theme.CloverText3
 import com.luckyagent.android.ui.theme.CloverError
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SERIF
+import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
+import com.luckyagent.android.ui.theme.normalizeFontFamily
 
 @Composable
 fun SettingsScreen(
@@ -238,6 +244,7 @@ private fun SettingsSectionTitle(title: String) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
     val s = state.settings
@@ -288,25 +295,28 @@ internal fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
         OpacitySlider("卡片", s.cardOpacity) { value -> vm.updateSettings { it.copy(cardOpacity = value) } }
         OpacitySlider("侧栏", s.drawerOpacity) { value -> vm.updateSettings { it.copy(drawerOpacity = value) } }
         OpacitySlider("回顾", s.recapOpacity) { value -> vm.updateSettings { it.copy(recapOpacity = value) } }
-        Text("阅读字体", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("字体风格", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
-            "使用 Android 内置的 Noto CJK 字体，不联网下载。衬线体更适合长文本阅读。",
+            "内置温润文楷字体（开源文楷衍生子集），离线即用、不联网下载。温润文楷兼顾界面与长文阅读，也可切换系统衬线或无衬线字体。",
             color = CloverText2,
             style = MaterialTheme.typography.bodySmall,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (s.fontFamily == "serif") {
-                Button(onClick = {}) { Text("典雅衬线") }
-            } else {
-                OutlinedButton(onClick = { vm.updateSettings { it.copy(fontFamily = "serif") } }) {
-                    Text("典雅衬线")
-                }
-            }
-            if (s.fontFamily == "sans") {
-                Button(onClick = {}) { Text("现代无衬线") }
-            } else {
-                OutlinedButton(onClick = { vm.updateSettings { it.copy(fontFamily = "sans") } }) {
-                    Text("现代无衬线")
+        val activeFontFamily = normalizeFontFamily(s.fontFamily)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                FONT_FAMILY_WENKAI to "温润文楷",
+                FONT_FAMILY_SERIF to "典雅衬线",
+                FONT_FAMILY_SANS to "现代无衬线",
+            ).forEach { (optionId, label) ->
+                if (activeFontFamily == optionId) {
+                    Button(onClick = {}) { Text(label) }
+                } else {
+                    OutlinedButton(onClick = { vm.updateSettings { it.copy(fontFamily = optionId) } }) {
+                        Text(label)
+                    }
                 }
             }
         }
