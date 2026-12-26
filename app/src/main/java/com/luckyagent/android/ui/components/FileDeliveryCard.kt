@@ -57,10 +57,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.luckyagent.android.data.api.DeliverableLinkResponse
 import com.luckyagent.android.ui.AttachmentDownloadPhase
 import com.luckyagent.android.ui.AttachmentDownloadUi
@@ -165,6 +167,16 @@ private val shareTtlOptions = listOf(
     ShareTtlOption("24 小时", 86400L),
 )
 
+@Composable
+private fun deliveryMetaStyle(): TextStyle {
+    val base = MaterialTheme.typography.bodySmall
+    val scale = if (base.fontSize.value > 0f) base.fontSize.value / 12f else 1f
+    return base.copy(
+        fontSize = (13f * scale).sp,
+        lineHeight = (18f * scale).sp,
+    )
+}
+
 /**
  * Editorial Clover paper/ink card for delivered files, preserving [FileBubbleButton]
  * download states while adding MIME pill, tabular file size, preview trigger,
@@ -186,6 +198,11 @@ internal fun FileDeliveryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = CloverTheme.colors
+    val metaStyle = deliveryMetaStyle()
+    val mimeBadgeStyle = metaStyle.copy(
+        fontSize = (metaStyle.fontSize.value * (12.5f / 13f)).sp,
+        lineHeight = (metaStyle.lineHeight.value * (16f / 18f)).sp,
+    )
     val context = LocalContext.current
     val descriptor = media.descriptor
     val safeName = sanitizeFileName(descriptor.fileName)
@@ -264,7 +281,7 @@ internal fun FileDeliveryCard(
                         ) {
                             Text(
                                 text = mimeBadge,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = mimeBadgeStyle,
                                 color = colors.textSecondary,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 maxLines = 1,
@@ -273,7 +290,7 @@ internal fun FileDeliveryCard(
                         if (sizeLabel.isNotEmpty() && download?.phase != AttachmentDownloadPhase.Running) {
                             Text(
                                 text = sizeLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                style = metaStyle.copy(fontFeatureSettings = "tnum"),
                                 color = colors.textTertiary,
                                 maxLines = 1,
                             )
@@ -282,16 +299,8 @@ internal fun FileDeliveryCard(
                     if (download != null && download.phase != AttachmentDownloadPhase.Idle) {
                         Text(
                             text = statusLine,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            style = metaStyle.copy(fontFeatureSettings = "tnum"),
                             color = if (action == FileBubbleAction.Retry) colors.danger else colors.textTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else if (!descriptor.mimeType.isNullOrBlank()) {
-                        Text(
-                            text = descriptor.mimeType,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textTertiary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -335,7 +344,7 @@ internal fun FileDeliveryCard(
                                 modifier = Modifier.size(15.dp),
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("预览", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                            Text("预览", style = metaStyle.copy(fontWeight = FontWeight.Medium), color = colors.accent)
                         }
                     } else if (openReady) {
                         TextButton(
@@ -349,7 +358,7 @@ internal fun FileDeliveryCard(
                                 modifier = Modifier.size(15.dp),
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("打开", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                            Text("打开", style = metaStyle.copy(fontWeight = FontWeight.Medium), color = colors.accent)
                         }
                     }
                     if (canShare) {
@@ -366,7 +375,7 @@ internal fun FileDeliveryCard(
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 if (shareExpanded) "收起分享" else "分享链接",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = metaStyle.copy(fontWeight = FontWeight.Medium),
                                 color = colors.textSecondary,
                             )
                         }
@@ -386,8 +395,7 @@ internal fun FileDeliveryCard(
                 ) {
                     Text(
                         text = "创建临时分享链接",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
+                        style = metaStyle.copy(fontWeight = FontWeight.Medium),
                         color = colors.text,
                     )
                     FlowRow(
@@ -404,7 +412,7 @@ internal fun FileDeliveryCard(
                             ) {
                                 Text(
                                     text = option.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    style = metaStyle.copy(fontFeatureSettings = "tnum"),
                                     color = if (selected) colors.accent else colors.textSecondary,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 )
@@ -450,7 +458,7 @@ internal fun FileDeliveryCard(
                             }
                             Text(
                                 if (activeLink == null) "生成链接" else "重新生成",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = metaStyle.copy(fontWeight = FontWeight.Medium),
                                 color = colors.text,
                             )
                         }
@@ -458,7 +466,7 @@ internal fun FileDeliveryCard(
                     shareError?.let { err ->
                         Text(
                             text = err,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = metaStyle,
                             color = colors.danger,
                         )
                     }
@@ -474,7 +482,7 @@ internal fun FileDeliveryCard(
                         ) {
                             Text(
                                 text = link.url,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                style = metaStyle.copy(fontFamily = FontFamily.Monospace),
                                 color = colors.text,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -482,7 +490,7 @@ internal fun FileDeliveryCard(
                             link.expiresAt?.let { exp ->
                                 Text(
                                     text = "过期时间：$exp",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    style = metaStyle.copy(fontFeatureSettings = "tnum"),
                                     color = colors.textTertiary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -507,7 +515,7 @@ internal fun FileDeliveryCard(
                                         modifier = Modifier.size(14.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text("复制链接", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                                    Text("复制链接", style = metaStyle, color = colors.accent)
                                 }
                                 if (onRevokeShareLink != null && link.token.isNotBlank()) {
                                     TextButton(
@@ -535,7 +543,7 @@ internal fun FileDeliveryCard(
                                         Spacer(Modifier.width(4.dp))
                                         Text(
                                             if (revokingLink) "撤销中" else "撤销",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = metaStyle,
                                             color = colors.danger,
                                         )
                                     }
@@ -589,7 +597,7 @@ internal fun FileDeliveryBundleBar(
                 )
                 Text(
                     text = "$fileCount 个文件 · ZIP 压缩包",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = deliveryMetaStyle().copy(fontFeatureSettings = "tnum"),
                     color = colors.textTertiary,
                 )
             }
@@ -602,8 +610,7 @@ internal fun FileDeliveryBundleBar(
             } else {
                 Text(
                     text = "打包 ZIP",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
+                    style = deliveryMetaStyle().copy(fontWeight = FontWeight.Medium),
                     color = colors.accent,
                 )
             }

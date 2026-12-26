@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -472,9 +474,13 @@ internal fun htmlPreviewDocument(
     val bodyTextCss = if (themeTokens != null) {
         "body{color:var(--lucky-text);font-family:system-ui,-apple-system,sans-serif}"
     } else ""
+    val editorialBaseCss =
+        ":where(body){font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-variant-numeric:tabular-nums}" +
+            ":where(*,::before,::after){box-sizing:border-box}" +
+            ":where(button,input,select,textarea){font:inherit;color:inherit}"
     doc.head().appendElement("style").appendText(
         "${themeCss}html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}$bodyTextCss" +
-            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit",
+            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss",
     )
     return doc.outerHtml()
 }
@@ -1018,25 +1024,15 @@ internal fun OpenUiHtmlSandbox(
                     view.destroy()
                 },
             )
-            IconButton(
+            HtmlFullscreenPillButton(
                 onClick = {
                     scope.launch {
                         flushOpenUiWebViewState(webViewRef)
                         showFull = true
                     }
                 },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.surfaceAlt.copy(alpha = 0.85f)),
-            ) {
-                Icon(
-                    Icons.Outlined.OpenInFull,
-                    contentDescription = "全屏查看",
-                    tint = colors.text,
-                )
-            }
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
         }
     } else {
         Spacer(Modifier.fillMaxWidth().height(height))
@@ -1148,20 +1144,10 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
                 )
             }
         }
-        IconButton(
+        HtmlFullscreenPillButton(
             onClick = { show = true },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(4.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background((if (render && !show) paperColor else colors.surfaceAlt).copy(alpha = 0.85f)),
-        ) {
-            Icon(
-                Icons.Outlined.OpenInFull,
-                contentDescription = "全屏查看 HTML",
-                tint = if (render && !show) CloverLightColors.text else colors.text,
-            )
-        }
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
     }
     if (show) {
         HtmlPreviewDialog(
@@ -1170,6 +1156,32 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
             headers = headers,
             onDismiss = { show = false },
             onRenderCrashed = { crashed = true },
+        )
+    }
+}
+
+@Composable
+private fun HtmlFullscreenPillButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CloverTheme.colors
+    val pillShape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = modifier
+            .padding(6.dp)
+            .size(32.dp)
+            .clip(pillShape)
+            .background(colors.surface.copy(alpha = 0.78f))
+            .border(1.dp, colors.border.copy(alpha = 0.7f), pillShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Outlined.OpenInFull,
+            contentDescription = "全屏查看",
+            tint = colors.textSecondary,
+            modifier = Modifier.size(16.dp),
         )
     }
 }
