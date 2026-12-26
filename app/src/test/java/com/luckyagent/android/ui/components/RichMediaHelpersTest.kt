@@ -24,10 +24,23 @@ class RichMediaHelpersTest {
     }
 
     @Test
-    fun codeBlockScrollDetectsLinesWiderThanPhoneThreshold() {
-        assertFalse(codeBlockNeedsHorizontalScroll("val x = 1\nprintln(x)", 36))
-        assertFalse(codeBlockNeedsHorizontalScroll("a".repeat(36), 36))
-        assertTrue(codeBlockNeedsHorizontalScroll("a".repeat(37), 36))
+    fun inlineSandboxLocksTheFirstDragAxisThroughEdgesAndReversal() {
+        val drag = InlineSandboxDrag(touchSlop = 8f)
+        drag.start(100f, 100f)
+        assertFalse(drag.isHorizontal(106f, 104f))
+        assertTrue(drag.isHorizontal(120f, 112f))
+        assertTrue(drag.isHorizontal(94f, 115f))
+    }
+
+    @Test
+    fun newInlineGestureCanBeVerticalAfterHorizontal() {
+        val drag = InlineSandboxDrag(touchSlop = 8f)
+        drag.start(100f, 100f)
+        assertTrue(drag.isHorizontal(125f, 112f))
+
+        drag.start(110f, 100f)
+        assertFalse(drag.isHorizontal(114f, 120f))
+        assertFalse(drag.isHorizontal(140f, 122f))
     }
 
     @Test

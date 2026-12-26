@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Build
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -28,10 +30,12 @@ import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.motionEventSpy
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -75,6 +79,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal data class HtmlThemeTokens(
@@ -502,7 +507,7 @@ internal fun htmlPreviewDocument(
         val anchor = doc.head().selectFirst("base")
             ?: doc.head().selectFirst("meta[http-equiv=Content-Security-Policy]")
         val shim = doc.createElement("script").apply {
-            appendChild(DataNode(openUiBridgeShimScript(themeTokens)))
+            appendChild(DataNode(openUiBridgeShimScript(themeTokens) + "\n" + OPEN_UI_DIFF_SCRIPT))
         }
         if (anchor != null) anchor.after(shim) else doc.head().prependChild(shim)
     }
@@ -533,7 +538,8 @@ internal fun htmlPreviewDocument(
     }
     doc.head().appendElement("style").appendText(
         "${fontFaceCss}${themeCss}html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}$bodyTextCss" +
-            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss$monoBaseCss",
+            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss$monoBaseCss" +
+            (if (enableOpenUiBridge) OPEN_UI_DIFF_CSS else ""),
     )
     return doc.outerHtml()
 }
@@ -594,7 +600,6 @@ internal class LuckyOpenUiBridge(
     private val onAction: (OpenUiAction) -> Boolean,
     private val onNotice: (String) -> Unit = {},
     private val touchCaptured: AtomicBoolean? = null,
-    private val onTouchCaptureChanged: ((Boolean) -> Unit)? = null,
     private val isMainThread: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() },
     private val postToMain: (Runnable) -> Boolean = { task -> Handler(Looper.getMainLooper()).post(task) },
     private val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
@@ -699,16 +704,7 @@ internal class LuckyOpenUiBridge(
 
     @JavascriptInterface
     fun setTouchCapture(captured: Boolean) {
-        if (retired.get()) return
-        touchCaptured?.set(captured)
-        val listener = onTouchCaptureChanged ?: return
-        if (isMainThread()) {
-            listener(captured)
-        } else {
-            postToMain {
-                if (!retired.get()) listener(captured)
-            }
-        }
+        if (!retired.get()) touchCaptured?.set(captured)
     }
 
     @JavascriptInterface
@@ -788,6 +784,28 @@ private data class SandboxWebTag(
     }
 }
 
+/** Locks a diagonal drag to its first axis outside Android's touch slop. */
+internal class InlineSandboxDrag(private val touchSlop: Float) {
+    private var downX = 0f
+    private var downY = 0f
+    private var horizontal: Boolean? = null
+
+    fun start(x: Float, y: Float) {
+        downX = x
+        downY = y
+        horizontal = null
+    }
+
+    fun isHorizontal(x: Float, y: Float): Boolean {
+        if (horizontal == null) {
+            val dx = abs(x - downX)
+            val dy = abs(y - downY)
+            if (maxOf(dx, dy) > touchSlop) horizontal = dx > dy
+        }
+        return horizontal == true
+    }
+}
+
 private fun configureSandboxWebView(
     view: WebView,
     zoomable: Boolean,
@@ -800,82 +818,62 @@ private fun configureSandboxWebView(
     view.settings.allowContentAccess = false
     view.settings.domStorageEnabled = false
     view.isNestedScrollingEnabled = false
-    if (!zoomable && !allowVerticalScroll) {
+    if (!allowVerticalScroll) {
         view.isVerticalScrollBarEnabled = false
         view.overScrollMode = android.view.View.OVER_SCROLL_NEVER
     }
-    val touchSlop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop
-    var downX = 0f
-    var downY = 0f
-    var pastSlop = false
-    view.setOnTouchListener { v, event ->
-        if (!zoomable) {
-            if (!allowVerticalScroll) {
-                when (event.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        downX = event.x
-                        downY = event.y
-                        pastSlop = false
-                        if (touchCaptured?.get() == true) {
-                            v.parent?.requestDisallowInterceptTouchEvent(true)
-                        }
-                    }
-                    android.view.MotionEvent.ACTION_MOVE -> {
-                        val dx = event.x - downX
-                        val dy = event.y - downY
-                        if (!pastSlop && dx * dx + dy * dy >= touchSlop * touchSlop) {
-                            pastSlop = true
-                        }
-                        val captured = touchCaptured?.get() == true
-                        val horizontalScroll = pastSlop &&
-                            kotlin.math.abs(dx) > kotlin.math.abs(dy) &&
-                            v.canScrollHorizontally(if (dx > 0f) -1 else 1)
-                        v.parent?.requestDisallowInterceptTouchEvent(captured || horizontalScroll)
-                    }
-                    android.view.MotionEvent.ACTION_UP,
-                    android.view.MotionEvent.ACTION_CANCEL -> {
-                        pastSlop = false
-                        touchCaptured?.set(false)
-                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                    }
+    if (touchCaptured != null) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> if (allowVerticalScroll) {
+                    // The fullscreen preview owns both axes, including nested DOM scrollers.
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                 }
-            } else {
-                when (event.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        downX = event.x
-                        downY = event.y
-                        pastSlop = false
-                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                    }
-                    android.view.MotionEvent.ACTION_MOVE -> {
-                        val dx = event.x - downX
-                        val dy = event.y - downY
-                        if (!pastSlop) {
-                            if (dx * dx + dy * dy >= touchSlop * touchSlop) {
-                                pastSlop = true
-                            } else {
-                                v.parent?.requestDisallowInterceptTouchEvent(true)
-                                return@setOnTouchListener false
-                            }
-                        }
-                        val captured = touchCaptured?.get() == true
-                        val canScroll = if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
-                            v.canScrollHorizontally(if (dx > 0f) -1 else 1)
-                        } else {
-                            v.canScrollVertically(if (dy > 0f) -1 else 1)
-                        }
-                        v.parent?.requestDisallowInterceptTouchEvent(captured || canScroll)
-                    }
-                    android.view.MotionEvent.ACTION_UP,
-                    android.view.MotionEvent.ACTION_CANCEL -> {
-                        pastSlop = false
-                        touchCaptured?.set(false)
-                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                    }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    touchCaptured.set(false)
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
                 }
             }
+            false
         }
-        false
+    } else if (!zoomable) {
+        val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var pastSlop = false
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    pastSlop = false
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (!pastSlop) {
+                        if (dx * dx + dy * dy >= touchSlop * touchSlop) {
+                            pastSlop = true
+                        } else {
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                            return@setOnTouchListener false
+                        }
+                    }
+                    val canScroll = if (abs(dx) > abs(dy)) {
+                        v.canScrollHorizontally(if (dx > 0f) -1 else 1)
+                    } else {
+                        v.canScrollVertically(if (dy > 0f) -1 else 1)
+                    }
+                    v.parent?.requestDisallowInterceptTouchEvent(canScroll)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pastSlop = false
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
     }
     if (zoomable) {
         view.settings.setSupportZoom(true)
@@ -982,6 +980,7 @@ private suspend fun flushOpenUiWebViewState(view: WebView?) {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 internal fun OpenUiHtmlSandbox(
     treeId: String,
     nodeId: String,
@@ -1086,6 +1085,28 @@ internal fun OpenUiHtmlSandbox(
         HtmlHeightBridge { measured -> currentOnHeight(measured) }
     }
     var webViewRef by remember(treeId, nodeId) { mutableStateOf<WebView?>(null) }
+
+    val inlineDrag = remember(touchCaptured, density) {
+        InlineSandboxDrag(ViewConfiguration.get(appContext).scaledTouchSlop.toFloat())
+    }
+    val observeInlineTouch: (MotionEvent) -> Unit = remember(inlineDrag) {
+        { event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchCaptured.set(false)
+                    inlineDrag.start(event.rawX, event.rawY)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    // Decide in Compose's Initial pass. The chat can otherwise claim the move
+                    // before AndroidView dispatches it. Chromium hit-tests its nested scrollers.
+                    val horizontal = inlineDrag.isHorizontal(event.rawX, event.rawY)
+                    webViewRef?.parent?.requestDisallowInterceptTouchEvent(horizontal || touchCaptured.get())
+                }
+                else -> Unit
+            }
+        }
+    }
+
     fun newDocumentBridge(view: WebView): LuckyOpenUiBridge {
         return LuckyOpenUiBridge(
             treeId = treeId,
@@ -1101,9 +1122,6 @@ internal fun OpenUiHtmlSandbox(
             },
             onNotice = { msg -> currentOnNotice(msg) },
             touchCaptured = touchCaptured,
-            onTouchCaptureChanged = { captured ->
-                view.parent?.requestDisallowInterceptTouchEvent(captured && touchCaptured.get())
-            },
             onInvoke = { op, paramsJson, reply ->
                 val handler = currentOnInvoke
                 if (handler == null) {
@@ -1198,7 +1216,7 @@ internal fun OpenUiHtmlSandbox(
                 .height(height),
         ) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().motionEventSpy(observeInlineTouch),
                 factory = { context ->
                     WebView(context).apply {
                         configureSandboxWebView(
