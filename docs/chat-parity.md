@@ -1,5 +1,7 @@
 # Android 聊天对照与验收 #344
 
+> **性能阻塞，尚未通过完整验收。** 请先看[性能对照、原始负载与实机复测要求](chat-performance.md)。下文截图和已交付 APK 属于此前的视觉与功能试点，不包含后续本地性能修复。
+
 基线为 verify 8d36307，参考 app/src/main/java/com/luckyagent/android/ui/screens/ChatScreen.kt，目标为 flutter_task_detail 的内嵌试点。下表记录改动前检查及验收条件。源码有对应入口只说明链路存在，运行证据单列。独立客户端、#339 的跨页缓存修剪、#341 的 WebWidget 手势和换行、#342 的 QA 包以及 #343 的桌宠分别跟踪。#337 的视觉基础已随 b6f9e3e 进入 verify。
 
 | 项目与入口 | 视觉 | 状态 | 事件 | 行为验收 | 数据来源与基线差异 |
