@@ -509,7 +509,8 @@ internal fun htmlPreviewDocument(
     val inlineFit = if (inline) {
         // A page written for a full viewport (100vh + flex centering) would otherwise
         // become one screen tall and hide its controls under the message card.
-        "html,body{min-height:0!important;height:auto!important}" +
+        val overflowRule = if (enableOpenUiBridge) ";overflow-y:hidden!important" else ""
+        "html,body{min-height:0!important;height:auto!important$overflowRule}" +
             "body{display:block!important;padding-bottom:8px;box-sizing:border-box}" +
             "body *{min-height:0!important}"
     } else ""
@@ -593,6 +594,7 @@ internal class LuckyOpenUiBridge(
     private val onAction: (OpenUiAction) -> Boolean,
     private val onNotice: (String) -> Unit = {},
     private val touchCaptured: AtomicBoolean? = null,
+    private val onTouchCaptureChanged: ((Boolean) -> Unit)? = null,
     private val isMainThread: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() },
     private val postToMain: (Runnable) -> Boolean = { task -> Handler(Looper.getMainLooper()).post(task) },
     private val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
@@ -697,7 +699,16 @@ internal class LuckyOpenUiBridge(
 
     @JavascriptInterface
     fun setTouchCapture(captured: Boolean) {
-        if (!retired.get()) touchCaptured?.set(captured)
+        if (retired.get()) return
+        touchCaptured?.set(captured)
+        val listener = onTouchCaptureChanged ?: return
+        if (isMainThread()) {
+            listener(captured)
+        } else {
+            postToMain {
+                if (!retired.get()) listener(captured)
+            }
+        }
     }
 
     @JavascriptInterface
@@ -781,6 +792,7 @@ private fun configureSandboxWebView(
     view: WebView,
     zoomable: Boolean,
     touchCaptured: AtomicBoolean? = null,
+    allowVerticalScroll: Boolean = true,
 ) {
     view.setBackgroundColor(0)
     view.settings.javaScriptEnabled = true
@@ -788,43 +800,78 @@ private fun configureSandboxWebView(
     view.settings.allowContentAccess = false
     view.settings.domStorageEnabled = false
     view.isNestedScrollingEnabled = false
+    if (!zoomable && !allowVerticalScroll) {
+        view.isVerticalScrollBarEnabled = false
+        view.overScrollMode = android.view.View.OVER_SCROLL_NEVER
+    }
     val touchSlop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop
     var downX = 0f
     var downY = 0f
     var pastSlop = false
     view.setOnTouchListener { v, event ->
         if (!zoomable) {
-            when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    downX = event.x
-                    downY = event.y
-                    pastSlop = false
-                    v.parent?.requestDisallowInterceptTouchEvent(true)
-                }
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    val dx = event.x - downX
-                    val dy = event.y - downY
-                    if (!pastSlop) {
-                        if (dx * dx + dy * dy >= touchSlop * touchSlop) {
-                            pastSlop = true
-                        } else {
+            if (!allowVerticalScroll) {
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                        pastSlop = false
+                        if (touchCaptured?.get() == true) {
                             v.parent?.requestDisallowInterceptTouchEvent(true)
-                            return@setOnTouchListener false
                         }
                     }
-                    val captured = touchCaptured?.get() == true
-                    val canScroll = if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
-                        v.canScrollHorizontally(if (dx > 0f) -1 else 1)
-                    } else {
-                        v.canScrollVertically(if (dy > 0f) -1 else 1)
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (!pastSlop && dx * dx + dy * dy >= touchSlop * touchSlop) {
+                            pastSlop = true
+                        }
+                        val captured = touchCaptured?.get() == true
+                        val horizontalScroll = pastSlop &&
+                            kotlin.math.abs(dx) > kotlin.math.abs(dy) &&
+                            v.canScrollHorizontally(if (dx > 0f) -1 else 1)
+                        v.parent?.requestDisallowInterceptTouchEvent(captured || horizontalScroll)
                     }
-                    v.parent?.requestDisallowInterceptTouchEvent(captured || canScroll)
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        pastSlop = false
+                        touchCaptured?.set(false)
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
                 }
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL -> {
-                    pastSlop = false
-                    touchCaptured?.set(false)
-                    v.parent?.requestDisallowInterceptTouchEvent(false)
+            } else {
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                        pastSlop = false
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (!pastSlop) {
+                            if (dx * dx + dy * dy >= touchSlop * touchSlop) {
+                                pastSlop = true
+                            } else {
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                                return@setOnTouchListener false
+                            }
+                        }
+                        val captured = touchCaptured?.get() == true
+                        val canScroll = if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                            v.canScrollHorizontally(if (dx > 0f) -1 else 1)
+                        } else {
+                            v.canScrollVertically(if (dy > 0f) -1 else 1)
+                        }
+                        v.parent?.requestDisallowInterceptTouchEvent(captured || canScroll)
+                    }
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        pastSlop = false
+                        touchCaptured?.set(false)
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
                 }
             }
         }
@@ -993,7 +1040,7 @@ internal fun OpenUiHtmlSandbox(
     var inFlightInvokes by remember(cacheKey) { mutableIntStateOf(0) }
     val render = inlineHtmlShouldRender(source) && !crashed
     val viewport = configuration.screenHeightDp.toFloat()
-    val height = if (!render) 56.dp else inlineHtmlCardHeight(heightState.heightDp, viewport).dp
+    val height = if (!render) 56.dp else openUiInlineHtmlHeight(heightState.heightDp, viewport).dp
     val document = remember(source, baseUrl, themeTokens, allowExternalImages) {
         htmlPreviewDocument(
             source = source,
@@ -1054,6 +1101,9 @@ internal fun OpenUiHtmlSandbox(
             },
             onNotice = { msg -> currentOnNotice(msg) },
             touchCaptured = touchCaptured,
+            onTouchCaptureChanged = { captured ->
+                view.parent?.requestDisallowInterceptTouchEvent(captured && touchCaptured.get())
+            },
             onInvoke = { op, paramsJson, reply ->
                 val handler = currentOnInvoke
                 if (handler == null) {
@@ -1151,7 +1201,12 @@ internal fun OpenUiHtmlSandbox(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     WebView(context).apply {
-                        configureSandboxWebView(this, zoomable = false, touchCaptured = touchCaptured)
+                        configureSandboxWebView(
+                            this,
+                            zoomable = false,
+                            touchCaptured = touchCaptured,
+                            allowVerticalScroll = false,
+                        )
                         addJavascriptInterface(heightBridge, "LuckyHtmlBridge")
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
@@ -1192,6 +1247,7 @@ internal fun OpenUiHtmlSandbox(
                     val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
                     val pendingPatch = currentPatchJson
                     if (tag.document != document) {
+                        touchCaptured.set(false)
                         tag.bind(view, newDocumentBridge(view))
                         tag.document = document
                         tag.pageLoaded = false
@@ -1205,6 +1261,7 @@ internal fun OpenUiHtmlSandbox(
                     }
                 },
                 onRelease = { view ->
+                    touchCaptured.set(false)
                     (view.tag as? SandboxWebTag)?.bridge?.invalidateDocument()
                     currentOnInFlightChanged(0)
                     if (webViewRef === view) webViewRef = null
@@ -1268,6 +1325,16 @@ internal fun inlineHtmlCardHeight(measuredPx: Int, viewportDp: Float): Float {
 internal fun inlineHtmlCardScrolls(measuredPx: Int, viewportDp: Float): Boolean {
     if (measuredPx <= 0) return false
     return measuredPx.toFloat() > inlineHtmlCardHeight(measuredPx, viewportDp) + 1f
+}
+
+internal const val OPENUI_INLINE_MAX_HEIGHT_DP = 4096f
+
+internal fun openUiInlineHtmlHeight(
+    measuredPx: Int,
+    @Suppress("UNUSED_PARAMETER") viewportDp: Float,
+): Float {
+    if (measuredPx <= 0) return 48f
+    return measuredPx.toFloat().coerceIn(24f, OPENUI_INLINE_MAX_HEIGHT_DP)
 }
 
 /** Heavy pages stay as source until the user asks. A light page can render inline. */
