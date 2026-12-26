@@ -3,6 +3,8 @@ import 'dart:typed_data';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
+
 import 'workspace_ui.dart';
 
 class ChatAttachmentMenu extends StatelessWidget {
@@ -217,9 +219,9 @@ class ChatMessageMedia extends StatelessWidget {
           if (thumbnails[item['thumbnail']] is Uint8List)
             InkWell(
               onTap: onPreview,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(CloverRadii.media),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(CloverRadii.media),
                 child: Image.memory(
                   thumbnails[item['thumbnail']],
                   semanticLabel: item['name'] == '' ? '图片' : item['name'],

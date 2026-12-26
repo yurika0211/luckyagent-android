@@ -6,24 +6,29 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import android.view.Gravity
 import android.widget.FrameLayout
-import android.widget.ProgressBar
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.ui.components.CloverMark
+import com.luckyagent.android.ui.components.rememberSystemReducedMotion
+import com.luckyagent.android.ui.components.shouldUseAgslShader
+import com.luckyagent.android.ui.theme.CloverTheme
 import io.flutter.embedding.android.FlutterTextureView
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
@@ -48,35 +53,71 @@ internal fun FlutterTaskHost(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val appearance = LocalFlutterPresentation.current
     val colors = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
-    val styled = remember(snapshot, appearance, colors, dark) {
-        if (appearance == null) snapshot else snapshot + ("appearance" to (appearance.snapshot() + mapOf(
+    val clover = CloverTheme.colors
+    val dark = CloverTheme.isDark
+    val reduceMotion = rememberSystemReducedMotion() != false
+    val styled = remember(snapshot, appearance, colors, clover, dark, reduceMotion) {
+        val style = mapOf(
             "dark" to dark,
+            "reduceMotion" to reduceMotion,
+            "cloverRadialGlow" to shouldUseAgslShader(),
             "primary" to colors.primary.flutterColor(),
             "onPrimary" to colors.onPrimary.flutterColor(),
             "primaryContainer" to colors.primaryContainer.flutterColor(),
             "onPrimaryContainer" to colors.onPrimaryContainer.flutterColor(),
+            "tertiary" to colors.tertiary.flutterColor(),
+            "onTertiary" to colors.onTertiary.flutterColor(),
+            "tertiaryContainer" to colors.tertiaryContainer.flutterColor(),
+            "onTertiaryContainer" to colors.onTertiaryContainer.flutterColor(),
             "background" to colors.background.flutterColor(),
             "surface" to colors.surface.flutterColor(),
             "onSurface" to colors.onSurface.flutterColor(),
+            "surfaceContainerLowest" to colors.surfaceContainerLowest.flutterColor(),
+            "surfaceContainerLow" to colors.surfaceContainerLow.flutterColor(),
+            "surfaceContainer" to colors.surfaceContainer.flutterColor(),
+            "surfaceContainerHigh" to colors.surfaceContainerHigh.flutterColor(),
+            "surfaceContainerHighest" to colors.surfaceContainerHighest.flutterColor(),
             "surfaceVariant" to colors.surfaceVariant.flutterColor(),
             "onSurfaceVariant" to colors.onSurfaceVariant.flutterColor(),
             "outline" to colors.outline.flutterColor(),
+            "outlineVariant" to colors.outlineVariant.flutterColor(),
             "error" to colors.error.flutterColor(),
-        )))
+            "onError" to colors.onError.flutterColor(),
+            "errorContainer" to colors.errorContainer.flutterColor(),
+            "onErrorContainer" to colors.onErrorContainer.flutterColor(),
+            "accentHover" to clover.accentHover.flutterColor(),
+            "leaf" to clover.leaf.flutterColor(),
+            "warning" to clover.warning.flutterColor(),
+            "userBubble" to clover.userBubble.flutterColor(),
+            "onUserBubble" to clover.onUserBubble.flutterColor(),
+            "codeBg" to clover.codeBg.flutterColor(),
+            "codeFg" to clover.codeFg.flutterColor(),
+            "codeBorder" to clover.codeBorder.flutterColor(),
+        )
+        snapshot + ("appearance" to (appearance?.snapshot().orEmpty() + style))
     }
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            TaskFrame(
-                context, lifecycle, { open.value() }, { fallback.value() },
-                { name, value -> action.value(name, value) },
-                { overlay.value = it },
+    val displayed = remember { mutableStateOf(false) }
+    Box(modifier, propagateMinConstraints = true) {
+        AndroidView(
+            factory = { context ->
+                TaskFrame(
+                    context, lifecycle, { open.value() }, { fallback.value() },
+                    { name, value -> action.value(name, value) },
+                    { overlay.value = it },
+                    { displayed.value = true },
+                )
+            },
+            update = { it.update(styled) },
+            onRelease = { it.release() },
+        )
+        if (!displayed.value) {
+            CloverMark(
+                modifier = Modifier.align(Alignment.Center).wrapContentSize(),
+                size = 42.dp,
+                contentDescription = "正在打开页面",
             )
-        },
-        update = { it.update(styled) },
-        onRelease = { it.release() },
-    )
+        }
+    }
 }
 
 private fun Color.flutterColor(): Long = toArgb().toLong() and 0xffffffffL
@@ -91,9 +132,9 @@ private class TaskFrame(
     private val fallback: () -> Unit,
     private val action: (String, String) -> Unit,
     private val setOverlay: ((() -> Unit)?) -> Unit,
+    private val onDisplayed: () -> Unit,
 ) : FrameLayout(context), FlutterUiDisplayListener {
     private val prefs = context.getSharedPreferences("m1_flutter", Context.MODE_PRIVATE)
-    private val loading = ProgressBar(context).apply { contentDescription = "正在打开页面" }
     private var lease: FlutterVisits.Lease? = null
     private var engine: FlutterEngine? = null
     private var view: FlutterView? = null
@@ -166,7 +207,6 @@ private class TaskFrame(
         flutter.addOnFirstFrameRenderedListener(this)
         flutter.attachToFlutterEngine(runtime)
         addView(flutter, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(loading, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         val bridge = MethodChannel(runtime.dartExecutor.binaryMessenger, "luckyagent/task_detail/v1")
         channel = bridge
         bridge.setMethodCallHandler { call, reply ->
@@ -228,7 +268,7 @@ private class TaskFrame(
 
     private fun confirm() {
         if (firstFrame && (rendered == version || (chat && rendered > 0))) {
-            loading.visibility = GONE
+            onDisplayed()
             if (rendered == version) deadlines.removeCallbacks(timeout)
         }
     }
