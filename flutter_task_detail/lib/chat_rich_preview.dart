@@ -140,6 +140,7 @@ class _RichMessageDialog extends StatelessWidget {
         .whereType<String>()
         .where((id) => id.isNotEmpty)
         .toSet();
+    final bundling = document['bundleInFlight'] == true;
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
       child: ConstrainedBox(
@@ -192,9 +193,10 @@ class _RichMessageDialog extends StatelessWidget {
                       ),
                     if (bundle.length >= 2)
                       OutlinedButton.icon(
-                        onPressed: () => action('richBundleZip'),
+                        onPressed: bundling ? null : () => action('richBundleZip'),
                         icon: const Icon(Icons.folder_zip_outlined),
-                        label: Text('打包下载 ZIP（${bundle.length} 个文件）'),
+                        label: Text(
+                            bundling ? '正在打包下载' : '打包下载 ZIP（${bundle.length} 个文件）'),
                       ),
                     if (document['fetchFull'] == true)
                       Align(

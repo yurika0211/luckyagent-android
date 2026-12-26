@@ -3,6 +3,7 @@ package com.luckyagent.android.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -50,6 +51,25 @@ internal data class FlutterRichMessage(
 )
 
 private data class RichSelection(val serial: Int, val id: String)
+
+/** Scoped to the connected chat session. Reopening a preview changes its ticket, not the download. */
+internal class RichBundleDownloads {
+    private val active = mutableStateMapOf<String, Unit>()
+
+    fun snapshot(message: ChatBubble, apiBase: String): Map<String, Any> = mapOf(
+        "bundleTargets" to bundleDeliverableTargets(message.attachments, apiBase),
+        "bundleInFlight" to (message.id in active),
+    )
+
+    fun start(message: ChatBubble, apiBase: String, download: (List<String>, () -> Unit) -> Unit) {
+        if (message.id in active) return
+        val targets = bundleDeliverableTargets(message.attachments, apiBase)
+        if (targets.size < 2) return
+        active[message.id] = Unit
+        download(targets) { active.remove(message.id) }
+    }
+}
+
 private sealed interface RichPlatformView {
     data object Message : RichPlatformView
     data class Attachment(val index: Int, val media: ChatMedia) : RichPlatformView
@@ -294,6 +314,7 @@ internal fun rememberFlutterRichMessage(
     var selection by remember { mutableStateOf<RichSelection?>(null) }
     var platform by remember { mutableStateOf<RichPlatformView?>(null) }
     var pendingImage by remember { mutableStateOf<String?>(null) }
+    val bundles = remember { RichBundleDownloads() }
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val picked = selection
@@ -385,7 +406,7 @@ internal fun rememberFlutterRichMessage(
                 "detail" to (download?.error ?: download?.label).orEmpty().take(240),
             )
         })
-        put("bundleTargets", bundleDeliverableTargets(bubble.attachments, base))
+        putAll(bundles.snapshot(bubble, base))
         put("extra", tree?.nodes.orEmpty().size > MaxNodes || bubble.attachments.size > MaxAttachments)
     }
 
@@ -470,9 +491,8 @@ internal fun rememberFlutterRichMessage(
             }
             "richBundleZip" -> {
                 if (latest.attachments != bubble.attachments) return@action
-                val targets = bundleDeliverableTargets(latest.attachments, current.settings.apiBase)
-                if (targets.size >= 2) {
-                    vm.downloadDeliverablesZip(context, targets)
+                bundles.start(latest, current.settings.apiBase) { targets, done ->
+                    vm.downloadDeliverablesZip(context, targets) { done() }
                 }
             }
         }

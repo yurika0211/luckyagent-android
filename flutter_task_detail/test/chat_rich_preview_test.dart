@@ -155,6 +155,46 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('ZIP stays disabled until Android reports completion', (
+    tester,
+  ) async {
+    final actions = <String>[];
+    final busy = ValueNotifier(false);
+    addTearDown(busy.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<bool>(
+          valueListenable: busy,
+          builder: (context, value, _) => ChatRichPreviewHost(
+            data: {
+              'richPreview': {
+                'ticket': '8',
+                'guard': '24',
+                'bundleTargets': ['a.pdf', 'b.csv'],
+                'bundleInFlight': value,
+              },
+            },
+            action: (name, [payload = '']) => actions.add('$name:$payload'),
+            child: const Scaffold(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final zip = find.text('打包下载 ZIP（2 个文件）');
+    await tester.tap(zip);
+    busy.value = true;
+    await tester.pumpAndSettle();
+    final disabled = find.text('正在打包下载');
+    expect(disabled, findsOneWidget);
+    await tester.tap(disabled, warnIfMissed: false);
+    expect(actions, ['richBundleZip:8:24:']);
+    busy.value = false;
+    await tester.pumpAndSettle();
+    await tester.tap(zip);
+    expect(actions, ['richBundleZip:8:24:', 'richBundleZip:8:24:']);
+  });
+
   testWidgets('html sandbox platform card renders fallback label and dispatches richNode', (
     tester,
   ) async {
