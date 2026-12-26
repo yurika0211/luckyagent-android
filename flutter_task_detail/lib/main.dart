@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'appearance.dart';
+import 'pet/pet_layer.dart';
 import 'task_detail.dart';
 import 'chat_page.dart';
 import 'chat_rich_preview.dart';
@@ -199,14 +200,26 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
       'chat' => ChatRichPreviewHost(
           data: data,
           action: action,
-          child: ChatPage(data: data, action: action),
+          child: ChatPage(data: data, action: action, petChannel: channel),
         ),
       'sessions' => ChatSessions(data: data, action: action),
-      'tasks' || 'background' => WorkPage(data: data, action: action),
+      'tasks' => Stack(fit: StackFit.expand, children: [
+          WorkPage(data: data, action: action),
+          if (data['pet'] is Map)
+            Positioned.fill(
+                child: PetLayer(
+              data: data,
+              action: action,
+              channel: channel,
+              visible: data['opening'] != true,
+            )),
+        ]),
+      'background' => WorkPage(data: data, action: action),
       'trajectory' || 'memory' => InsightPage(data: data, action: action),
       'config' => ConfigEditor(data: data, action: action),
       'management' => ManagementPage(data: data, action: action),
-      'settings' => PreferencesPage(data: data, action: action),
+      'settings' =>
+        PreferencesPage(data: data, action: action, petChannel: channel),
       'backgroundDetail' => BackgroundDetailBody(data: data, action: action),
       'taskDetail' => TaskDetailBody(
           key: ValueKey(data['id']),

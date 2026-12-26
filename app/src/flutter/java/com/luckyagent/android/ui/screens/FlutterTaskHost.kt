@@ -54,6 +54,7 @@ internal fun FlutterTaskHost(
 ) {
     val overlay = remember { mutableStateOf<(() -> Unit)?>(null) }
     BackHandler(enabled = overlayBackEnabled && overlay.value != null) { overlay.value?.invoke() }
+    val petPicker = if (snapshot["page"] == "settings") rememberPetPicker() else null
     val action = rememberUpdatedState(onAction)
     val open = rememberUpdatedState(onOpenResult)
     val fallback = rememberUpdatedState(onFallback)
@@ -114,7 +115,10 @@ internal fun FlutterTaskHost(
                     { displayed.value = true },
                 )
             },
-            update = { it.update(styled) },
+            update = {
+                it.petPicker = petPicker
+                it.update(styled)
+            },
             onRelease = { it.release() },
         )
         if (!displayed.value) {
@@ -142,6 +146,7 @@ private class TaskFrame(
     private val onDisplayed: () -> Unit,
 ) : FrameLayout(context), FlutterUiDisplayListener {
     private val prefs = context.getSharedPreferences("m1_flutter", Context.MODE_PRIVATE)
+    var petPicker: ((MethodChannel.Result) -> Unit)? = null
     private var lease: FlutterVisits.Lease? = null
     private var engine: FlutterEngine? = null
     private var view: FlutterView? = null
@@ -217,6 +222,18 @@ private class TaskFrame(
         val bridge = MethodChannel(runtime.dartExecutor.binaryMessenger, "luckyagent/task_detail/v1")
         channel = bridge
         bridge.setMethodCallHandler { call, reply ->
+            if (call.method == "petDirectory" || call.method == "petPick") {
+                if (closed) return@setMethodCallHandler
+                val page = snapshot?.get("page")
+                if (call.method == "petDirectory" && (page == "settings" || page == "chat" || page == "tasks")) {
+                    reply.success(context.noBackupFilesDir.resolve("pets-v1").absolutePath)
+                } else if (call.method == "petPick" && page == "settings" && petPicker != null) {
+                    petPicker?.invoke(reply)
+                } else {
+                    reply.notImplemented()
+                }
+                return@setMethodCallHandler
+            }
             if (call.method == "wenKaiFonts") {
                 if (!closed) loadWenKaiFonts(reply)
                 return@setMethodCallHandler
@@ -309,6 +326,7 @@ private class TaskFrame(
     fun release() {
         if (closed) return
         closed = true
+        petPicker = null
         deadlines.removeCallbacks(timeout)
         lifecycle.removeObserver(observer)
         setOverlay(null)

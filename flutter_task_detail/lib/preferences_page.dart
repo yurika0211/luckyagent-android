@@ -4,10 +4,15 @@ import 'package:flutter/foundation.dart' show mapEquals;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'package:flutter/services.dart';
+
 import 'workspace_ui.dart';
+import 'pet/pet_manager.dart';
+import 'pet/pet_settings.dart';
 
 class PreferencesPage extends StatefulWidget {
-  const PreferencesPage({super.key, required this.data, required this.action});
+  const PreferencesPage({super.key, required this.data, required this.action, this.petChannel});
+  final MethodChannel? petChannel;
 
   final Map data;
   final PageAction action;
@@ -134,6 +139,19 @@ class _PreferencesPageState extends State<PreferencesPage> {
               '${data["font"]} · ${data["fontPercent"]}% · 背景与头像',
               'appearance',
             ),
+            if (widget.petChannel != null)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('桌宠管理'),
+                subtitle: const Text('导入角色、切换和显示设置'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(context, MaterialPageRoute<void>(
+                  builder: (context) => PetManager(
+                    open: () => PetStore.open(widget.petChannel!),
+                    reduceMotion: (data['appearance'] as Map?)?['reduceMotion'] == true,
+                  ),
+                )),
+              ),
             _entry('通知', '已开启 ${data["notifications"]} 项', 'notifications'),
           ],
         ),

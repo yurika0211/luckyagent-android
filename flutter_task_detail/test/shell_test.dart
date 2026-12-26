@@ -1,8 +1,9 @@
-// ignore: deprecated_member_use
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:task_detail/pet/pet_layer.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:task_detail/appearance.dart';
@@ -12,6 +13,7 @@ import 'package:task_detail/shell.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
 
   testWidgets('首次连接窄屏显示所有入口并上报操作', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 540));
@@ -86,6 +88,51 @@ void main() {
     'live': true,
     'resources': ['运行良好'],
   };
+
+  testWidgets('只有聊天与任务列表加载桌宠，旧快照不替换当前会话', (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(const TaskDetailHost());
+    Future<void> send(Map data) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall('snapshot', data)),
+        null,
+      );
+      await tester.pump();
+      await tester.pump();
+    }
+
+    await send({...navigation, 'page': 'navigation', 'version': 1, 'pet': {}});
+    expect(calls, isNot(contains('petDirectory')));
+    const chat = {
+      'page': 'chat',
+      'ack': 0,
+      'text': '',
+      'quote': '',
+      'busy': false,
+      'queued': 0,
+      'activity': '',
+      'history': {'rows': [], 'responding': false},
+      'pet': {'connected': true, 'visible': true, 'phase': 'running'},
+    };
+    await send({...chat, 'version': 2});
+    await send({...chat, 'version': 3});
+    await send({...navigation, 'page': 'navigation', 'version': 2});
+    expect(find.byType(PetLayer), findsOneWidget);
+    expect(calls.where((c) => c == 'petDirectory'), hasLength(1));
+    await send({...navigation, 'page': 'navigation', 'version': 4});
+    expect(find.byType(PetLayer), findsNothing);
+    expect(calls, isNot(contains('fallback')));
+    expect(calls, isNot(contains('action')));
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('导航窄屏保留电脑状态，选择条目和关闭均交给宿主', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 500));
