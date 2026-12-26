@@ -13,6 +13,8 @@ dev_dependencies:
     sdk: flutter
 flutter:
   uses-material-design: true
+  assets:
+    - assets/pet/clover.luckypet
   module:
     androidX: true
     androidPackage: com.luckyagent.task_detail
