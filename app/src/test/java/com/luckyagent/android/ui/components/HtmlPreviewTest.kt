@@ -526,6 +526,41 @@ class HtmlPreviewTest {
         assertEquals(1, actions)
     }
 
+    @Test fun interruptedWaitCannotInviteARetryOfAnAlreadyStartedAction() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val raw = """{"operation":"step"}"""
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+                canSendActionCheck = { true }, isMainThread = { false },
+                onAction = {
+                    calls.incrementAndGet()
+                    started.countDown()
+                    release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                },
+                postToMain = { task ->
+                    worker.execute(task)
+                    check(started.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                    Thread.currentThread().interrupt()
+                    true
+                },
+            )
+            assertTrue(bridge.sendAction(raw))
+            assertTrue(Thread.interrupted())
+            assertFalse(bridge.sendAction(raw))
+            release.countDown()
+            worker.submit {}.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(1, calls.get())
+        } finally {
+            Thread.interrupted()
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun queuedActionRechecksPermissionAndDocumentBeforeDispatch() {
         var calls = 0
         lateinit var bridge: LuckyOpenUiBridge
