@@ -1,6 +1,7 @@
 package com.luckyagent.android.data.settings
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -23,7 +24,7 @@ class DraftScopeTest {
         assertFalse(segment.belongsTo(settings.copy(apiBase = "https://other.test")))
         assertFalse(segment.belongsTo(settings.copy(apiKey = "different")))
         assertFalse(segment.belongsTo(settings.copy(sessionId = "other")))
-        assertEquals(true, segment.belongsTo(settings.copy(fontScale = 1.5f)))
+        assertTrue(segment.belongsTo(settings.copy(fontScale = 1.5f)))
     }
 
     @Test fun allBuildsLeaveUnownedLegacyDraftsAlone() {

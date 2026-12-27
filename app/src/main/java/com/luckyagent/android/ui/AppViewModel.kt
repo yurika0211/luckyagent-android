@@ -835,6 +835,7 @@ class AppViewModel(
                 val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
                     before.settings.standaloneApiBase != s.standaloneApiBase ||
                     before.settings.standaloneApiKey != s.standaloneApiKey
+                val draftChanged = changedScope || before.settings.draftSessionId() != s.draftSessionId()
                 val expansionScopeChanged = !before.settings.sameComposerExpansionScope(s)
                 if (expansionScopeChanged) composerExpansionRevision++
                 if (changedScope || before.settings.sessionId != s.sessionId) {
@@ -846,8 +847,8 @@ class AppViewModel(
                     attachmentDownloadJob?.cancel()
                     attachmentNoticeJob?.cancel()
                 }
+                if (changedScope || before.settings.standaloneSessionId != s.standaloneSessionId) persistComposerDraft()
                 if (changedScope) {
-                    persistComposerDraft()
                     luckyPending.replaceAll { _, segment ->
                         if (segment.error == null && segment.belongsTo(before.settings, segment.sessionId)) {
                             segment.copy(error = "连接已切换，请核对后重试")
@@ -898,7 +899,7 @@ class AppViewModel(
                     )
                 }
                 if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
-                if (changedScope || before.settings.sessionId != s.sessionId) {
+                if (draftChanged) {
                     if (changedScope) _ui.update { it.copy(draftSessionIds = emptySet(), draftPreviews = emptyMap()) }
                     restoreComposerDraft(s.sessionId)
                 }
@@ -6133,7 +6134,7 @@ class AppViewModel(
     fun persistComposerDraft() {
         val state = _ui.value
         if (!state.settingsReady) return
-        val sessionId = state.settings.sessionId
+        val sessionId = state.settings.draftSessionId()
         if (sessionId.isBlank()) return
         val media = state.pendingMedia.map { item ->
             com.luckyagent.android.ui.util.draftMediaFrom(item.uri, item.fileName, item.mimeType, item.descriptor, item.sendOriginal)
@@ -6157,8 +6158,11 @@ class AppViewModel(
         }
     }
 
-    private fun restoreComposerDraft(sessionId: String) {
+    private fun ClientSettings.draftSessionId() = if (connectionMode == "standalone") standaloneSessionId else sessionId
+
+    private fun restoreComposerDraft(target: String) {
         val owner = _ui.value.settings
+        val sessionId = if (owner.connectionMode == "standalone") owner.standaloneSessionId else target
         if (sessionDraftStorageKey(owner) != sessionDraftStorageKey(container.settingsRepository.snapshot())) return
         val draft = container.settingsRepository.sessionDraft(sessionId, owner)
         val quote = draft?.takeIf { it.quoteMessageId.isNotBlank() }?.let {
