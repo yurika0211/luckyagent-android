@@ -560,6 +560,25 @@ class Conversation extends ChangeNotifier {
     }
   }
 
+  Future<Message> readFullMessage(Message target) async {
+    final generation = _generation;
+    var count = _newestCount;
+    for (var attempt = 0; attempt < 3 && _isCurrent(generation); attempt++) {
+      final offset = target.position < 0
+          ? -target.position - 1
+          : (count ?? 0) - target.position - 1;
+      if (offset < 0) break;
+      final page = await gateway.history(sessionId,
+          offset: offset, limit: 1, full: true);
+      if (!_isCurrent(generation)) break;
+      final message = page.messages.where(target.matchesFull).firstOrNull;
+      if (message != null) return message;
+      if (page.total == count || page.total == null) break;
+      count = page.total;
+    }
+    throw const GatewayException('会话历史已变化，请刷新后重新打开这条消息');
+  }
+
   bool hasRecordedUserMessage(Outbound request, {int? baseline}) {
     final position =
         baseline ?? (request.id == _active?.id ? _turnBaseline : null);

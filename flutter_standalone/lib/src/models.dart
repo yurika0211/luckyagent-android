@@ -85,8 +85,12 @@ class Message {
         runId = text(value['run_id']),
         role = text(value['role']) ?? '',
         body = text(value['content']) ?? '',
-        preview =
-            value['content_truncated'] == true || value['blob_hash'] != null;
+        blobHash = text(value['blob_hash']),
+        toolCalls = objects(value['tool_calls']),
+        toolName = text(value['name']),
+        preview = value['content_truncated'] == true ||
+            value['blob_hash'] != null ||
+            _truncation.hasMatch(text(value['content']) ?? '');
 
   final int position;
   final String? stableId;
@@ -94,7 +98,33 @@ class Message {
   final String? runId;
   final String role;
   final String body;
+  final String? blobHash;
+  final String? toolName;
+  final List<Json> toolCalls;
   final bool preview;
+
+  static final _truncation = RegExp(
+      r'\n\n\.\.\.\[truncated \d+ chars; pass include=full for complete body\]\.\.\.$');
+
+  bool get opensReader =>
+      preview ||
+      body.length > 3000 ||
+      body.contains('\n|') ||
+      toolCalls.isNotEmpty ||
+      role == 'tool';
+
+  bool matchesFull(Message full) {
+    if (role != full.role) return false;
+    if (stableId != null) return stableId == full.stableId;
+    if (blobHash != null && full.blobHash != null) {
+      return blobHash == full.blobHash;
+    }
+    if (position != full.position) return false;
+    final prefix = body.replaceFirst(_truncation, '');
+    return preview && prefix.isNotEmpty
+        ? full.body.startsWith(prefix)
+        : full.body == body;
+  }
 }
 
 class HistoryPage {

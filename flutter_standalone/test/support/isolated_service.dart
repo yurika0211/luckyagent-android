@@ -41,6 +41,8 @@ class IsolatedService {
   final HttpServer server;
   final sessions = <String, String>{};
   final messages = <String, List<Json>>{};
+  final taskRows = <String, Json>{};
+  final fullHistoryOffsets = <int>[];
   final calls = <String>[];
   final chatIds = <String>[];
   final chatAttempts = <String>[];
@@ -63,6 +65,8 @@ class IsolatedService {
   Completer<void>? delaySessions;
   Completer<void>? delayActivity;
   Completer<void>? delayApprovals;
+  Completer<void>? delayFullHistory;
+  bool previewHistory = false;
 
   Uri get address => Uri.parse('http://127.0.0.1:${server.port}');
 
@@ -158,6 +162,14 @@ class IsolatedService {
           return;
         }
         final rows = messages[session]!;
+        final full = request.uri.queryParameters['include'] == 'full';
+        if (full) {
+          fullHistoryOffsets.add(
+              int.tryParse(request.uri.queryParameters['offset'] ?? '') ?? 0);
+          final delay = delayFullHistory;
+          delayFullHistory = null;
+          await delay?.future;
+        }
         final end = max(
             0,
             rows.length -
@@ -169,9 +181,60 @@ class IsolatedService {
         await _json(request, {
           'id': session,
           'message_count': rows.length,
-          'messages': rows.sublist(start, end),
+          'messages': [
+            for (final row in rows.sublist(start, end))
+              if (row['content'] case final String body
+                  when !full && previewHistory && body.length > 12)
+                {
+                  ...row,
+                  'content': '${body.substring(0, 12)}\n\n'
+                      '...[truncated ${body.length - 12} chars; pass include=full for complete body]...',
+                }
+              else
+                row,
+          ],
           'has_more': start > 0,
         });
+      case 'tasks' when path.length == 1 && request.method == 'GET':
+        await _json(request, {'tasks': taskRows.values.toList()});
+      case 'tasks' when path.length == 3:
+        final target = taskRows[path[1]];
+        if (target == null) {
+          await _json(request, {}, 404);
+          return;
+        }
+        switch (path.last) {
+          case 'tree':
+            await _json(request, {
+              'task': target,
+              'observation': {
+                'progress': target['status'] == 'cancelled' ? 1.0 : 0.5,
+              },
+              'children': const [],
+              'result': target['status'] == 'completed' ? '任务结果' : '',
+            });
+          case 'events':
+            await _json(request, {
+              'task_id': path[1],
+              'events': [
+                {
+                  'type': target['status'],
+                  'task_id': path[1],
+                  'message': target['description']
+                },
+              ],
+            });
+          case 'cancel' when request.method == 'POST':
+            final body = await _body(request);
+            if (body['reason'] != 'cancelled by user') {
+              await _json(request, {}, 400);
+              return;
+            }
+            target['status'] = 'cancelled';
+            await _json(request, target);
+          default:
+            await _json(request, {}, 404);
+        }
       case 'approvals' when request.method == 'GET':
         final approvals = _approvals.values.toList();
         final delay = delayApprovals;

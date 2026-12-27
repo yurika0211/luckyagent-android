@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'models.dart';
+import 'server_task.dart';
 
 class Gateway {
   Gateway(this.computer);
@@ -106,12 +107,16 @@ class Gateway {
     await _request('PATCH', ['sessions', session], body: {'title': title});
   }
 
-  Future<HistoryPage> history(String session, {int offset = 0}) async {
-    const limit = 40;
+  Future<HistoryPage> history(String session,
+      {int offset = 0, int limit = 40, bool full = false}) async {
     final value = await _request(
       'GET',
       ['sessions', session],
-      query: {'limit': '$limit', 'offset': '$offset'},
+      query: {
+        'limit': '$limit',
+        'offset': '$offset',
+        if (full) 'include': 'full',
+      },
     );
     return HistoryPage.fromJson(value, offset: offset, limit: limit);
   }
@@ -133,6 +138,25 @@ class Gateway {
       'decision': decision,
       'input': input,
     });
+  }
+
+  Future<List<ServerTask>> tasks() async => objects(
+          (await _request('GET', ['tasks'], query: {'limit': '200'}))['tasks'])
+      .map(ServerTask.fromJson)
+      .toList(growable: false);
+
+  Future<ServerTaskDetails> taskDetails(String task) async {
+    final results = await Future.wait([
+      _request('GET', ['tasks', task, 'tree']),
+      _request('GET', ['tasks', task, 'events']),
+    ]);
+    return ServerTaskDetails(
+        id: task, rawTree: results[0], rawEvents: results[1]);
+  }
+
+  Future<void> cancelTask(String task) async {
+    await _request('POST', ['tasks', task, 'cancel'],
+        body: {'reason': 'cancelled by user'});
   }
 
   Future<List<CronJob>> cronJobs() async =>
