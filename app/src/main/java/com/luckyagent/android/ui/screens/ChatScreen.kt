@@ -265,6 +265,8 @@ import com.luckyagent.android.data.api.SocketState
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppViewModel
+import com.luckyagent.android.ui.DeliveryPreview
+import com.luckyagent.android.ui.components.DeliveryMedia
 import com.luckyagent.android.ui.fileSendPresentation
 import com.luckyagent.android.ui.boundDeliveryId
 import com.luckyagent.android.ui.withoutPresentedFiles
@@ -2251,7 +2253,7 @@ private fun ChatConversation(
                 val historicalOpenUiIds = remember(layoutBubbles) { historicalOpenUiBubbleIds(layoutBubbles) }
                 val sessionId = state.settings.sessionId
                 val wsConnected = state.socketState == SocketState.Connected || state.socketState == SocketState.Running
-                val canDeliver = wsConnected && state.settings.connectionMode != "standalone"
+                val canDeliver = wsConnected && !state.showingOfflineCache && state.settings.connectionMode != "standalone"
                 val presentedFiles = remember(layoutBubbles, canDeliver, state.settings.apiBase) {
                     if (!canDeliver) emptySet() else layoutBubbles.asReversed().asSequence()
                         .takeWhile { it.role != "user" }
@@ -2301,6 +2303,8 @@ private fun ChatConversation(
                             val edges = neighborEdges[item.key]
                             BubbleRow(
                                 bundleMedia = item.bubble.attachments,
+                                deliveryConnection = state.taskConnection,
+                                deliverySession = sessionId.ifBlank { "android-main" },
                                 bubble = item.bubble.fileSendPresentation(
                                     state.settings.apiBase,
                                     canDeliver && item.bubble.id !in historicalOpenUiIds,
@@ -3192,6 +3196,8 @@ internal fun BubbleRow(
     onWriteOpenUiWidgetState: (treeId: String, widgetId: String, stateJson: String) -> Boolean = { _, _, _ -> true },
     onOpenUiStructuredAction: (OpenUiAction) -> Boolean = { false },
     bundleMedia: List<ChatMedia> = bubble.attachments,
+    deliveryConnection: Long = 0L,
+    deliverySession: String = "",
     onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
     onLoadShareLinks: LoadShareLinks? = null,
     onCreateShareLink: CreateShareLink? = null,
@@ -3327,6 +3333,15 @@ internal fun BubbleRow(
                         }
                         bubble.openUi?.takeIf { it.nodes.isNotEmpty() }?.let { tree ->
                             Spacer(Modifier.height(8.dp))
+                            val preview = remember(tree, bundleMedia, imageBaseUrl, deliverySession, bubble.streaming, bubble.interrupted) {
+                                if (deliverySession.isBlank()) return@remember null
+                                DeliveryPreview.bind(bubble.copy(attachments = bundleMedia), imageBaseUrl)
+                            }
+                            if (preview != null) {
+                                androidx.compose.runtime.key(deliveryConnection, deliverySession, imageBaseUrl, imageHeaders, preview.id, preview.mime, preview.size) {
+                                    DeliveryMedia(preview, imageHeaders, surfaceActive)
+                                }
+                            }
                             OpenUiTree(
                                 tree = tree,
                                 interactive = !bubble.streaming && tree.state != "streaming",
