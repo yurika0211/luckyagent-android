@@ -197,7 +197,7 @@ class SettingsRepositoryTest {
         assertFalse(repository.ready.value)
     }
 
-    private class RecordingPreferences(
+    internal class RecordingPreferences(
         private var values: Map<String, Any> = emptyMap(),
         private val beforeCommit: (Int) -> Boolean = { true },
     ) : SharedPreferences {
