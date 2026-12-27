@@ -23,16 +23,74 @@ class OpenUiPreview {
           : '查看卡片';
 }
 
+const _visibleStates = {'complete', 'waiting_input'};
+
+Json? mergeOpenUiDelta(Json? current, Json update) {
+  final id = text(update['tree_id']);
+  if (id == null) return current;
+  final patch = update['patch'] == true;
+  if (patch && current?['tree_id'] != id) return current;
+  final priorState = patch ? (current?['state']) : null;
+  final state = update['state'] ?? priorState ?? 'streaming';
+  if (state != 'streaming' && !_visibleStates.contains(state)) return current;
+  final nodes = <String, Json>{
+    if (patch)
+      for (final item in objects(current?['nodes']))
+        if (text(item['id']) case final String nodeId) nodeId: item,
+  };
+  for (final incoming in objects(update['nodes']).take(24)) {
+    final nodeId = text(incoming['id']);
+    if (nodeId == null || (nodes.length == 24 && !nodes.containsKey(nodeId))) {
+      continue;
+    }
+    final prior = nodes[nodeId];
+    nodes[nodeId] = prior == null
+        ? incoming
+        : {
+            ...prior,
+            ...incoming,
+            'props': {...object(prior['props']), ...object(incoming['props'])},
+          };
+  }
+  final next = <String, Object?>{
+    'tree_id': id,
+    'state': state,
+    'nodes': nodes.values.toList(growable: false),
+  };
+  return jsonEncode(next).length <= 256 * 1024 ? next : current;
+}
+
+OpenUiPreview previewOpenUi(Json? tree, Gateway gateway,
+    {List<ChatAttachment> attachments = const []}) {
+  final input = _visibleStates.contains(tree?['state'])
+      ? objects(tree?['nodes'])
+      : const <Json>[];
+  final nodes = [
+    for (final (index, node) in input.take(24).indexed)
+      if (_documentNode(node, index) case final Json view) view,
+  ];
+  return OpenUiPreview(
+    attachments: attachments,
+    nodes: nodes,
+    tree: nodes.isEmpty ? null : tree,
+    isDelivery: tree?['state'] == 'complete' &&
+        _matchesDelivery(tree, input, attachments, gateway),
+  );
+}
+
 /// Stored present_ui calls and file-producing tool results precede the answer.
 Map<Message, OpenUiPreview> projectOpenUi(
-    Iterable<Message> messages, Gateway gateway) {
+    Iterable<Message> messages, Gateway gateway,
+    {Map<String, Json> updates = const {}}) {
   final previews = <Message, OpenUiPreview>{};
   final delivered = <String, ChatAttachment>{};
   Json? tree;
+  Json? live;
   for (final message in messages) {
     switch (message.role) {
       case 'user':
         tree = null;
+        live = updates[message.requestId];
         delivered.clear();
       case 'tool':
         for (final item in message.attachments) {
@@ -47,21 +105,13 @@ Map<Message, OpenUiPreview> projectOpenUi(
           ...delivered,
           for (final item in message.attachments) item.key: item,
         }.values.toList(growable: false);
-        final input = objects(tree?['nodes']);
-        final nodes = [
-          for (final (index, node) in input.take(24).indexed)
-            if (_documentNode(node, index) case final Json view) view,
-        ];
-        final isDelivery = _matchesDelivery(tree, input, files, gateway);
-        if (delivered.isNotEmpty || nodes.isNotEmpty || isDelivery) {
-          previews[message] = OpenUiPreview(
-            attachments: files,
-            nodes: nodes,
-            tree: nodes.isEmpty ? null : tree,
-            isDelivery: isDelivery,
-          );
+        final selected = _visibleStates.contains(live?['state']) ? live : tree;
+        final preview = previewOpenUi(selected, gateway, attachments: files);
+        if (delivered.isNotEmpty || preview.label != null) {
+          previews[message] = preview;
         }
         tree = null;
+        live = null;
         delivered.clear();
     }
   }

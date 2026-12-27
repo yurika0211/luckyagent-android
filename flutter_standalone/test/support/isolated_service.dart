@@ -65,6 +65,7 @@ class IsolatedService {
   final _approvals = <String, Json>{};
   final key = 'local-test-key';
   bool cronEnabled = true;
+  List<Json> openUiFrames = const [];
   bool disconnectNext = false;
   bool dropBeforeAccept = false;
   bool skipReplay = false;
@@ -438,6 +439,9 @@ class IsolatedService {
           if (sendClientMessageIds) 'client_message_id': request,
         });
         _event(session, run, 'status', {'state': 'running'});
+        for (final frame in openUiFrames) {
+          _event(session, run, 'ui_delta', frame);
+        }
         _event(session, run, 'stream_chunk', {'content': '收到'});
         if (requireApproval) {
           requireApproval = false;

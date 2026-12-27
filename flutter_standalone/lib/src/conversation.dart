@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import 'gateway.dart';
 import 'models.dart';
+import 'open_ui.dart';
 import 'storage.dart';
 
 enum LinkState { offline, connecting, online }
@@ -27,6 +28,7 @@ class Conversation extends ChangeNotifier {
   ConversationRecord _record = const ConversationRecord();
   final _seen = <String>{};
   final _finished = <FinishedTurn>[];
+  Map<String, Json> _openUiUpdates = const {};
   WebSocket? _socket;
   StreamSubscription<Object?>? _inbound;
   Timer? _retry;
@@ -67,6 +69,8 @@ class Conversation extends ChangeNotifier {
       .where((item) => item.state != SendState.cancelled)
       .toList();
   List<FinishedTurn> get finished => List.unmodifiable(_finished);
+  Map<String, Json> get openUiUpdates => _openUiUpdates;
+  String? get activeRequestId => _active?.id;
   bool get approvalError => _approvalError != null;
   bool get waitingForReconciliation =>
       _active != null && (_liveRun == null || link != LinkState.online);
@@ -444,6 +448,19 @@ class Conversation extends ChangeNotifier {
           case 'status' when progressing:
             if (run != null) _updateActivity(run, state);
             if (ownsRun) _sendStop();
+          case 'ui_delta':
+            if (ownsRun &&
+                active.state == SendState.dispatched &&
+                raw.length <= 256 * 1024) {
+              final prior = _openUiUpdates[active.id];
+              final tree = mergeOpenUiDelta(prior, data);
+              if (tree != null && !identical(tree, prior)) {
+                final updates = Map.of(_openUiUpdates)..remove(active.id);
+                updates[active.id] = tree;
+                if (updates.length > 12) updates.remove(updates.keys.first);
+                _openUiUpdates = Map.unmodifiable(updates);
+              }
+            }
           case 'stream_chunk' || 'assistant_delta' || 'delta' || 'chunk':
             if (ownsRun && active.state == SendState.dispatched) {
               partial += text(data['content']) ?? text(data['text']) ?? '';
@@ -526,11 +543,18 @@ class Conversation extends ChangeNotifier {
         });
     final current = settled;
     if (current != null &&
+        (cancelled || failed || current.state == SendState.stopping) &&
+        _openUiUpdates.containsKey(current.id)) {
+      _openUiUpdates =
+          Map.unmodifiable(Map.of(_openUiUpdates)..remove(current.id));
+    }
+    if (current != null &&
         !cancelled &&
         !failed &&
         current.state != SendState.stopping &&
         answer != null &&
-        answer.isNotEmpty) {
+        (answer.isNotEmpty ||
+            previewOpenUi(_openUiUpdates[current.id], gateway).label != null)) {
       _finished
           .add((request: current, answer: answer, baseline: _turnBaseline));
     }

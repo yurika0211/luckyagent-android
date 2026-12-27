@@ -6,6 +6,7 @@ import 'package:luckyagent_standalone/src/client.dart';
 import 'package:luckyagent_standalone/src/conversation.dart';
 import 'package:luckyagent_standalone/src/gateway.dart';
 import 'package:luckyagent_standalone/src/models.dart';
+import 'package:luckyagent_standalone/src/open_ui.dart';
 import 'package:luckyagent_standalone/src/storage.dart';
 
 import 'support/isolated_service.dart';
@@ -647,6 +648,76 @@ void main() {
         throwsA(isA<GatewayException>()));
     expect(service.calls, ['GET /api/v1/artifacts']);
     expect(other.calls, isEmpty);
+  });
+
+  test('live OpenUI deltas follow their chat and project onto its history',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'live-ui');
+    final session = await api.createSession('实时卡片');
+    final conversation = Conversation(api, MemoryConversations(), session.id);
+    addTearDown(() async {
+      conversation.dispose();
+      api.close();
+      await service.close();
+    });
+    service.openUiFrames = [
+      {
+        'tree_id': 'table-1',
+        'state': 'streaming',
+        'nodes': [
+          {
+            'id': 'totals',
+            'type': 'Table',
+            'props': {
+              'title': '实时汇总',
+              'columns': ['数量']
+            },
+          }
+        ],
+      },
+      {
+        'tree_id': 'other-tree',
+        'state': 'complete',
+        'patch': true,
+        'nodes': [
+          {
+            'id': 'totals',
+            'props': {'title': '其他卡片'}
+          }
+        ],
+      },
+      {
+        'tree_id': 'table-1',
+        'patch': true,
+        'state': 'complete',
+        'nodes': [
+          {
+            'id': 'totals',
+            'props': {
+              'rows': [
+                [23]
+              ]
+            }
+          }
+        ],
+      },
+    ];
+    conversation.enable();
+    await until(() => conversation.link == LinkState.online);
+    await conversation.enqueue('生成实时汇总');
+    await until(
+        () => conversation.history.any((row) => row.role == 'assistant'));
+    final answer =
+        conversation.history.lastWhere((row) => row.role == 'assistant');
+    final previews = projectOpenUi(conversation.history, api,
+        updates: conversation.openUiUpdates);
+    expect(conversation.openUiUpdates.keys, service.chatIds);
+    expect(previews[answer]!.nodes.single['title'], '实时汇总');
+    expect(previews[answer]!.nodes.single['rows'], [
+      ['数量'],
+      ['23']
+    ]);
   });
 
   test('enqueue consumes its own saved draft and preserves a newer edit',

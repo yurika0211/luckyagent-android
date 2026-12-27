@@ -351,6 +351,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   late final AppLifecycleListener lifecycle;
   List<Message>? projectedHistory;
   Map<Message, OpenUiPreview> previews = const {};
+  Map<String, Json> projectedUpdates = const {};
+  Map<String, OpenUiPreview> livePreviews = const {};
 
   Conversation get conversation => widget.conversation;
 
@@ -489,7 +491,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       'history-${message.stableId ?? message.position}';
 
   void _historyAction(String action, String id, Map<String, Message> documents,
-      List<Json> rows) {
+      Map<String, OpenUiPreview> transientPreviews, List<Json> rows) {
     switch (action) {
       case 'historyRefresh':
         _refresh();
@@ -500,9 +502,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
         if (message != null) _readMessage(message);
       case 'historyMedia':
         final message = documents[id];
-        final preview = previews[message];
-        if (message != null && preview?.label != null) {
-          unawaited(_showOpenUi(message, preview!));
+        final preview = previews[message] ?? transientPreviews[id];
+        if (preview?.label != null) {
+          final body = message?.body ??
+              text(rows.where((row) => row['id'] == id).firstOrNull?['body']) ??
+              '';
+          unawaited(_showOpenUi(body, preview!));
           return;
         }
         final files = preview?.attachments ??
@@ -527,7 +532,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
   }
 
-  Future<void> _showOpenUi(Message original, OpenUiPreview preview) {
+  Future<void> _showOpenUi(String original, OpenUiPreview preview) {
     final gateway = conversation.gateway;
     final files = preview.attachments;
     return showDialog<void>(
@@ -558,8 +563,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 builder: (_) => ReadingScreen(
                   title: '卡片原文',
                   load: () async => [
-                    if (original.body.isNotEmpty)
-                      ReadingSection('正文', original.body),
+                    if (original.isNotEmpty) ReadingSection('正文', original),
                     ReadingSection(
                         'OpenUI',
                         const JsonEncoder.withIndent('  ')
@@ -781,11 +785,33 @@ class _ConversationScreenState extends State<ConversationScreen> {
           child: ListenableBuilder(
             listenable: conversation,
             builder: (context, _) {
-              if (!identical(projectedHistory, conversation.history)) {
-                projectedHistory = conversation.history;
-                previews =
-                    projectOpenUi(conversation.history, conversation.gateway);
+              final updates = conversation.openUiUpdates;
+              final updatesChanged = !identical(projectedUpdates, updates);
+              if (updatesChanged) {
+                livePreviews = {
+                  for (final MapEntry(:key, :value) in updates.entries)
+                    key: identical(projectedUpdates[key], value)
+                        ? livePreviews[key]!
+                        : previewOpenUi(value, conversation.gateway),
+                };
+                projectedUpdates = updates;
               }
+              if (updatesChanged ||
+                  !identical(projectedHistory, conversation.history)) {
+                projectedHistory = conversation.history;
+                previews = projectOpenUi(
+                    conversation.history, conversation.gateway,
+                    updates: updates);
+              }
+              final transientPreviews = <String, OpenUiPreview>{
+                if (livePreviews[conversation.activeRequestId]
+                    case final OpenUiPreview live)
+                  'stream': live,
+                for (final turn in conversation.finished)
+                  if (livePreviews[turn.request.id]
+                      case final OpenUiPreview finished)
+                    'answer-${turn.request.id}': finished,
+              };
               final documents = <String, Message>{
                 for (final message in conversation.history)
                   if (const {'user', 'assistant', 'tool'}
@@ -820,7 +846,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         'sent-${turn.request.id}', 'user', turn.request.message,
                         attachments: turn.request.attachments),
                   _historyRow(
-                      'answer-${turn.request.id}', 'assistant', turn.answer),
+                      'answer-${turn.request.id}', 'assistant', turn.answer,
+                      openUi: transientPreviews['answer-${turn.request.id}']
+                          ?.label),
                 ],
                 for (final item in conversation.pending)
                   if (!conversation.hasRecordedUserMessage(item))
@@ -837,9 +865,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         SendState.cancelled => null,
                       },
                     ),
-                if (conversation.partial.isNotEmpty)
+                if (conversation.partial.isNotEmpty ||
+                    transientPreviews['stream']?.label != null)
                   _historyRow('stream', 'assistant', conversation.partial,
-                      live: true),
+                      live: true, openUi: transientPreviews['stream']?.label),
               ];
               final approvals = conversation.approvals;
               return Column(
@@ -865,8 +894,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         if (conversation.error != null)
                           'notice': conversation.error,
                       },
-                      action: (action, [String id = '']) =>
-                          _historyAction(action, id, documents, rows),
+                      action: (action, [String id = '']) => _historyAction(
+                          action, id, documents, transientPreviews, rows),
                     ),
                   ),
                   if (approvals.any((item) => item.needsSecureInput))
