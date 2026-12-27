@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.components
 
 import android.graphics.Bitmap
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
@@ -33,6 +34,7 @@ import com.luckyagent.android.data.openui.OpenUiDelta
 import com.luckyagent.android.data.openui.asOpenUiDelta
 import com.luckyagent.android.data.openui.htmlSource
 import com.luckyagent.android.data.openui.mergePatch
+import com.luckyagent.android.perf.PerfProbe
 import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.terminalMonitor
 import com.luckyagent.android.ui.OpenUiWidgetStateStore
@@ -73,6 +75,81 @@ class OpenUiSandboxE2ETest {
 
     @get:Rule
     val compose = createComposeRule()
+
+    @Test
+    fun inlineHtmlParsesOnDemandOffMainAndDropsSupersededDocuments() {
+        val probe = PerfProbe.shared
+        val previousEnabled = probe.enabled
+        val previousSink = probe.sink
+        val main = Looper.getMainLooper().thread
+        val parses = CopyOnWriteArrayList<Thread>()
+        val replacing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var active by mutableStateOf(false)
+        var streaming by mutableStateOf(false)
+        var source by mutableStateOf("<p>hidden</p>")
+        fun expectDeferred() {
+            compose.waitForIdle()
+            assertNull(webView())
+            assertEquals(0, parses.size)
+        }
+        fun awaitDocument(label: String) = compose.waitUntil(15_000) {
+            javascript("document.querySelector('p') && document.querySelector('p').textContent") == "\"$label\""
+        }
+        try {
+            probe.sink = { sample ->
+                previousSink?.invoke(sample)
+                if (sample.section == "html.parse") {
+                    parses.add(Thread.currentThread())
+                    // Hold a real parse off the UI thread while a newer document replaces it.
+                    if (parses.size == 2 && Thread.currentThread() !== main) {
+                        replacing.countDown()
+                        release.await(10, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            probe.enabled = true
+            compose.setContent {
+                SandboxHost {
+                    OpenUiHtmlSandbox(
+                        treeId = "parse", nodeId = "card", source = source, baseUrl = "",
+                        dataPatch = null, initialState = null, allowExternalImages = false,
+                        canSendAction = false, active = active, streaming = streaming, headers = emptyMap(),
+                        readWidgetState = { null }, writeWidgetState = { _, _ -> false },
+                        onStructuredAction = { false }, onNotice = {},
+                    )
+                }
+            }
+            expectDeferred()
+            compose.runOnIdle { active = true; streaming = true; source = "<p>partial</p>" }
+            expectDeferred()
+            compose.runOnIdle { streaming = false; source = "x".repeat(INLINE_HTML_ACTIVE_LIMIT + 1) }
+            expectDeferred()
+            compose.runOnIdle { source = "<p>first</p>" }
+            awaitDocument("first")
+            assertEquals(1, parses.size)
+            assertTrue(parses.single() !== main)
+
+            compose.runOnIdle { source = "<p>superseded</p>" }
+            compose.waitForIdle()
+            assertTrue("Replacement parser did not start", replacing.await(5, TimeUnit.SECONDS))
+            assertNull("Old document remained mounted under new inputs", webView())
+            compose.runOnIdle { source = "<p>latest</p>" }
+            compose.waitForIdle()
+            release.countDown()
+            awaitDocument("latest")
+            compose.runOnIdle { active = false }
+            compose.waitUntil(5_000) { webView() == null }
+            compose.runOnIdle { active = true }
+            awaitDocument("latest")
+            assertEquals(3, parses.size)
+            assertTrue(parses.none { it === main })
+        } finally {
+            release.countDown()
+            probe.sink = previousSink
+            probe.enabled = previousEnabled
+        }
+    }
 
     @Test
     fun terminalReadsOnlyOnTapAndResumesAfterRemount() {

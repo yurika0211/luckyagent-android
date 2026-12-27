@@ -46,6 +46,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
 import com.luckyagent.android.data.openui.parseWebWidgetAction
+import com.luckyagent.android.perf.PerfProbe
 import com.luckyagent.android.ui.theme.CloverLightColors
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.DEFAULT_FONT_FAMILY
@@ -468,7 +469,7 @@ internal fun htmlPreviewDocument(
     allowExternalImages: Boolean = false,
     enableOpenUiBridge: Boolean = false,
 ): String {
-    val doc = Jsoup.parse(source)
+    val doc = PerfProbe.shared.measure("html.parse", inputUnits = source.length) { Jsoup.parse(source) }
     themeTokens?.let {
         doc.selectFirst("html")?.attr("data-theme", if (it.isDark) "dark" else "light")
     }
