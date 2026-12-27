@@ -346,7 +346,9 @@ class HtmlPreviewTest {
         val scripts = doc.select("script")
         assertTrue(scripts.first()!!.data().contains("window.LuckyOpenUi"))
         assertTrue(scripts.first()!!.data().contains("ResizeObserver"))
-        assertTrue(doc.select("style").last()!!.data().contains("--lucky-accent:#9FCE53"))
+        val styles = doc.select("style").last()!!.data()
+        assertTrue(styles.contains("--lucky-accent:#9FCE53"))
+        assertTrue(styles.contains(OPEN_UI_DIFF_CSS.trim()))
 
         // Even when author places <script> before <meta name="viewport"> in <head>, shim comes first.
         val headOrderSource = "<html><head><script>window.early=window.LuckyOpenUi.getTheme()</script><meta name='viewport' content='width=device-width'></head><body><p>ok</p></body></html>"

@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import android.webkit.WebView
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -38,7 +40,9 @@ import com.luckyagent.android.ui.screens.FlutterChatMediaViewer
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -49,6 +53,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
@@ -154,13 +159,7 @@ class OpenUiDiffInstrumentedTest {
         toggleWrap()
         assertEquals(inlineSelection, assertWrapped())
 
-        val inlineView = requireNotNull(webView())
-        compose.onNodeWithContentDescription("全屏查看").performClick()
-        val closePreview = compose.onNodeWithContentDescription("关闭 HTML 预览")
-        compose.waitUntil(15_000) {
-            closePreview.isDisplayed() && webView()?.let { it !== inlineView } == true &&
-                javascript("window.scrollY === 0 && !!document.querySelector('[data-lucky-diff-toggle]')") == "true"
-        }
+        val closePreview = openFullscreenPreview()
         val fullscreenSelection = assertWrapped()
         toggleWrap()
         assertTrue(number("diff.scrollWidth - diff.clientWidth") > 200)
@@ -217,6 +216,134 @@ class OpenUiDiffInstrumentedTest {
         assertEquals(0, number("window.scrollY"))
     }
 
+    @Test
+    fun coloredNestedRowsFillLightChatAndFullscreen() {
+        verifyColoredRows(nested = true, darkTheme = false)
+    }
+
+    @Test
+    fun coloredDirectRowsFillDarkChatAndFullscreen() {
+        verifyColoredRows(nested = false, darkTheme = true)
+    }
+
+    private fun verifyColoredRows(nested: Boolean, darkTheme: Boolean) {
+        showChat(fixtureBubble(coloredDiffHtml(nested, darkTheme)), darkTheme)
+        checkColoredLayout(nested, darkTheme, "inline")
+        openFullscreenPreview()
+        checkColoredLayout(nested, darkTheme, "fullscreen")
+    }
+
+    private fun checkColoredLayout(nested: Boolean, darkTheme: Boolean, location: String) {
+        val pre = "pre[data-lucky-diff]"
+        val source = "document.querySelector('$pre').textContent"
+        val scheme = if (darkTheme) "dark" else "light"
+        assertEquals("\"$scheme\"", javascript("getComputedStyle(document.documentElement).colorScheme"))
+        val originalText = requireNotNull(javascript(source))
+        val selected = selectionText(pre)
+        val red = if (darkTheme) "rgb(68, 35, 38)" else "rgb(255, 235, 233)"
+        val green = if (darkTheme) "rgb(25, 59, 35)" else "rgb(218, 251, 225)"
+        val expectedColors = listOf(red, green, if (nested) green else red)
+
+        for ((pass, original) in listOf(false, true, false).withIndex()) {
+            val result = requireNotNull(javascript("""
+                (() => {
+                    const client = diff.clientWidth, content = diff.scrollWidth;
+                    const left = diff.getBoundingClientRect().left + diff.clientLeft;
+                    function measure(offset) {
+                        diff.scrollLeft = offset;
+                        return {
+                            scrollLeft: Math.round(diff.scrollLeft),
+                            rows: Array.from(diff.querySelectorAll('.diff-row'), (row) => {
+                                const rect = row.getBoundingClientRect();
+                                return {
+                                    width: Math.round(rect.width),
+                                    height: Math.round(rect.height),
+                                    leftGap: Math.round(rect.left - left),
+                                    rightGap: Math.round(left + client - rect.right),
+                                    color: getComputedStyle(row).backgroundColor,
+                                };
+                            }),
+                        };
+                    }
+                    const start = measure(0), end = measure(content);
+                    diff.scrollLeft = 0;
+                    return {client, content, start, end};
+                })()
+            """.trimIndent()))
+            println("OpenUI diff $location $scheme original=$original $result")
+            val metrics = Json.parseToJsonElement(result).jsonObject
+            val clientWidth = metrics.getValue("client").jsonPrimitive.int
+            val contentWidth = metrics.getValue("content").jsonPrimitive.int
+            if (original) {
+                assertTrue("Original lines must be horizontally scrollable", contentWidth - clientWidth > 200)
+            } else {
+                assertEquals("Wrapped lines must fit the viewport", clientWidth, contentWidth)
+            }
+            val start = metrics.getValue("start").jsonObject
+            val end = metrics.getValue("end").jsonObject
+            assertEquals(0, start.getValue("scrollLeft").jsonPrimitive.int)
+            assertEquals(contentWidth - clientWidth, end.getValue("scrollLeft").jsonPrimitive.int)
+            for ((edge, gap) in listOf(start to "leftGap", end to "rightGap")) {
+                val rows = edge.getValue("rows").jsonArray.map { it.jsonObject }
+                assertEquals(expectedColors, rows.map { it.getValue("color").jsonPrimitive.content })
+                rows.forEach { row ->
+                    assertTrue("Row background must fill $contentWidth CSS px: $row",
+                        abs(row.getValue("width").jsonPrimitive.int - contentWidth) <= 1)
+                    assertTrue("Row background must reach the viewport edge: $row",
+                        abs(row.getValue(gap).jsonPrimitive.int) <= 1)
+                }
+                val shortHeight = rows.first().getValue("height").jsonPrimitive.int
+                val longHeight = rows.last().getValue("height").jsonPrimitive.int
+                if (original) assertEquals(shortHeight, longHeight) else assertTrue(longHeight > shortHeight)
+            }
+            assertEquals(originalText, javascript(source))
+            assertEquals(selected, selectionText(pre))
+            if (pass < 2) toggleWrap()
+        }
+    }
+
+    private fun coloredDiffHtml(nested: Boolean, darkTheme: Boolean): String {
+        val longRowClass = if (nested) "added" else "deleted"
+        val longRowSign = if (nested) "+" else "-"
+        val rows = """
+            <span class="diff-row deleted">-    old value</span>
+            <span class="diff-row added">+    new value</span>
+            <span class="diff-row $longRowClass">$longRowSign    val item = ${"longIdentifier".repeat(18)}</span>
+        """.trimIndent()
+        val markup = if (nested) {
+            """<div id="diff"><pre data-lucky-diff><code class="language-diff">$rows</code></pre></div>"""
+        } else {
+            """<pre id="diff" data-lucky-diff>$rows</pre>"""
+        }
+        val removed = if (darkTheme) "#442326" else "#ffebe9"
+        val added = if (darkTheme) "#193b23" else "#dafbe1"
+        val width = if (nested) "width: 100%; box-sizing: border-box;" else "width: auto; box-sizing: content-box;"
+        return """
+            <style>
+                #diff { margin: 24px 0 0; width: 100%; overflow-x: auto; }
+                #diff, #diff pre { padding: 0; border: 0; font: 13px/22px monospace; }
+                #diff pre { margin: 0; overflow: visible; }
+                .diff-row { display: block; padding-inline: 8px; $width }
+                .diff-row.deleted { background: $removed; }
+                .diff-row.added { background: $added; }
+            </style>
+            $markup
+            <div style="height: 400px">End of the widget</div>
+            <script>const diff = document.getElementById('diff');</script>
+        """.trimIndent()
+    }
+
+    private fun openFullscreenPreview(): SemanticsNodeInteraction {
+        val inlineView = requireNotNull(webView())
+        compose.onNodeWithContentDescription("全屏查看").performClick()
+        val closePreview = compose.onNodeWithContentDescription("关闭 HTML 预览")
+        compose.waitUntil(15_000) {
+            closePreview.isDisplayed() && webView()?.let { it !== inlineView } == true &&
+                javascript("window.scrollY === 0 && !!document.querySelector('[data-lucky-diff-toggle]')") == "true"
+        }
+        return closePreview
+    }
+
     private fun toggleWrap() {
         val original = "document.documentElement.hasAttribute('data-lucky-diff-original')"
         val expected = (javascript(original) != "true").toString()
@@ -234,25 +361,29 @@ class OpenUiDiffInstrumentedTest {
     private fun diffSelection(): String {
         val source = requireNotNull(javascript("document.querySelector('#code code').textContent"))
         assertEquals(diffSource, Json.parseToJsonElement(source).jsonPrimitive.content)
-        val selected = requireNotNull(javascript("""
-            (() => {
-                const selection = window.getSelection();
-                selection.selectAllChildren(document.querySelector('#code code'));
-                const text = selection.toString();
-                selection.removeAllRanges();
-                return text;
-            })()
-        """.trimIndent()))
-        val selectedText = Json.parseToJsonElement(selected).jsonPrimitive.content
+        val selectedText = selectionText("#code code")
         // Chromium can omit the terminal newline from a rendered selection.
         assertEquals(diffSource.removeSuffix("\n"), selectedText.removeSuffix("\n"))
         return selectedText
     }
 
-    private fun fixtureBubble(): ChatBubble {
+    private fun selectionText(selector: String): String {
+        val selected = requireNotNull(javascript("""
+            (() => {
+                const selection = window.getSelection();
+                selection.selectAllChildren(document.querySelector('$selector'));
+                const text = selection.toString();
+                selection.removeAllRanges();
+                return text;
+            })()
+        """.trimIndent()))
+        return Json.parseToJsonElement(selected).jsonPrimitive.content
+    }
+
+    private fun fixtureBubble(html: String? = null): ChatBubble {
         val node = OpenUiNode(
             id = "nested-diff", type = "WebWidget", props = buildJsonObject {
-                put("html", """
+                put("html", html ?: """
                     <style>
                         #diff { margin: 32px 0 0; overflow-x: auto; max-width: 100%; background: #edf4e9; }
                         #code { margin: 0; padding: 8px; overflow: visible; font-size: 13px; line-height: 24px; }
@@ -268,10 +399,9 @@ class OpenUiDiffInstrumentedTest {
         return ChatBubble("diff-341", "assistant", "", openUi = OpenUiDelta("diff-341", "complete", listOf(node)))
     }
 
-    private fun showChat() {
-        val bubble = fixtureBubble()
+    private fun showChat(bubble: ChatBubble = fixtureBubble(), darkTheme: Boolean? = null) {
         compose.setContent {
-            CloverTheme {
+            CloverTheme(darkTheme = darkTheme ?: isSystemInDarkTheme()) {
                 Surface(Modifier.fillMaxSize()) {
                     chat = rememberLazyListState()
                     LazyColumn(
