@@ -681,41 +681,57 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final files = preview.attachments;
     return showDialog<void>(
       context: context,
-      builder: (dialogContext) => ChatRichPreviewDialog(
-        document: {
-          'nodes': preview.nodes,
-          'attachments': [
-            for (final (index, file) in files.indexed)
-              {
-                'index': index,
-                'name': file.name,
-                'kind': file.type == 'image' ? 'image' : 'file',
-                'downloadLabel': '查看附件',
-              },
-          ],
-          'extra': preview.tree != null,
-        },
-        action: (action, [String value = '']) {
-          if (!mounted || !identical(conversation.gateway, gateway)) return;
-          switch (action) {
-            case 'richDownload' || 'richAttachment':
-              final index = int.tryParse(value);
-              if (index == null || index < 0 || index >= files.length) return;
-              unawaited(_openAttachments([files[index]]));
-            case 'richOriginal':
-              Navigator.of(dialogContext).push<void>(MaterialPageRoute(
-                builder: (_) => ReadingScreen(
-                  title: '卡片原文',
-                  load: () async => [
-                    if (original.isNotEmpty) ReadingSection('正文', original),
-                    ReadingSection(
-                        'OpenUI',
-                        const JsonEncoder.withIndent('  ')
-                            .convert(preview.tree)),
-                  ],
-                ),
-              ));
-          }
+      builder: (dialogContext) => ListenableBuilder(
+        listenable: conversation,
+        builder: (context, _) {
+          final shown = conversation.currentOpenUi(preview);
+          return ChatRichPreviewDialog(
+            document: {
+              'nodes': conversation.actionNodes(shown),
+              'attachments': [
+                for (final (index, file) in files.indexed)
+                  {
+                    'index': index,
+                    'name': file.name,
+                    'kind': file.type == 'image' ? 'image' : 'file',
+                    'downloadLabel': '查看附件',
+                  },
+              ],
+              'extra': shown.tree != null,
+            },
+            action: (action, [String value = '']) {
+              if (!mounted || !identical(conversation.gateway, gateway)) return;
+              switch (action) {
+                case 'richChoice':
+                  final parts = value.split(':');
+                  if (parts.length != 2) return;
+                  final node = int.tryParse(parts[0]);
+                  final choice = int.tryParse(parts[1]);
+                  if (node == null || choice == null) return;
+                  unawaited(_attempt(dialogContext,
+                      () => conversation.chooseOpenUi(shown, node, choice)));
+                case 'richDownload' || 'richAttachment':
+                  final index = int.tryParse(value);
+                  if (index == null || index < 0 || index >= files.length) {
+                    return;
+                  }
+                  unawaited(_openAttachments([files[index]]));
+                case 'richOriginal':
+                  Navigator.of(dialogContext).push<void>(MaterialPageRoute(
+                    builder: (_) => ReadingScreen(
+                      title: '卡片原文',
+                      load: () async => [
+                        if (original.isNotEmpty) ReadingSection('正文', original),
+                        ReadingSection(
+                            'OpenUI',
+                            const JsonEncoder.withIndent('  ')
+                                .convert(shown.tree)),
+                      ],
+                    ),
+                  ));
+              }
+            },
+          );
         },
       ),
     );
@@ -947,7 +963,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   for (final MapEntry(:key, :value) in updates.entries)
                     key: identical(projectedUpdates[key], value)
                         ? livePreviews[key]!
-                        : previewOpenUi(value, conversation.gateway),
+                        : previewOpenUi(value, conversation.gateway,
+                            liveOwner: key),
                 };
                 projectedUpdates = updates;
               }

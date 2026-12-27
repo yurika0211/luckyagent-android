@@ -720,6 +720,80 @@ void main() {
     ]);
   });
 
+  for (final dropReceipt in [false, true]) {
+    test(
+        'live-only OpenUI choice stays scoped and does not resend ($dropReceipt)',
+        () async {
+      final service = await IsolatedService.open();
+      final api = gateway(service, 'open-ui-choice');
+      final session = await api.createSession('选项测试');
+      final conversation = Conversation(api, MemoryConversations(), session.id);
+      addTearDown(() async {
+        conversation.dispose();
+        api.close();
+        await service.close();
+      });
+      service.openUiFrames = [
+        {
+          'tree_id': 'table-choice',
+          'state': 'waiting_input',
+          'nodes': [
+            {
+              'id': 'choose',
+              'type': 'Actions',
+              'props': {
+                'variant': 'quick_reply',
+                'items': [
+                  {'id': 'approve', 'label': '确认本轮'},
+                  '取消本轮',
+                ],
+              }
+            },
+          ],
+        },
+      ];
+      conversation.enable();
+      await until(() => conversation.link == LinkState.online);
+      await conversation.enqueue('选一个选项');
+      await until(
+          () => conversation.history.any((row) => row.role == 'assistant'));
+      final owner = service.chatIds.single;
+      final live = previewOpenUi(conversation.openUiUpdates[owner], api,
+          liveOwner: owner);
+      final cached = previewOpenUi(conversation.openUiUpdates[owner], api);
+      expect(conversation.actionNodes(cached).single['enabled'], isFalse);
+      await expectLater(conversation.chooseOpenUi(cached, 0, 0),
+          throwsA(isA<GatewayException>()));
+      expect(conversation.actionNodes(live).single['enabled'], isTrue);
+
+      service.choiceReceipt = Completer<void>();
+      service.dropChoiceReceipt = dropReceipt;
+      await conversation.chooseOpenUi(live, 0, 0);
+      await until(() => service.openUiChoices.length == 1);
+      expect(service.openUiChoices.single['session_id'], session.id);
+      expect(service.openUiChoices.single['data'], {
+        'tree_id': 'table-choice',
+        'widget_id': 'approve',
+        'values': {'label': '确认本轮'},
+      });
+      await expectLater(conversation.chooseOpenUi(live, 0, 1),
+          throwsA(isA<GatewayException>()));
+      service.choiceReceipt!.complete();
+      if (dropReceipt) {
+        await until(() => conversation.link != LinkState.online);
+        await until(() => conversation.link == LinkState.online);
+        expect(conversation.actionNodes(live).single['enabled'], isFalse);
+      } else {
+        await until(() =>
+            objects(conversation.actionNodes(live).single['choices'])
+                .first['selected'] ==
+            true);
+        expect(conversation.actionNodes(live).single['enabled'], isFalse);
+      }
+      expect(service.openUiChoices, hasLength(1));
+    });
+  }
+
   test('enqueue consumes its own saved draft and preserves a newer edit',
       () async {
     final service = await IsolatedService.open();

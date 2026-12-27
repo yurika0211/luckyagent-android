@@ -9,12 +9,14 @@ class OpenUiPreview {
     required this.nodes,
     required this.tree,
     required this.isDelivery,
+    this.liveOwner,
   });
 
   final List<ChatAttachment> attachments;
   final List<Json> nodes;
   final Json? tree;
   final bool isDelivery;
+  final String? liveOwner;
 
   String? get label => isDelivery
       ? '文件交付'
@@ -61,7 +63,7 @@ Json? mergeOpenUiDelta(Json? current, Json update) {
 }
 
 OpenUiPreview previewOpenUi(Json? tree, Gateway gateway,
-    {List<ChatAttachment> attachments = const []}) {
+    {List<ChatAttachment> attachments = const [], String? liveOwner}) {
   final input = _visibleStates.contains(tree?['state'])
       ? objects(tree?['nodes'])
       : const <Json>[];
@@ -71,6 +73,7 @@ OpenUiPreview previewOpenUi(Json? tree, Gateway gateway,
   ];
   return OpenUiPreview(
     attachments: attachments,
+    liveOwner: liveOwner,
     nodes: nodes,
     tree: nodes.isEmpty ? null : tree,
     isDelivery: tree?['state'] == 'complete' &&
@@ -86,11 +89,13 @@ Map<Message, OpenUiPreview> projectOpenUi(
   final delivered = <String, ChatAttachment>{};
   Json? tree;
   Json? live;
+  String? liveOwner;
   for (final message in messages) {
     switch (message.role) {
       case 'user':
         tree = null;
-        live = updates[message.requestId];
+        liveOwner = message.requestId;
+        live = updates[liveOwner];
         delivered.clear();
       case 'tool':
         for (final item in message.attachments) {
@@ -105,8 +110,9 @@ Map<Message, OpenUiPreview> projectOpenUi(
           ...delivered,
           for (final item in message.attachments) item.key: item,
         }.values.toList(growable: false);
-        final selected = _visibleStates.contains(live?['state']) ? live : tree;
-        final preview = previewOpenUi(selected, gateway, attachments: files);
+        final liveVisible = _visibleStates.contains(live?['state']);
+        final preview = previewOpenUi(liveVisible ? live : tree, gateway,
+            attachments: files, liveOwner: liveVisible ? liveOwner : null);
         if (delivered.isNotEmpty || preview.label != null) {
           previews[message] = preview;
         }
@@ -138,12 +144,14 @@ Json? _presentedTree(Json call) {
 
 Json? _documentNode(Json node, int index) {
   if (text(node['id']) == null) return null;
-  final props = object(node['props']);
+  final props =
+      node['props'] is Json ? object(node['props']) : const <String, Object?>{};
   final type = node['type'];
   final values = switch (type) {
     'Markdown' when text(props['text']) != null => {
         'text': _clipped(text(props['text'])!, 16384),
       },
+    'Actions' => _choices(text(node['id'])!, props, node['policy']),
     'List' when props['items'] is List => {
         'items': [
           for (final item in (props['items'] as List).take(48))
@@ -162,6 +170,49 @@ Json? _documentNode(Json node, int index) {
         _clipped(text(props['title']) ?? text(props['heading']) ?? '', 250),
     'caption': _clipped(text(props['caption']) ?? '', 500),
     ...values,
+  };
+}
+
+Json? _choices(String nodeId, Json props, Object? policy) {
+  final items = props['items'];
+  if (items is! List) return null;
+  final choices = <Json>[];
+  final used = <String>{};
+  final selected =
+      text(props['selected_id'] ?? props['selectedId'] ?? props['selected']);
+  for (final (index, item) in items.take(40).indexed) {
+    final fields = item is Json ? item : const <String, Object?>{};
+    final id = text(fields['id'])?.trim() ?? '$nodeId:$index';
+    final label = (text(fields['label'] ?? fields['text'] ?? fields['title']) ??
+            text(item) ??
+            text(fields['id']))
+        ?.trim();
+    if (id.isEmpty ||
+        id.length > 250 ||
+        label == null ||
+        label.isEmpty ||
+        !used.add(id)) {
+      continue;
+    }
+    choices.add({
+      'id': id,
+      'label': _clipped(label, 250),
+      'hint':
+          _clipped(text(fields['description'] ?? fields['detail']) ?? '', 500),
+      'selected': id == selected || fields['selected'] == true,
+    });
+  }
+  if (choices.isEmpty) return null;
+  return {
+    'nodeId': nodeId,
+    'prompt': _clipped(text(props['prompt'] ?? props['question']) ?? '', 500),
+    'singleUse': props['single_use'] == true ||
+        props['singleUse'] == true ||
+        props['variant'] == 'quick_reply' ||
+        props['style'] == 'quick_reply',
+    'readOnly': const {'readonly', 'read_only', 'static', 'none', 'disabled'}
+        .contains(text(policy)?.trim().toLowerCase()),
+    'choices': choices,
   };
 }
 

@@ -18,6 +18,14 @@ typedef FinishedTurn = ({
   int? baseline,
 });
 
+typedef _ChoiceFlight = ({
+  String id,
+  String owner,
+  String tree,
+  String node,
+  String choice,
+});
+
 class Conversation extends ChangeNotifier {
   Conversation(this.gateway, this.store, this.sessionId);
 
@@ -29,6 +37,11 @@ class Conversation extends ChangeNotifier {
   final _seen = <String>{};
   final _finished = <FinishedTurn>[];
   Map<String, Json> _openUiUpdates = const {};
+  String? _liveUiOwner;
+  String? _uncertainUiOwner;
+  final _choiceSelection = <(String, String, String), String>{};
+  _ChoiceFlight? _choiceFlight;
+  Timer? _choiceTimeout;
   WebSocket? _socket;
   StreamSubscription<Object?>? _inbound;
   Timer? _retry;
@@ -153,6 +166,11 @@ class Conversation extends ChangeNotifier {
   }
 
   void _closeSocket() {
+    if (_choiceFlight != null) {
+      _uncertainUiOwner = _choiceFlight!.owner;
+      _settleChoice(false);
+    }
+    _liveUiOwner = null;
     _generation++;
     _approvalRevision++;
     _checkingActivity = false;
@@ -299,6 +317,10 @@ class Conversation extends ChangeNotifier {
   }
 
   void _sendChat(WebSocket socket, Outbound request) {
+    if (_liveUiOwner != request.id) {
+      _liveUiOwner = null;
+      _choiceSelection.clear();
+    }
     _sendFrame(
       socket,
       'chat',
@@ -324,7 +346,8 @@ class Conversation extends ChangeNotifier {
             link != LinkState.online ||
             !_fetchedHistory ||
             !_activityReady ||
-            _checkingActivity) {
+            _checkingActivity ||
+            _choiceFlight != null) {
           return;
         }
         final active = _active;
@@ -410,6 +433,125 @@ class Conversation extends ChangeNotifier {
     }
   }
 
+  OpenUiPreview currentOpenUi(OpenUiPreview opened) {
+    final source = _openUiUpdates[opened.liveOwner];
+    if (source == null || source['tree_id'] != opened.tree?['tree_id']) {
+      return opened;
+    }
+    return previewOpenUi(source, gateway,
+        attachments: opened.attachments, liveOwner: opened.liveOwner);
+  }
+
+  List<Json> actionNodes(OpenUiPreview preview) {
+    final owner = preview.liveOwner;
+    final tree = text(preview.tree?['tree_id']);
+    final live = owner != null &&
+        tree != null &&
+        owner == _liveUiOwner &&
+        identical(_openUiUpdates[owner], preview.tree) &&
+        owner != _uncertainUiOwner &&
+        _enabled &&
+        !_closed &&
+        _active?.state != SendState.stopping &&
+        link == LinkState.online &&
+        _socket != null &&
+        _choiceFlight == null;
+    return [
+      for (final node in preview.nodes)
+        if (node['type'] == 'Actions')
+          _actionNode(node, owner, tree, live)
+        else
+          node,
+    ];
+  }
+
+  Json _actionNode(Json node, String? owner, String? tree, bool live) {
+    final nodeId = requiredString(node, 'nodeId');
+    final selected = _choiceSelection[(owner ?? '', tree ?? '', nodeId)];
+    final choices = [
+      for (final choice in objects(node['choices']))
+        {
+          ...choice,
+          'selected': selected == null
+              ? choice['selected'] == true
+              : choice['id'] == selected,
+        },
+    ];
+    return {
+      ...node,
+      'enabled': live &&
+          node['readOnly'] != true &&
+          (node['singleUse'] != true ||
+              !choices.any((choice) => choice['selected'] == true)),
+      'choices': choices,
+    };
+  }
+
+  Future<void> chooseOpenUi(
+          OpenUiPreview preview, int index, int choiceIndex) =>
+      _serialize(() async {
+        final nodes = actionNodes(preview);
+        final node = nodes.where((node) => node['index'] == index).firstOrNull;
+        if (node == null || node['enabled'] != true || _socket == null) {
+          throw const GatewayException('此卡片已变化，请重新打开');
+        }
+        final choices = objects(node['choices']);
+        if (choiceIndex < 0 || choiceIndex >= choices.length) {
+          throw const GatewayException('此卡片选项已变化');
+        }
+        final choice = choices[choiceIndex];
+        final pending = (
+          id: const Uuid().v4(),
+          owner: preview.liveOwner!,
+          tree: requiredString(preview.tree!, 'tree_id'),
+          node: requiredString(node, 'nodeId'),
+          choice: requiredString(choice, 'id'),
+        );
+        _sendFrame(
+            _socket!,
+            'ui_action',
+            {
+              'tree_id': pending.tree,
+              'widget_id': pending.choice,
+              'values': {'label': requiredString(choice, 'label')},
+            },
+            id: pending.id);
+        _choiceFlight = pending;
+        _choiceTimeout = Timer(const Duration(seconds: 30), () {
+          if (_choiceFlight?.id == pending.id) {
+            _uncertainUiOwner = pending.owner;
+            _settleChoice(false);
+            error = '选项回执未到，请刷新后核对';
+            _changed();
+            unawaited(_drain());
+          }
+        });
+        _changed();
+      });
+
+  void _settleChoice(bool accepted) {
+    final current = _choiceFlight;
+    if (current == null) return;
+    if (accepted) {
+      _choiceSelection[(current.owner, current.tree, current.node)] =
+          current.choice;
+    }
+    _choiceTimeout?.cancel();
+    _choiceTimeout = null;
+    _choiceFlight = null;
+  }
+
+  void _acceptOpenUi(String owner, Json data) {
+    final prior = _openUiUpdates[owner];
+    final tree = mergeOpenUiDelta(prior, data);
+    if (tree == null || identical(tree, prior)) return;
+    final updates = Map.of(_openUiUpdates)..remove(owner);
+    updates[owner] = tree;
+    if (updates.length > 12) updates.remove(updates.keys.first);
+    _openUiUpdates = Map.unmodifiable(updates);
+    _liveUiOwner = owner;
+  }
+
   Future<void> _receive(Object? raw, int generation) async {
     try {
       if (raw is! String || raw.length > 4 * 1024 * 1024) return;
@@ -433,6 +575,9 @@ class Conversation extends ChangeNotifier {
         final active = _active;
         final ownsRun = active != null &&
             (parent == active.id || (run != null && run == active.targetRun));
+        final choice = _choiceFlight;
+        final ownsChoice =
+            choice != null && (parent == choice.id || run == choice.id);
         final state = data['state'];
         final type = frame['type'];
         final progressing =
@@ -469,16 +614,11 @@ class Conversation extends ChangeNotifier {
             if (run != null) _updateActivity(run, state);
             if (ownsRun) _sendStop();
           case 'ui_delta':
-            if (ownsRun &&
-                active.state == SendState.dispatched &&
-                raw.length <= 256 * 1024) {
-              final prior = _openUiUpdates[active.id];
-              final tree = mergeOpenUiDelta(prior, data);
-              if (tree != null && !identical(tree, prior)) {
-                final updates = Map.of(_openUiUpdates)..remove(active.id);
-                updates[active.id] = tree;
-                if (updates.length > 12) updates.remove(updates.keys.first);
-                _openUiUpdates = Map.unmodifiable(updates);
+            if (raw.length <= 256 * 1024) {
+              if (ownsChoice && data['tree_id'] == choice.tree) {
+                _acceptOpenUi(choice.owner, data);
+              } else if (ownsRun && active.state == SendState.dispatched) {
+                _acceptOpenUi(active.id, data);
               }
             }
           case 'stream_chunk' || 'assistant_delta' || 'delta' || 'chunk':
@@ -490,6 +630,7 @@ class Conversation extends ChangeNotifier {
                 'final' ||
                 'done' ||
                 'chat_done':
+            if (ownsChoice) _settleChoice(true);
             if (ownsRun) {
               final answer = text(data['full_response']) ??
                   text(data['content']) ??
@@ -500,6 +641,7 @@ class Conversation extends ChangeNotifier {
             if (run != null) _removeActivity(run);
             unawaited(refresh());
           case 'status' when state == 'cancelled':
+            if (ownsChoice) _settleChoice(false);
             if (ownsRun ||
                 (active != null &&
                     parent == 'cancel-${active.id}' &&
@@ -510,12 +652,14 @@ class Conversation extends ChangeNotifier {
             unawaited(refresh());
           case 'status'
               when const {'completed', 'failed', 'error'}.contains(state):
+            if (ownsChoice) _settleChoice(state == 'completed');
             if (ownsRun) {
               await _settle(active, cursor, failed: state != 'completed');
             }
             if (run != null) _removeActivity(run);
             unawaited(refresh());
           case 'error':
+            if (ownsChoice) _settleChoice(false);
             error = data['code'] == 'RECOVERY_FAILED'
                 ? '事件回放失败，正在通过活动状态和历史核对'
                 : '电脑报告运行失败，请核对活动状态和历史';

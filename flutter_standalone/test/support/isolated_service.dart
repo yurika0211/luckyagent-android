@@ -66,6 +66,9 @@ class IsolatedService {
   final key = 'local-test-key';
   bool cronEnabled = true;
   List<Json> openUiFrames = const [];
+  final openUiChoices = <Json>[];
+  Completer<void>? choiceReceipt;
+  bool dropChoiceReceipt = false;
   bool disconnectNext = false;
   bool dropBeforeAccept = false;
   bool skipReplay = false;
@@ -466,6 +469,22 @@ class IsolatedService {
         }
         if (_running[session] == run) {
           _complete(session, run, '收到 ${data['message']}');
+        }
+      case 'ui_action':
+        openUiChoices.add(frame);
+        final response = choiceReceipt;
+        await response?.future;
+        if (dropChoiceReceipt) {
+          await socket.close();
+          return;
+        }
+        if (socket.readyState == WebSocket.open) {
+          socket.add(jsonEncode({
+            'type': 'status',
+            'session_id': session,
+            'parent_id': frame['id'],
+            'data': {'state': 'completed'},
+          }));
         }
       case 'cancel':
         stops.add(session);
