@@ -239,6 +239,26 @@ class Conversation extends ChangeNotifier {
         await _save(draft: value);
       });
 
+  Future<bool> recoverDraft(String proposal) => _serialize(() async {
+        await _load();
+        var recovered = false;
+        _record = await store.update(computerId, sessionId, (latest) {
+          if (proposal.trim().isEmpty ||
+              latest.draft.isNotEmpty ||
+              latest.draftAttachments.isNotEmpty) {
+            return latest;
+          }
+          recovered = true;
+          return ConversationRecord(
+            cursor: latest.cursor,
+            outbox: latest.outbox,
+            draft: proposal,
+          );
+        });
+        _changed();
+        return recovered;
+      });
+
   Future<void> addDraftAttachment(ChatAttachment item) => _serialize(() async {
         await _load();
         await _save(changeAttachments: (items) => [...items, item]);

@@ -3,16 +3,18 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val legacyUpgradeFixture = providers.gradleProperty("luckyagentLegacyUpgradeFixture").orNull == "true"
+
 android {
     namespace = "com.luckyagent.luckyagent_standalone"
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.luckyagent.luckyagent_standalone"
+        applicationId = if (legacyUpgradeFixture) "com.luckyagent.migrationfixture" else "com.luckyagent.luckyagent_standalone"
         minSdk = flutter.minSdkVersion
         targetSdk = 36
-        versionCode = flutter.versionCode
+        versionCode = if (legacyUpgradeFixture) 2 else flutter.versionCode
         versionName = flutter.versionName
     }
 
@@ -26,6 +28,10 @@ kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+}
+
+dependencies {
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
 }
 
 flutter {

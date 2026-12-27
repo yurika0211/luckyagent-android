@@ -134,6 +134,52 @@ class Client extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, String>> recoverComputers(
+      Map<String, Computer> legacy, String? activeSource) {
+    if (!storageReady || _disposed || pairing) {
+      throw const GatewayException('请等待配对存储就绪后重试');
+    }
+    final pending = _selection.then((_) async {
+      if (_disposed || pairing) {
+        throw const GatewayException('配对正在切换，请重试恢复');
+      }
+      final mapped = <String, String>{};
+      final next = List.of(computers);
+      for (final entry in legacy.entries) {
+        final sample = entry.value;
+        final existing = next
+            .where((item) => item.hasSameCredentials(
+                sample.address, sample.key, sample.bearer))
+            .firstOrNull;
+        if (existing != null) {
+          mapped[entry.key] = existing.id;
+        } else {
+          final added = Computer(
+              id: const Uuid().v4(),
+              address: sample.address,
+              key: sample.key,
+              bearer: sample.bearer);
+          next.add(added);
+          mapped[entry.key] = added.id;
+        }
+      }
+      final selected = current?.gateway.computer ??
+          next.where((item) => item.id == mapped[activeSource]).firstOrNull ??
+          (current == null ? next.firstOrNull : null);
+      if (next.length != computers.length ||
+          (current == null && selected != null)) {
+        await computersStore.write(next, selected?.id);
+        if (_disposed) return mapped;
+        computers = next;
+        if (selected != null) _activate(selected);
+        _changed();
+      }
+      return mapped;
+    });
+    _selection = pending.then<void>((_) {}, onError: (Object _) {});
+    return pending;
+  }
+
   void cancelPairing() {
     if (_verification == null) return;
     _generation++;

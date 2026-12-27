@@ -12,10 +12,26 @@ class MainActivity : FlutterActivity() {
     private data class AttachmentExport(val bytes: ByteArray, val result: MethodChannel.Result)
 
     private var files: MethodChannel? = null
+    private var legacy: MethodChannel? = null
     private var export: AttachmentExport? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        legacy = MethodChannel(messenger, "luckyagent.standalone/legacy",
+            io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
+        legacy?.setMethodCallHandler { call, result ->
+            val source = LegacyAndroidData(applicationContext)
+            when (call.method) {
+                "available" -> result.success(source.available())
+                "snapshot" -> try {
+                    result.success(source.snapshot())
+                } catch (_: Exception) {
+                    result.error("legacy_unreadable", "Cannot read legacy settings or histories", null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         files = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "luckyagent.standalone/files")
         files?.setMethodCallHandler { call, result ->
             if (call.method != "saveAttachment") {
@@ -77,6 +93,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        legacy?.setMethodCallHandler(null)
+        legacy = null
         files?.setMethodCallHandler(null)
         files = null
         export?.result?.success(false)

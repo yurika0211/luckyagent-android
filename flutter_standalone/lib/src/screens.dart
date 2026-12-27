@@ -18,6 +18,8 @@ import 'client.dart';
 import 'conversation.dart';
 import 'conversation_pet.dart';
 import 'gateway.dart';
+import 'legacy_recovery.dart';
+import 'legacy_screen.dart';
 import 'models.dart';
 import 'open_ui.dart';
 import 'reading_screen.dart';
@@ -71,8 +73,9 @@ Future<String?> _editTitle(BuildContext context, String title,
 }
 
 class LuckyHome extends StatelessWidget {
-  const LuckyHome({super.key, required this.client});
+  const LuckyHome({super.key, required this.client, this.recovery});
   final Client client;
+  final LegacyRecovery? recovery;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -83,10 +86,21 @@ class LuckyHome extends StatelessWidget {
                 body: Center(child: CircularProgressIndicator()));
           }
           final workspace = client.current;
-          if (workspace == null) return ComputersScreen(client: client);
+          final legacy = recovery;
+          void openLegacy() =>
+              Navigator.of(context).push<void>(MaterialPageRoute(
+                builder: (_) =>
+                    LegacyRecoveryScreen(recovery: legacy!, client: client),
+              ));
+          final onLegacy = legacy?.visible == true ? openLegacy : null;
+          if (workspace == null) {
+            return ComputersScreen(client: client, onLegacy: onLegacy);
+          }
           return SessionsScreen(
             key: ValueKey(workspace.gateway.computer.id),
             workspace: workspace,
+            onLegacy: onLegacy,
+            recovery: legacy,
             onComputers: () => Navigator.of(context).push<void>(
               MaterialPageRoute(
                   builder: (_) => ComputersScreen(client: client, modal: true)),
@@ -97,10 +111,12 @@ class LuckyHome extends StatelessWidget {
 }
 
 class ComputersScreen extends StatefulWidget {
-  const ComputersScreen({super.key, required this.client, this.modal = false});
+  const ComputersScreen(
+      {super.key, required this.client, this.modal = false, this.onLegacy});
 
   final Client client;
   final bool modal;
+  final VoidCallback? onLegacy;
 
   @override
   State<ComputersScreen> createState() => _ComputersScreenState();
@@ -194,6 +210,10 @@ class _ComputersScreenState extends State<ComputersScreen> {
                   else
                     FilledButton(
                         onPressed: client.restore, child: const Text('重试读取凭据')),
+                  if (widget.onLegacy != null)
+                    TextButton(
+                        onPressed: widget.onLegacy,
+                        child: const Text('恢复旧版数据')),
                   if (client.canCancelPairing)
                     TextButton(
                         onPressed: client.cancelPairing,
@@ -210,10 +230,16 @@ class _ComputersScreenState extends State<ComputersScreen> {
 
 class SessionsScreen extends StatelessWidget {
   const SessionsScreen(
-      {super.key, required this.workspace, required this.onComputers});
+      {super.key,
+      required this.workspace,
+      required this.onComputers,
+      this.onLegacy,
+      this.recovery});
 
   final Workspace workspace;
   final VoidCallback onComputers;
+  final VoidCallback? onLegacy;
+  final LegacyRecovery? recovery;
 
   Future<void> _open(BuildContext context, Session session) async {
     final conversation = workspace.open(session);
@@ -222,6 +248,7 @@ class SessionsScreen extends StatelessWidget {
           builder: (_) => ConversationScreen(
                 title: session.title,
                 conversation: conversation,
+                recovery: recovery,
               )),
     );
     workspace.leave(conversation);
@@ -277,6 +304,12 @@ class SessionsScreen extends StatelessWidget {
                 PopupMenuItem(value: 'plugins', child: Text('插件')),
               ],
             ),
+            if (onLegacy != null)
+              IconButton(
+                tooltip: '旧版数据',
+                icon: const Icon(Icons.restore_page_outlined),
+                onPressed: onLegacy,
+              ),
             IconButton(
                 tooltip: '切换电脑',
                 icon: const Icon(Icons.computer),
@@ -328,10 +361,14 @@ class SessionsScreen extends StatelessWidget {
 
 class ConversationScreen extends StatefulWidget {
   const ConversationScreen(
-      {super.key, required this.title, required this.conversation});
+      {super.key,
+      required this.title,
+      required this.conversation,
+      this.recovery});
 
   final String title;
   final Conversation conversation;
+  final LegacyRecovery? recovery;
 
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
@@ -377,6 +414,53 @@ class _ConversationScreenState extends State<ConversationScreen> {
           );
         });
       });
+
+  List<Json> get _oldDrafts =>
+      widget.recovery
+          ?.draftOptions(conversation.computerId, conversation.sessionId) ??
+      const [];
+
+  Future<void> _recoverDraft() async {
+    final options = _oldDrafts;
+    final chosen = await showDialog<Json>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('认领旧版草稿'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final draft in options)
+              ListTile(
+                title: Text(requiredString(draft, 'text'),
+                    maxLines: 3, overflow: TextOverflow.ellipsis),
+                subtitle: Text(draft['unassigned'] == true
+                    ? '归属未确认 · 认领到当前会话'
+                    : '当前电脑的旧版草稿'),
+                onTap: () => Navigator.pop(context, draft),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        ],
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    await _attempt(context, () async {
+      final previousEdit = edits;
+      final value = requiredString(chosen, 'text');
+      if (composer.text.isNotEmpty || !await conversation.recoverDraft(value)) {
+        throw const GatewayException('当前会话已有草稿');
+      }
+      if (mounted && previousEdit == edits) {
+        composer.value = TextEditingValue(
+          text: value,
+          selection: TextSelection.collapsed(offset: value.length),
+        );
+      }
+    });
+  }
 
   void _draftChanged(String value) {
     edits++;
@@ -839,6 +923,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
               icon: const CloverMark(size: 24, animate: false),
               onPressed: () => setState(() => showPet = !showPet),
             ),
+            if (_oldDrafts.isNotEmpty)
+              IconButton(
+                tooltip: '认领旧版草稿',
+                icon: const Icon(Icons.history_edu_outlined),
+                onPressed: _recoverDraft,
+              ),
             IconButton(
               tooltip: '同步历史',
               icon: const Icon(Icons.refresh),
