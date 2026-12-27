@@ -536,11 +536,11 @@ internal fun htmlPreviewDocument(
     } else {
         ":where(code,pre,kbd,samp){font-family:var(--lucky-font-mono,ui-monospace,monospace)}"
     }
-    doc.head().appendElement("style").appendText(
+    val baseStyle = doc.head().appendElement("style").appendText(
         "${fontFaceCss}${themeCss}html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}$bodyTextCss" +
-            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss$monoBaseCss" +
-            (if (enableOpenUiBridge) OPEN_UI_DIFF_CSS else ""),
+            "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss$monoBaseCss",
     )
+    if (enableOpenUiBridge) baseStyle.appendChild(DataNode(OPEN_UI_DIFF_CSS))
     return doc.outerHtml()
 }
 

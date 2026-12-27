@@ -10,6 +10,10 @@ html[data-lucky-diff-original] pre[data-lucky-diff-code],
 html[data-lucky-diff-original] pre[data-lucky-diff-code] * {
     white-space: pre !important; overflow-wrap: normal !important;
 }
+html[data-lucky-diff-original] pre[data-lucky-diff-code] > [data-lucky-diff-row],
+html[data-lucky-diff-original] pre[data-lucky-diff-code] > code > [data-lucky-diff-row] {
+    min-width: var(--lucky-diff-row-width) !important;
+}
 [data-lucky-diff-scroller] { overscroll-behavior-x: contain; }
 button[data-lucky-diff-toggle] {
     display: block; margin: 4px 8px; padding: 7px 10px;
@@ -24,6 +28,7 @@ internal val OPEN_UI_DIFF_SCRIPT = """
         var codeMarker = 'data-lucky-diff-code';
         var originalMarker = 'data-lucky-diff-original';
         var scrollerMarker = 'data-lucky-diff-scroller';
+        var rowMarker = 'data-lucky-diff-row';
         var scrollers = new Set();
         var button;
         var original = false;
@@ -38,11 +43,50 @@ internal val OPEN_UI_DIFF_SCRIPT = """
                 (/^--- [^\r\n]+\r?\n\+\+\+ [^\r\n]+/m.test(text) && /^@@+ /m.test(text));
         }
 
+        function horizontalPadding(style) {
+            return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+        }
+
+        function horizontalBorders(style) {
+            return parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+        }
+
+        function fitRowBackgrounds(pre) {
+            // Re-measure the authored layout so a shorter diff can shrink after an update.
+            pre.querySelectorAll('[' + rowMarker + ']').forEach(function (row) {
+                row.removeAttribute(rowMarker);
+            });
+            var container = pre.firstElementChild;
+            if (!container || pre.childElementCount !== 1 || container.localName !== 'code') container = pre;
+            var rows = Array.from(container.children);
+            if (!rows.length) return;
+            var scrollWidth = pre.scrollWidth;
+            if (scrollWidth <= pre.clientWidth) return;
+            var contentWidth = scrollWidth - horizontalPadding(getComputedStyle(pre));
+            if (container !== pre) {
+                var wrapperStyle = getComputedStyle(container);
+                contentWidth -= horizontalPadding(wrapperStyle) + horizontalBorders(wrapperStyle);
+            }
+
+            var widths = rows.map(function (row) {
+                var style = getComputedStyle(row);
+                if (!/^(block|flow-root|flex|grid|list-item|table)$/.test(style.display)) return 0;
+                var insets = style.boxSizing === 'border-box' ? 0 : horizontalPadding(style) + horizontalBorders(style);
+                return contentWidth - insets;
+            });
+            rows.forEach(function (row, index) {
+                if (widths[index] <= 0) return;
+                row.style.setProperty('--lucky-diff-row-width', widths[index] + 'px');
+                row.setAttribute(rowMarker, '');
+            });
+        }
+
         // Keep Chromium's horizontal scroll chain on the actual code viewport at its edges.
         function refreshScrollers() {
             var next = new Set();
             if (original) {
                 document.querySelectorAll('pre[' + codeMarker + ']').forEach(function (pre) {
+                    fitRowBackgrounds(pre);
                     for (var node = pre; node && node !== document.body; node = node.parentElement) {
                         if (node.scrollWidth <= node.clientWidth) continue;
                         var overflow = getComputedStyle(node).overflowX;
@@ -107,6 +151,11 @@ internal val OPEN_UI_DIFF_SCRIPT = """
             window.addEventListener('resize', function () {
                 if (original) refreshScrollers();
             });
+            if (document.fonts) {
+                document.fonts.addEventListener('loadingdone', function () {
+                    if (original) refreshScrollers();
+                });
+            }
             new MutationObserver(function (changes) {
                 if (changes.some(changesPre)) refresh();
             }).observe(document.body, {childList: true, subtree: true, characterData: true});
