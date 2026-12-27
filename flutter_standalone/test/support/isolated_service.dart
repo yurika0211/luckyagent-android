@@ -42,6 +42,9 @@ class IsolatedService {
   final sessions = <String, String>{};
   final messages = <String, List<Json>>{};
   final taskRows = <String, Json>{};
+  final pluginRows = <String, Json>{};
+  Json config = {'enabled': true, 'labels': [], 'secret_key': 'fixture-secret'};
+  int configurationVersion = 1;
   final fullHistoryOffsets = <int>[];
   final calls = <String>[];
   final chatIds = <String>[];
@@ -195,6 +198,63 @@ class IsolatedService {
           ],
           'has_more': start > 0,
         });
+      case 'config' when path.last == 'schema':
+        await _json(request, {
+          'version': 1,
+          'fields': [
+            {'path': 'client.enabled', 'type': 'boolean', 'apply': 'hot'},
+            {'path': 'client.labels', 'type': 'array', 'apply': 'restart'},
+            {'path': 'client.secret_key', 'type': 'string', 'secret': true},
+          ],
+        });
+      case 'config' when request.method == 'GET':
+        request.response.headers
+            .set(HttpHeaders.etagHeader, '"cfg-$configurationVersion"');
+        await _json(request, {
+          'client': {...config, 'secret_key': 'redacted'}
+        });
+      case 'config' when request.method == 'PATCH':
+        final payload = await _body(request);
+        if (payload['if_match'] != '"cfg-$configurationVersion"') {
+          await _json(request, {}, 409);
+          return;
+        }
+        final patch = object(payload['patch']);
+        final updated = {
+          ...config,
+          ...object(patch['client'] ?? const <String, Object?>{})
+        };
+        if ((payload['clear_secrets'] as List).contains('client.secret_key')) {
+          updated.remove('secret_key');
+        }
+        final preview = payload['dry_run'] == true;
+        if (!preview) {
+          config = updated;
+          configurationVersion++;
+        }
+        await _json(request, {
+          'config': {
+            'client': {
+              ...updated,
+              if (updated.containsKey('secret_key')) 'secret_key': 'redacted'
+            }
+          },
+          'dry_run': preview,
+          'persisted': !preview,
+          'version': 'cfg-$configurationVersion',
+        });
+      case 'plugins' when path.length == 1 && request.method == 'GET':
+        await _json(request, {'plugins': pluginRows.values.toList()});
+      case 'plugins' when path.length == 3 && request.method == 'POST':
+        final plugin = pluginRows[path[1]];
+        if (plugin == null) {
+          await _json(request, {}, 404);
+          return;
+        }
+        if (path.last == 'enable' || path.last == 'disable') {
+          plugin['enabled'] = path.last == 'enable';
+        }
+        await _json(request, {'runtime_restart_required': true});
       case 'tasks' when path.length == 1 && request.method == 'GET':
         await _json(request, {'tasks': taskRows.values.toList()});
       case 'tasks' when path.length == 3:

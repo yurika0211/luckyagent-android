@@ -458,4 +458,61 @@ void main() {
     expect((await right.taskDetails('same')).tree.task.status, 'running');
     expect(second.calls.where((call) => call.startsWith('POST ')), isEmpty);
   });
+
+  test('configuration checks the captured version and previews without writing',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'config');
+    addTearDown(() async {
+      api.close();
+      await service.close();
+    });
+    final before = await api.runtimeConfig();
+    expect(before.version, '"cfg-1"');
+    expect(before.fieldValue('client.secret_key'), 'redacted');
+    final draft = {'client.enabled': 'false', 'client.labels': '["test"]'};
+    final preview =
+        await api.changeRuntimeConfig(before.patch(draft, preview: true));
+    expect(preview['dry_run'], isTrue);
+    expect(service.config['enabled'], isTrue);
+    expect(service.config['secret_key'], 'fixture-secret');
+    final saved =
+        await api.changeRuntimeConfig(before.patch(draft, preview: false));
+    expect(saved['persisted'], isTrue);
+    expect(service.config['enabled'], isFalse);
+    expect(service.config['labels'], ['test']);
+    expect(service.config['secret_key'], 'fixture-secret');
+    await expectLater(
+        api.changeRuntimeConfig(before.patch(draft, preview: false)),
+        throwsA(isA<GatewayException>()));
+    final latest = await api.runtimeConfig();
+    final cleared = latest.patch({'client.secret_key': null}, preview: false);
+    expect(cleared['clear_secrets'], ['client.secret_key']);
+    await api.changeRuntimeConfig(cleared);
+    expect(service.config.containsKey('secret_key'), isFalse);
+  });
+
+  test('plugin changes stay scoped to the selected computer', () async {
+    final first = await IsolatedService.open();
+    final second = await IsolatedService.open();
+    final left = gateway(first, 'plugin-left');
+    final right = gateway(second, 'plugin-right');
+    addTearDown(() async {
+      left.close();
+      right.close();
+      await first.close();
+      await second.close();
+    });
+    first.pluginRows['fixture'] = {'name': 'fixture', 'enabled': false};
+    second.pluginRows['fixture'] = {'name': 'fixture', 'enabled': false};
+    expect(
+        objects((await left.plugins())['plugins']).single['enabled'], isFalse);
+    final change = await left.changePlugin('enable', {'id': 'fixture'});
+    expect(change['runtime_restart_required'], isTrue);
+    expect(
+        objects((await left.plugins())['plugins']).single['enabled'], isTrue);
+    expect(
+        objects((await right.plugins())['plugins']).single['enabled'], isFalse);
+    expect(second.calls.where((call) => call.startsWith('POST')), isEmpty);
+  });
 }

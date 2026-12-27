@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'models.dart';
+import 'runtime_config.dart';
 import 'server_task.dart';
 
 class Gateway {
@@ -27,6 +28,8 @@ class Gateway {
     List<String> path, {
     Map<String, String>? query,
     Json? body,
+    Duration timeout = _timeout,
+    void Function(HttpHeaders)? onHeaders,
   }) async {
     if (_closed) throw const GatewayException('电脑连接已关闭');
     final uri = computer.endpoint([..._api, ...path], query);
@@ -40,7 +43,7 @@ class Gateway {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
-      final response = await request.close().timeout(_timeout);
+      final response = await request.close().timeout(timeout);
       final status = response.statusCode;
       if (status < 200 || status >= 300) {
         request.abort();
@@ -51,8 +54,8 @@ class Gateway {
           _ => '电脑返回错误（HTTP $status）',
         });
       }
-      final payload =
-          await utf8.decoder.bind(response).join().timeout(_timeout);
+      onHeaders?.call(response.headers);
+      final payload = await utf8.decoder.bind(response).join().timeout(timeout);
       if (payload.trim().isEmpty) return const {};
       return object(jsonDecode(payload));
     } on TimeoutException {
@@ -157,6 +160,55 @@ class Gateway {
   Future<void> cancelTask(String task) async {
     await _request('POST', ['tasks', task, 'cancel'],
         body: {'reason': 'cancelled by user'});
+  }
+
+  Future<RuntimeConfig> runtimeConfig() async {
+    String? version;
+    final responses = await Future.wait([
+      _request('GET', ['config', 'schema']),
+      _request('GET', ['config'],
+          onHeaders: (headers) =>
+              version = headers.value(HttpHeaders.etagHeader)),
+    ]);
+    return RuntimeConfig(responses[0], responses[1], version);
+  }
+
+  Future<Json> changeRuntimeConfig(Json patch) =>
+      _request('PATCH', ['config'], body: patch);
+
+  Future<void> reloadConfig() async {
+    await _request('POST', ['config', 'reload'], body: const {});
+  }
+
+  Future<Json> plugins() => _request('GET', ['plugins']);
+
+  Future<Json> changePlugin(String action, Json value) {
+    const timeout = Duration(seconds: 110);
+    final trusted = value['trust'] == true;
+    if (action == 'install') {
+      return _request('POST', ['plugins'],
+          timeout: timeout,
+          body: {
+            'source': requiredString(value, 'source').trim(),
+            'ref': text(value['ref']) ?? '',
+            'subdir': text(value['subdir']) ?? '',
+            'trust': trusted,
+          });
+    }
+
+    final name = requiredString(value, 'id');
+    if (name.length > 48 ||
+        !RegExp(r'^[a-z0-9]+(?:-[a-z0-9]+)*$').hasMatch(name)) {
+      throw const GatewayException('插件名称无效');
+    }
+    return switch (action) {
+      'enable' || 'disable' => _request('POST', ['plugins', name, action],
+          timeout: timeout, body: const {}),
+      'update' => _request('POST', ['plugins', name, 'update'],
+          timeout: timeout, body: {'trust': trusted}),
+      'remove' => _request('DELETE', ['plugins', name], timeout: timeout),
+      _ => throw const GatewayException('未知插件操作'),
+    };
   }
 
   Future<List<CronJob>> cronJobs() async =>

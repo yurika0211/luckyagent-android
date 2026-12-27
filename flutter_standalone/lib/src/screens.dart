@@ -14,6 +14,7 @@ import 'conversation.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'reading_screen.dart';
+import 'server_management_screen.dart';
 import 'storage.dart' show SendState;
 import 'tasks_screen.dart';
 
@@ -255,6 +256,19 @@ class SessionsScreen extends StatelessWidget {
                 MaterialPageRoute(
                     builder: (_) => CronScreen(gateway: workspace.gateway)),
               ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: '管理电脑',
+              onSelected: (value) => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                    builder: (_) => value == 'config'
+                        ? RuntimeConfigScreen(workspace: workspace)
+                        : PluginsScreen(workspace: workspace)),
+              ),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'config', child: Text('服务器配置')),
+                PopupMenuItem(value: 'plugins', child: Text('插件')),
+              ],
             ),
             IconButton(
                 tooltip: '切换电脑',
