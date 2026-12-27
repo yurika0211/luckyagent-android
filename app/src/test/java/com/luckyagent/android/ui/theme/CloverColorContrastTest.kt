@@ -115,6 +115,22 @@ class CloverColorContrastTest {
     }
 
     @Test
+    fun graphBucketsStayDistinctAndReadableOnBothSurfaces() {
+        for (palette in listOf(CloverLightColors, CloverDarkColors)) {
+            val degrees = listOf(0..2, 3..5, 6..11, 12..13).map { range ->
+                val colors = range.map { palette.memoryNodeColor(it) }.distinct()
+                assertEquals("degree range $range", 1, colors.size)
+                colors.single()
+            }
+            val hops = (0..3).map { palette.memoryTraceColor(it) }
+            assertEquals(4, degrees.distinct().size)
+            assertEquals(4, hops.distinct().size)
+            assertEquals(hops.last(), palette.memoryTraceColor(4))
+            (degrees + hops).forEach { assertContrast("graph mark", it, palette.surface, 3.0) }
+        }
+    }
+
+    @Test
     fun lightPaletteMeetsWcagContrast() {
         verifyCloverPalette("Light", CloverLightColors)
         verifyMaterialScheme("Light M3", dark = false)

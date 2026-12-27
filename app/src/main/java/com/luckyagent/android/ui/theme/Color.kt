@@ -116,6 +116,21 @@ val CloverDarkColors = CloverColors(
     hover = Color(0x14ECEFDF),
 )
 
+// Keep graph marks and their legend on the same contrast-tested theme tokens.
+internal fun CloverColors.memoryNodeColor(degree: Int): Color = when {
+    degree >= 12 -> info
+    degree >= 6 -> warning
+    degree >= 3 -> accent
+    else -> textTertiary
+}
+
+internal fun CloverColors.memoryTraceColor(depth: Int): Color = when (depth) {
+    0 -> text
+    1 -> accent
+    2 -> info
+    else -> warning
+}
+
 /** OpenUI cards follow a warm paper / clay palette harmonized with Clover light and dark modes. */
 @Immutable
 data class IonPalette(

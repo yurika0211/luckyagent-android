@@ -98,12 +98,9 @@ import com.luckyagent.android.ui.screens.needsConnectionSetup
 import com.luckyagent.android.ui.screens.WorkspaceScreen
 import com.luckyagent.android.ui.screens.decodeQrUri
 import com.luckyagent.android.ui.screens.flutterPresentation
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverLeaf
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverText3
-import com.luckyagent.android.ui.theme.CloverWarning
+import com.luckyagent.android.ui.components.CloverMark
+import com.luckyagent.android.ui.theme.CloverRadii
+import com.luckyagent.android.ui.theme.CloverTheme
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -139,29 +136,30 @@ private fun nav(dest: AppDestination) = navItems.first { it.dest == dest }
 private val computerNavItems = computerNavDestinations.map(::nav)
 
 /** Returns a badge color when a page has a notable status, or null when things look normal. */
+@Composable
 private fun badgeColor(dest: AppDestination, state: AppUiState): Color? = when (dest) {
     AppDestination.Chat -> when {
         state.socketState == com.luckyagent.android.data.api.SocketState.Idle ||
-            state.socketState == com.luckyagent.android.data.api.SocketState.Closed -> CloverError
-        state.socketState == com.luckyagent.android.data.api.SocketState.Reconnecting -> CloverWarning
+            state.socketState == com.luckyagent.android.data.api.SocketState.Closed -> CloverTheme.colors.danger
+        state.socketState == com.luckyagent.android.data.api.SocketState.Reconnecting -> CloverTheme.colors.warning
         else -> null
     }
     AppDestination.Gateways -> when {
-        state.gatewaysError != null -> CloverError
-        state.gateways.isNotEmpty() && state.gateways.none { it.running } -> CloverWarning
+        state.gatewaysError != null -> CloverTheme.colors.danger
+        state.gateways.isNotEmpty() && state.gateways.none { it.running } -> CloverTheme.colors.warning
         else -> null
     }
     AppDestination.Cron -> when {
-        state.cronError != null -> CloverError
+        state.cronError != null -> CloverTheme.colors.danger
         else -> null
     }
     AppDestination.Settings -> when {
-        state.healthOk == false -> CloverError
+        state.healthOk == false -> CloverTheme.colors.danger
         else -> null
     }
     AppDestination.Plugins -> when {
-        state.pluginManager.loadError != null || state.pluginManager.operationError != null -> CloverError
-        state.pluginManager.restartRequired || state.pluginManager.plugins.any { !it.error.isNullOrBlank() } -> CloverWarning
+        state.pluginManager.loadError != null || state.pluginManager.operationError != null -> CloverTheme.colors.danger
+        state.pluginManager.restartRequired || state.pluginManager.plugins.any { !it.error.isNullOrBlank() } -> CloverTheme.colors.warning
         else -> null
     }
     else -> null
@@ -213,7 +211,7 @@ private fun StandaloneComputerPage(dest: AppDestination, vm: AppViewModel) {
 fun LuckyAgentAppRoot(vm: AppViewModel) {
     val state by vm.shellUi.collectAsStateWithLifecycle()
     if (!state.settingsReady) {
-        Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverTheme.colors.bg)) {
+        Box(Modifier.fillMaxSize().background(CloverTheme.colors.bg)) {
             if (state.settingsLoadFailed) {
                 EmptyState(
                     title = "无法读取本机设置",
@@ -533,7 +531,7 @@ private fun AppScaffold(
 private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.ClientSettings) {
     val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile)
     if (model == null) {
-        Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverTheme.colors.bg))
+        Box(Modifier.fillMaxSize().background(CloverTheme.colors.bg))
         return
     }
     AsyncImage(
@@ -542,7 +540,7 @@ private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.Client
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
     )
-    Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = settings.chatBackgroundDim.coerceIn(0, 70) / 100f)))
+    Box(Modifier.fillMaxSize().background(CloverTheme.colors.surface.copy(alpha = settings.chatBackgroundDim.coerceIn(0, 70) / 100f)))
 }
 
 @Composable
@@ -597,13 +595,13 @@ private fun AppNavigationRail(
         ),
     ) {
         Spacer(Modifier.height(16.dp))
-        BrandMark(state.settings.avatarFile, size = 42.dp, corner = 14.dp)
+        BrandMark(state.settings.avatarFile, size = 42.dp)
         Spacer(Modifier.height(16.dp))
         RailDestination(nav(AppDestination.Chat), state, vm, guard)
         Text(
             "这台电脑",
             style = MaterialTheme.typography.labelSmall,
-            color = CloverText3,
+            color = CloverTheme.colors.textTertiary,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
@@ -733,6 +731,7 @@ private fun NavigationPage(
     onClose: () -> Unit,
     onTryFlutter: (() -> Unit)?,
 ) {
+    val palette = CloverTheme.colors
     val live = com.luckyagent.android.ui.components.socketStateLive(state.socketState)
     val drawerAlpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f
     Column(
@@ -749,13 +748,13 @@ private fun NavigationPage(
                 .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BrandMark(state.settings.avatarFile, size = 38.dp, corner = 13.dp)
+            BrandMark(state.settings.avatarFile, size = 38.dp)
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Text("LuckyAgent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
                     "本地客户端",
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
+                    color = palette.textTertiary,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
@@ -772,7 +771,7 @@ private fun NavigationPage(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(CloverRadii.Nested),
             color = MaterialTheme.colorScheme.surface.copy(alpha = .48f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)),
         ) {
@@ -785,7 +784,7 @@ private fun NavigationPage(
                     Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(if (live) CloverLeaf else CloverError),
+                        .background(if (live) palette.success else palette.danger),
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -801,7 +800,7 @@ private fun NavigationPage(
                         Text(
                             state.settings.apiBase,
                             style = MaterialTheme.typography.labelSmall,
-                            color = CloverText3,
+                            color = palette.textTertiary,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         )
@@ -819,7 +818,7 @@ private fun NavigationPage(
             Text(
                 "这台电脑",
                 style = MaterialTheme.typography.labelSmall,
-                color = CloverText3,
+                color = palette.textTertiary,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 6.dp),
             )
@@ -830,7 +829,7 @@ private fun NavigationPage(
                 Text(
                     line,
                     style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
+                    color = palette.textTertiary,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
@@ -844,7 +843,7 @@ private fun NavigationPage(
 }
 
 @Composable
-private fun BrandMark(avatarFile: String, size: androidx.compose.ui.unit.Dp, corner: androidx.compose.ui.unit.Dp) {
+private fun BrandMark(avatarFile: String, size: androidx.compose.ui.unit.Dp) {
     val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(avatarFile)
     if (model != null) {
         AsyncImage(
@@ -855,20 +854,7 @@ private fun BrandMark(avatarFile: String, size: androidx.compose.ui.unit.Dp, cor
         )
         return
     }
-    Box(
-        Modifier
-            .size(size)
-            .clip(RoundedCornerShape(corner))
-            .background(CloverAccent),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            "✣",
-            color = MaterialTheme.colorScheme.onPrimary,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-        )
-    }
+    CloverMark(size = size, animate = false, contentDescription = "LuckyAgent")
 }
 
 @Composable
@@ -877,6 +863,7 @@ private fun DrawerNavItem(
     state: AppUiState,
     onSelect: (AppDestination) -> Unit,
 ) {
+    val palette = CloverTheme.colors
     val badge = badgeColor(item.dest, state)
     NavigationDrawerItem(
         label = { Text(item.label) },
@@ -884,8 +871,8 @@ private fun DrawerNavItem(
             Box(
                 Modifier
                     .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (state.destination == item.dest) CloverAccent.copy(alpha = .12f) else Color.Transparent),
+                    .clip(RoundedCornerShape(CloverRadii.Nested))
+                    .background(if (state.destination == item.dest) palette.accent.copy(alpha = .12f) else Color.Transparent),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(item.icon, contentDescription = null)
@@ -894,12 +881,12 @@ private fun DrawerNavItem(
         badge = badge?.let { color -> { Box(Modifier.size(8.dp).clip(CircleShape).background(color)) } },
         selected = state.destination == item.dest,
         onClick = { onSelect(item.dest) },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(CloverRadii.Nested),
         colors = NavigationDrawerItemDefaults.colors(
-            selectedContainerColor = CloverAccent.copy(alpha = .10f),
+            selectedContainerColor = palette.accent.copy(alpha = .10f),
             unselectedContainerColor = Color.Transparent,
             selectedIconColor = MaterialTheme.colorScheme.primary,
-            unselectedIconColor = CloverText2,
+            unselectedIconColor = palette.textSecondary,
             selectedTextColor = MaterialTheme.colorScheme.onSurface,
             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
         ),
@@ -924,10 +911,10 @@ private fun CronPopupBanner(
             .widthIn(max = 560.dp)
             .fillMaxWidth()
             .clickable(onClick = onOpen),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(CloverRadii.Media),
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, CloverLeaf.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, CloverTheme.colors.success.copy(alpha = 0.45f)),
     ) {
         Row(
             modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
@@ -935,7 +922,7 @@ private fun CronPopupBanner(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(title.ifBlank { "定时消息" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(body, style = MaterialTheme.typography.bodySmall, color = CloverText2, maxLines = 2)
+                Text(body, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary, maxLines = 2)
             }
             TextButton(onClick = onDismiss) { Text("关闭") }
         }

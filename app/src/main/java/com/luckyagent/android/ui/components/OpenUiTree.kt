@@ -31,6 +31,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
@@ -66,6 +69,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -143,6 +148,7 @@ import com.luckyagent.android.data.openui.string
 import com.luckyagent.android.data.openui.stringList
 import com.luckyagent.android.data.openui.tableGrid
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.IonPalette
 import com.luckyagent.android.ui.theme.ionPalette
 import com.luckyagent.android.ui.theme.tabularDigits
@@ -1721,29 +1727,29 @@ private fun OpenUiActions(
         if (chips) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items.forEach { item ->
-                    val selected = effectiveSelectedId == item.id
+                    val isSelected = effectiveSelectedId == item.id
                     val borderColor = when {
-                        selected -> ion.clay
+                        isSelected -> ion.clay
                         !canSend -> ion.line
                         isQuickReply -> ion.clay.copy(alpha = 0.45f)
                         else -> ion.lineStrong
                     }
                     val container = when {
-                        selected -> ion.clay
+                        isSelected -> ion.clay
                         isQuickReply -> ion.header
                         else -> ion.raised
                     }
                     Button(
                         onClick = { if (canSend) onAction(item.id, item.label) },
                         enabled = canSend,
-                        modifier = Modifier.heightIn(min = 32.dp),
-                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.heightIn(min = 32.dp).semantics { selected = isSelected },
+                        shape = RoundedCornerShape(CloverRadii.Pill),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = container,
-                            contentColor = if (selected) ion.onClay else ion.text,
-                            disabledContainerColor = if (selected) ion.clay else container,
-                            disabledContentColor = if (selected) ion.onClay else ion.text3,
+                            contentColor = if (isSelected) ion.onClay else ion.text,
+                            disabledContainerColor = if (isSelected) ion.clay else container,
+                            disabledContentColor = if (isSelected) ion.onClay else ion.text3,
                         ),
                         border = BorderStroke(1.dp, borderColor),
                     ) {
@@ -1751,14 +1757,15 @@ private fun OpenUiActions(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (isSelected) Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text(
-                                if (selected) "✓ ${item.label}" else item.label,
+                                item.label,
                                 style = if (isQuickReply) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (inFlightAction && selected) {
+                            if (inFlightAction && isSelected) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(12.dp),
                                     strokeWidth = 1.5.dp,
@@ -1772,29 +1779,30 @@ private fun OpenUiActions(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items.forEach { item ->
-                    val selected = effectiveSelectedId == item.id
+                    val isSelected = effectiveSelectedId == item.id
                     Button(
                         onClick = { if (canSend) onAction(item.id, item.label) },
                         enabled = canSend,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().semantics { selected = isSelected },
+                        shape = RoundedCornerShape(CloverRadii.Nested),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selected) ion.clay else ion.raised,
-                            contentColor = if (selected) ion.onClay else ion.text,
-                            disabledContainerColor = if (selected) ion.clay else ion.raised,
-                            disabledContentColor = if (selected) ion.onClay else ion.text3,
+                            containerColor = if (isSelected) ion.clay else ion.raised,
+                            contentColor = if (isSelected) ion.onClay else ion.text,
+                            disabledContainerColor = if (isSelected) ion.clay else ion.raised,
+                            disabledContentColor = if (isSelected) ion.onClay else ion.text3,
                         ),
-                        border = if (selected) BorderStroke(1.dp, ion.clay) else BorderStroke(1.dp, if (canSend) ion.lineStrong else ion.line),
+                        border = if (isSelected) BorderStroke(1.dp, ion.clay) else BorderStroke(1.dp, if (canSend) ion.lineStrong else ion.line),
                     ) {
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (isSelected) Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
                                 Text(
-                                    if (selected) "✓ ${item.label}" else item.label,
+                                    item.label,
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     textAlign = TextAlign.Start,
@@ -1808,11 +1816,11 @@ private fun OpenUiActions(
                                         textAlign = TextAlign.Start,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        color = if (selected) ion.onClay.copy(alpha = 0.82f) else ion.text3,
+                                        color = if (isSelected) ion.onClay.copy(alpha = 0.82f) else ion.text3,
                                     )
                                 }
                             }
-                            if (inFlightAction && selected) {
+                            if (inFlightAction && isSelected) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(14.dp),
                                     strokeWidth = 1.6.dp,
