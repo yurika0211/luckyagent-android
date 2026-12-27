@@ -1054,16 +1054,6 @@ internal fun OpenUiHtmlSandbox(
     val render = inlineHtmlShouldRender(source) && !crashed
     val viewport = configuration.screenHeightDp.toFloat()
     val height = if (!render) 56.dp else openUiInlineHtmlHeight(heightState.heightDp, viewport).dp
-    val document = remember(source, baseUrl, themeTokens, allowExternalImages) {
-        htmlPreviewDocument(
-            source = source,
-            resourceBaseUrl = baseUrl,
-            inline = true,
-            themeTokens = themeTokens,
-            allowExternalImages = allowExternalImages,
-            enableOpenUiBridge = true,
-        )
-    }
     val patchJson = remember(dataPatch) { dataPatch?.toString() }
     val initialStateJson = remember(initialState) { initialState?.toString() }
     val loader = remember(headers, authBaseUrl) { HtmlResourceLoader(headers, authBaseUrl) }
@@ -1152,9 +1142,26 @@ internal fun OpenUiHtmlSandbox(
     }
 
     val shouldMountWebView = render && !streaming && active && !showFull
-    var webViewMounted by remember(treeId, nodeId) { mutableStateOf(shouldMountWebView) }
-    LaunchedEffect(shouldMountWebView) {
+    // Retain a finished document across visibility changes, never across content or policy changes.
+    val prepared = remember(treeId, nodeId, source, baseUrl, themeTokens, allowExternalImages) {
+        mutableStateOf<String?>(null)
+    }
+    val document = prepared.value
+    var webViewMounted by remember(prepared) { mutableStateOf(false) }
+    LaunchedEffect(shouldMountWebView, prepared) {
         if (shouldMountWebView) {
+            if (prepared.value == null) {
+                prepared.value = withContext(Dispatchers.Default) {
+                    htmlPreviewDocument(
+                        source = source,
+                        resourceBaseUrl = baseUrl,
+                        inline = true,
+                        themeTokens = themeTokens,
+                        allowExternalImages = allowExternalImages,
+                        enableOpenUiBridge = true,
+                    )
+                }
+            }
             webViewMounted = true
         } else if (webViewMounted) {
             flushOpenUiWebViewState(webViewRef)
@@ -1223,7 +1230,7 @@ internal fun OpenUiHtmlSandbox(
         }
     } else if (!active && !webViewMounted) {
         Spacer(Modifier.fillMaxWidth().height(height))
-    } else if (webViewMounted) {
+    } else if (webViewMounted && document != null) {
         Box(
             Modifier
                 .fillMaxWidth()
