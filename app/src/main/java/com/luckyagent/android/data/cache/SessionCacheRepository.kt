@@ -116,6 +116,7 @@ class SessionCacheRepository private constructor(
 
     suspend fun listOutbound(apiBase: String, apiKey: String = ""): List<CachedOutboundMessage> =
         dao().outbound(cacheKey(apiBase, apiKey)).mapNotNull { entity ->
+            if (entity.status == OUTBOUND_REMOVED) return@mapNotNull null
             val attachments = runCatching {
                 json.decodeFromString<List<MediaAttachment>>(entity.attachmentsJson)
             }.getOrNull() ?: return@mapNotNull null
@@ -161,7 +162,19 @@ class SessionCacheRepository private constructor(
         clientMessageId: String,
         apiKey: String = "",
     ) {
-        dao().deleteOutbound(cacheKey(apiBase, apiKey), sessionId, clientMessageId)
+        try {
+            dao().deleteOutbound(cacheKey(apiBase, apiKey), sessionId, clientMessageId)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // If only DELETE fails, replace the row with a non-replayable marker.
+            val now = System.currentTimeMillis()
+            saveOutbound(apiBase, CachedOutboundMessage(
+                sessionId = sessionId, clientMessageId = clientMessageId, preview = "", message = "",
+                attachments = emptyList(), status = OUTBOUND_REMOVED, requestId = null, error = null,
+                createdAt = now, updatedAt = now,
+            ), apiKey)
+        }
     }
 
     /**
@@ -421,6 +434,7 @@ class SessionCacheRepository private constructor(
     private data class EndpointCacheKey(val base: String, val credential: String, val value: String)
 
     private companion object {
+        const val OUTBOUND_REMOVED = "Removed"
         /** Not a server hash. Marks a preview row whose capped body was not stored. */
         const val PREVIEW_BLOB = "preview"
         const val HEX_DIGITS = "0123456789abcdef"

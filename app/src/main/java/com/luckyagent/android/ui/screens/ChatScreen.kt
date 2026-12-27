@@ -5093,6 +5093,7 @@ private fun OutboundQueueChip(
 ) {
     val label = outboundStatusLabel(item.status).ifBlank {
         when (item.status) {
+            OutboundQueueStatus.Persisting -> "保存中"
             OutboundQueueStatus.Queued -> "排队中"
             OutboundQueueStatus.Sending -> "发送中"
             OutboundQueueStatus.Accepted -> "已接收"
