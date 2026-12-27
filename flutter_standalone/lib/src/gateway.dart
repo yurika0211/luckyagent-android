@@ -181,6 +181,32 @@ class Gateway {
     return target.replace(queryParameters: {'path': query['path']!.single});
   }
 
+  String? deliverableId(ChatAttachment item) {
+    try {
+      final path = _artifactUri(item).queryParameters['path']!;
+      final match =
+          RegExp(r'^workspace/deliverables/([0-9a-f]{16})\.[A-Za-z0-9]{1,12}$')
+              .firstMatch(path);
+      if (match == null) return null;
+      final itemPath = item.filePath?.replaceAll('\\', '/');
+      if (itemPath != null &&
+          (itemPath.split('/').any((part) => part == '.' || part == '..') ||
+              itemPath.contains('://') ||
+              (itemPath != path && !itemPath.endsWith('/$path')))) {
+        return null;
+      }
+      final id = match.group(1)!;
+      final storedName = path.split('/').last;
+      return item.fileId == null ||
+              item.fileId == id ||
+              item.fileId == storedName
+          ? id
+          : null;
+    } on GatewayException {
+      return null;
+    }
+  }
+
   Future<Uint8List> readAttachment(ChatAttachment item) async {
     if (_closed) throw const GatewayException('电脑连接已关闭');
     final uri = _artifactUri(item);

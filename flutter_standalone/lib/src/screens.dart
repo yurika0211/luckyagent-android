@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:task_detail/appearance.dart';
 import 'package:task_detail/chat_approvals.dart';
 import 'package:task_detail/chat_history.dart';
+import 'package:task_detail/chat_rich_preview.dart';
 import 'package:task_detail/clover_mark.dart';
 import 'package:task_detail/task_detail.dart';
 
@@ -17,6 +18,7 @@ import 'client.dart';
 import 'conversation.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'open_ui.dart';
 import 'reading_screen.dart';
 import 'server_management_screen.dart';
 import 'storage.dart' show SendState;
@@ -347,6 +349,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   String? pendingDraft;
   Timer? draftTimer;
   late final AppLifecycleListener lifecycle;
+  List<Message>? projectedHistory;
+  Map<Message, OpenUiPreview> previews = const {};
 
   Conversation get conversation => widget.conversation;
 
@@ -462,6 +466,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           {bool live = false,
           bool full = false,
           String? delivery,
+          String? openUi,
           List<ChatAttachment> attachments = const []}) =>
       {
         'key': id,
@@ -472,6 +477,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         'live': live,
         'full': full,
         if (delivery != null) 'delivery': delivery,
+        if (openUi != null) 'openUi': openUi,
         if (attachments.isNotEmpty)
           'media': [
             for (final item in attachments)
@@ -493,7 +499,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
         final message = documents[id];
         if (message != null) _readMessage(message);
       case 'historyMedia':
-        final files = documents[id]?.attachments ??
+        final message = documents[id];
+        final preview = previews[message];
+        if (message != null && preview?.label != null) {
+          unawaited(_showOpenUi(message, preview!));
+          return;
+        }
+        final files = preview?.attachments ??
+            message?.attachments ??
             conversation.pending
                 .where((item) => 'pending-${item.id}' == id)
                 .firstOrNull
@@ -512,6 +525,52 @@ class _ConversationScreenState extends State<ConversationScreen> {
           unawaited(Clipboard.setData(ClipboardData(text: value)));
         }
     }
+  }
+
+  Future<void> _showOpenUi(Message original, OpenUiPreview preview) {
+    final gateway = conversation.gateway;
+    final files = preview.attachments;
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => ChatRichPreviewDialog(
+        document: {
+          'nodes': preview.nodes,
+          'attachments': [
+            for (final (index, file) in files.indexed)
+              {
+                'index': index,
+                'name': file.name,
+                'kind': file.type == 'image' ? 'image' : 'file',
+                'downloadLabel': '查看附件',
+              },
+          ],
+          'extra': preview.tree != null,
+        },
+        action: (action, [String value = '']) {
+          if (!mounted || !identical(conversation.gateway, gateway)) return;
+          switch (action) {
+            case 'richDownload' || 'richAttachment':
+              final index = int.tryParse(value);
+              if (index == null || index < 0 || index >= files.length) return;
+              unawaited(_openAttachments([files[index]]));
+            case 'richOriginal':
+              Navigator.of(dialogContext).push<void>(MaterialPageRoute(
+                builder: (_) => ReadingScreen(
+                  title: '卡片原文',
+                  load: () async => [
+                    if (original.body.isNotEmpty)
+                      ReadingSection('正文', original.body),
+                    ReadingSection(
+                        'OpenUI',
+                        const JsonEncoder.withIndent('  ')
+                            .convert(preview.tree)),
+                  ],
+                ),
+              ));
+          }
+        },
+      ),
+    );
   }
 
   Future<void> _openAttachments(List<ChatAttachment> files) async {
@@ -722,6 +781,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
           child: ListenableBuilder(
             listenable: conversation,
             builder: (context, _) {
+              if (!identical(projectedHistory, conversation.history)) {
+                projectedHistory = conversation.history;
+                previews =
+                    projectOpenUi(conversation.history, conversation.gateway);
+              }
               final documents = <String, Message>{
                 for (final message in conversation.history)
                   if (const {'user', 'assistant', 'tool'}
@@ -742,10 +806,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       attachments: message.attachments,
                     )
                   else if (message.body.isNotEmpty ||
-                      message.attachments.isNotEmpty)
+                      message.attachments.isNotEmpty ||
+                      previews[message] != null)
                     _historyRow(id, message.role, _bodyPreview(message.body),
                         full: message.opensReader,
-                        attachments: message.attachments),
+                        openUi: previews[message]?.label,
+                        attachments: previews[message]?.attachments ??
+                            message.attachments),
                 for (final turn in conversation.finished) ...[
                   if (!conversation.hasRecordedUserMessage(turn.request,
                       baseline: turn.baseline))

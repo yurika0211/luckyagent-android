@@ -71,7 +71,7 @@ class _ChatRichPreviewHostState extends State<ChatRichPreviewHost> {
           if (document['ticket'] != openedTicket) {
             return const SizedBox.shrink();
           }
-          return _RichMessageDialog(
+          return ChatRichPreviewDialog(
             document: document,
             thumbnails: widget.data['thumbnails'] as Map? ?? const {},
             action: (name, [payload = '']) {
@@ -120,10 +120,11 @@ class _ChatRichPreviewHostState extends State<ChatRichPreviewHost> {
   Widget build(BuildContext context) => widget.child;
 }
 
-class _RichMessageDialog extends StatelessWidget {
-  const _RichMessageDialog({
+class ChatRichPreviewDialog extends StatelessWidget {
+  const ChatRichPreviewDialog({
+    super.key,
     required this.document,
-    required this.thumbnails,
+    this.thumbnails = const {},
     required this.action,
   });
 
@@ -194,10 +195,12 @@ class _RichMessageDialog extends StatelessWidget {
                       ),
                     if (bundle.length >= 2)
                       OutlinedButton.icon(
-                        onPressed: bundling ? null : () => action('richBundleZip'),
+                        onPressed:
+                            bundling ? null : () => action('richBundleZip'),
                         icon: const Icon(Icons.folder_zip_outlined),
-                        label: Text(
-                            bundling ? '正在打包下载' : '打包下载 ZIP（${bundle.length} 个文件）'),
+                        label: Text(bundling
+                            ? '正在打包下载'
+                            : '打包下载 ZIP（${bundle.length} 个文件）'),
                       ),
                     if (document['fetchFull'] == true)
                       Align(
@@ -631,7 +634,8 @@ class _ReaderAttachment extends StatelessWidget {
                 else
                   TextButton(
                     onPressed: () => action('richDownload', index),
-                    child: Text(phase == 'Failed' ? '重试下载' : '下载'),
+                    child: Text(attachment['downloadLabel'] as String? ??
+                        (phase == 'Failed' ? '重试下载' : '下载')),
                   ),
               ],
             ),
