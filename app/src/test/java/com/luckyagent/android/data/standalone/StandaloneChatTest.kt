@@ -8,6 +8,47 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StandaloneChatTest {
+    @get:org.junit.Rule
+    val temporary = org.junit.rules.TemporaryFolder()
+
+    @Test
+    fun repliesMergeByTurnAcrossReorderedCompletionAndRestart() = kotlinx.coroutines.runBlocking {
+        val store = StandaloneStore(temporary.root)
+        store.addUser("s", "a", "A")
+        store.addUser("s", "b", "B")
+        assertEquals(listOf("A", "B"), StandaloneStore(temporary.root).load("s").messages.map { it.content })
+        store.addReply("s", "b", null, "reply B")
+        store.addReply("s", "a", "result", "reply A")
+        assertNull(store.addReply("s", "a", null, "duplicate"))
+        val restored = StandaloneStore(temporary.root).load("s")
+        assertEquals(listOf("A", "result", "reply A", "B", "reply B"), restored.messages.map { it.content })
+        assertEquals(listOf("a", "a", "a", "b", "b"), restored.messages.map { it.turnId })
+    }
+
+    @Test
+    fun cancelledTurnKeepsItsUserMessageWithoutOverwritingResend() = kotlinx.coroutines.runBlocking {
+        val store = StandaloneStore(temporary.root)
+        store.addUser("s", "a", "same")
+        store.addUser("s", "b", "same")
+        store.addReply("s", "b", null, "new")
+        assertNull(store.addReply("s", "a", null, "late") { true })
+        assertEquals(listOf("same", "same", "new"), store.load("s").messages.map { it.content })
+    }
+
+    @Test
+    fun corruptSessionAndFailedEditsLeaveOriginalBytesAlone() = kotlinx.coroutines.runBlocking {
+        val store = StandaloneStore(temporary.root)
+        val file = temporary.newFile("s.json")
+        file.writeText("{bad")
+        assertTrue(runCatching { store.addUser("s", "a", "one") }.isFailure)
+        assertEquals("{bad", file.readText())
+        file.writeText("""{"id":"s","messages":[{"role":"user","content":"old"}]}""")
+        val before = file.readBytes()
+        assertTrue(runCatching { store.update("s") { error("write failed") } }.isFailure)
+        assertTrue(before.contentEquals(file.readBytes()))
+        assertEquals("old", store.load("s").messages.single().content)
+    }
+
     @Test
     fun chatUrlAppendsCompletionsOnce() {
         assertEquals(

@@ -151,6 +151,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
@@ -722,10 +724,11 @@ class AppViewModel(
     private var pluginsMutationJob: Job? = null
     /** In-flight slash command; cancelled when the phone leaves the computer connection. */
     private var runtimeCommandJob: Job? = null
-    /** The standalone reply in flight, if any. */
-    private var standaloneJob: Job? = null
-    /** Newest standalone attempt; only that one may settle 「正在回复」. */
+    private val standaloneRequests = Mutex()
+    @Volatile private var standaloneStopEpoch = 0
     private var standaloneRequestGeneration = 0
+    private var standaloneRender = 0
+    private var standaloneWrites = 0
 
     init {
         container.perfDiagnostics.contextProvider = {
@@ -4581,10 +4584,7 @@ class AppViewModel(
                 showStandaloneSession()
             } else {
                 // Leaving standalone proves the phone is done with that attempt.
-                container.standalone.cancel()
-                standaloneJob?.cancel()
-                standaloneJob = null
-                standaloneRequestGeneration += 1
+                invalidateStandaloneRequests()
                 val runtimeSessionId = next.sessionId.ifBlank { "android-main" }
                 historySessionId = runtimeSessionId
                 historyMessages = emptyList()
@@ -6280,12 +6280,15 @@ class AppViewModel(
         checkStandalone()
     }
 
-    /** Aborts the standalone reply in flight and clears its indicators. */
-    private fun stopStandalone(notice: String? = "已停止") {
+    private fun invalidateStandaloneRequests() {
+        standaloneStopEpoch++
+        standaloneRequestGeneration++
+        standaloneRender++
         container.standalone.cancel()
-        standaloneJob?.cancel()
-        standaloneJob = null
-        standaloneRequestGeneration += 1
+    }
+
+    private fun stopStandalone(notice: String? = "已停止") {
+        invalidateStandaloneRequests()
         _ui.update { it.copy(isResponding = false, standaloneNotice = notice) }
     }
 
@@ -6298,16 +6301,27 @@ class AppViewModel(
     }
 
     fun compactStandalone() {
-        val settings = container.settingsRepository.snapshot()
-        val session = container.standaloneStore.load(settings.standaloneSessionId)
-        val compacted = compactStandaloneSession(session, keepRecentTokens = 800)
-        if (compacted == null) {
-            _ui.update { it.copy(standaloneNotice = "还没有足够的旧消息可以压缩") }
+        if (!isStandaloneConnection()) return
+        if (_ui.value.isResponding || standaloneWrites != 0) {
+            _ui.update { it.copy(standaloneNotice = "请在回复结束后压缩") }
             return
         }
-        container.standaloneStore.save(compacted)
-        showStandaloneSession(compacted)
-        _ui.update { it.copy(standaloneNotice = "已压缩更早的对话，最近几条还在") }
+        val settings = standaloneSettings()
+        val render = ++standaloneRender
+        viewModelScope.launch {
+            try {
+                val compacted = container.standaloneStore.update(settings.sessionId) {
+                    compactStandaloneSession(it, keepRecentTokens = 800)
+                }
+                if (render != standaloneRender || !isStandaloneRequestCurrent(settings)) return@launch
+                if (compacted != null) renderStandaloneSession(compacted, render)
+                _ui.update { it.copy(standaloneNotice = if (compacted == null) "还没有足够的旧消息可以压缩" else "已压缩更早的对话，最近几条还在") }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (render == standaloneRender) standaloneStorageError()
+            }
+        }
     }
 
     private fun checkStandalone() {
@@ -6315,8 +6329,12 @@ class AppViewModel(
         // The probe shares the client's active call, so a stop cancels it too.
         // Capture the generation: a cancelled probe must not report a failure.
         val generation = standaloneRequestGeneration
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            container.standalone.check(settings).onSuccess { resolvedModel ->
+        viewModelScope.launch {
+            val probe = standaloneRequests.withLock {
+                if (generation != standaloneRequestGeneration || !isStandaloneRequestCurrent(settings)) return@launch
+                withContext(Dispatchers.IO) { container.standalone.check(settings) }
+            }
+            probe.onSuccess { resolvedModel ->
                 if (generation != standaloneRequestGeneration) return@onSuccess
                 if (!isStandaloneRequestCurrent(settings)) return@onSuccess
                 if (settings.model.isBlank() && resolvedModel.isNotBlank()) {
@@ -6353,10 +6371,10 @@ class AppViewModel(
             return
         }
         val sessionId = settings.sessionId
-        val stored = container.standaloneStore.load(sessionId)
+        val turnId = UUID.randomUUID().toString()
         val searchQuery = text.removePrefix("/search").trim().takeIf { text.startsWith("/search") && it.isNotBlank() }
         val userBubble = ChatBubble(
-            id = "su-${System.currentTimeMillis()}",
+            id = "su-$turnId",
             role = "user",
             content = text,
             createdAt = nowIsoTimestamp(),
@@ -6364,93 +6382,103 @@ class AppViewModel(
         pushBubble(userBubble)
         _ui.update { it.copy(composer = "", isResponding = true, standaloneNotice = if (searchQuery != null) "正在搜索" else "正在回复") }
         val generation = ++standaloneRequestGeneration
-        standaloneJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val epoch = standaloneStopEpoch
+        standaloneRender++
+        standaloneWrites++
+        viewModelScope.launch {
+            val store = container.standaloneStore
+            fun stopped() = epoch != standaloneStopEpoch || !isStandaloneSessionCurrent(sessionId)
+            var persisted = false
             try {
-                var session = stored.copy(messages = stored.messages + StandaloneMessage("user", text))
-                var promptSession = stored
-                // A stop bumps the generation; a blocking search/complete already in
-                // flight cannot be interrupted mid-call, so every step re-checks this
-                // before spending another request or writing the reply.
-                fun stopped() = generation != standaloneRequestGeneration
-                fun persistAbandoned() {
-                    container.standaloneStore.save(session)
+                try {
+                    store.addUser(sessionId, turnId, text)
+                    persisted = true
+                } finally {
+                    standaloneWrites--
                 }
-
-                val search = searchQuery?.let { query ->
-                    container.standalone.search(query).fold(
-                        onSuccess = { result ->
-                            val searchMessage = StandaloneMessage("assistant", result, kind = "search")
-                            session = session.copy(messages = session.messages + searchMessage)
-                            promptSession = promptSession.copy(messages = promptSession.messages + searchMessage)
-                            result
-                        },
-                        onFailure = { error ->
-                            val notice = "这次没有拿到外部结果：${error.message ?: "搜索失败"}"
-                            val searchMessage = StandaloneMessage("assistant", notice, kind = "search")
-                            session = session.copy(messages = session.messages + searchMessage)
-                            promptSession = promptSession.copy(messages = promptSession.messages + searchMessage)
-                            notice
-                        },
-                    )
-                }
-                if (stopped()) {
-                    persistAbandoned()
-                    return@launch
-                }
-                val prompt = buildStandaloneMessages(
-                    promptSession,
-                    if (search != null) "请结合这次搜索结果回答：\n$search\n\n用户问题：$text" else text,
-                )
-                val reply = container.standalone.complete(settings, prompt).fold(
-                    onSuccess = { it },
-                    onFailure = { error ->
-                        container.standaloneStore.save(session)
-                        // A cancelled call reports OkHttp's own text; the user asked
-                        // to stop, so keep 「已停止」 instead of showing a failure.
-                        if (stopped()) return@launch
-                        if (isStandaloneSessionCurrent(sessionId)) {
-                            showStandaloneSession(session)
-                            _ui.update { it.copy(standaloneNotice = error.message ?: "模型请求失败，已有消息还在") }
+                // The network client has one cancellable call. Queue replies, but
+                // allow later user turns to reach disk while the first call waits.
+                standaloneRequests.withLock {
+                    if (stopped() || !isStandaloneRequestCurrent(settings)) return@launch
+                    val history = store.load(sessionId)
+                    val index = history.messages.indexOfFirst { it.turnId == turnId }
+                    if (index < 0 || stopped()) return@launch
+                    val search = searchQuery?.let { query ->
+                        withContext(Dispatchers.IO) {
+                            container.standalone.search(query).getOrElse { "这次没有拿到外部结果：${it.message ?: "搜索失败"}" }
                         }
-                        return@launch
-                    },
-                )
-                if (stopped()) {
-                    persistAbandoned()
-                    return@launch
+                    }
+                    if (stopped() || !isStandaloneRequestCurrent(settings)) return@launch
+                    val result = withContext(Dispatchers.IO) {
+                        val prior = history.copy(messages = history.messages.take(index))
+                        val question = if (search != null) "请结合这次搜索结果回答：\n$search\n\n用户问题：$text" else text
+                        container.standalone.complete(settings, buildStandaloneMessages(prior, question))
+                    }
+                    if (stopped()) return@launch
+                    val saved = if (result.isSuccess || search != null) {
+                        store.addReply(sessionId, turnId, search, result.getOrNull(), ::stopped)
+                    } else store.load(sessionId)
+                    if (saved != null && !stopped() && standaloneWrites == 0) {
+                        renderStandaloneSession(saved, ++standaloneRender)
+                    }
+                    if (!stopped() && generation == standaloneRequestGeneration) {
+                        val notice = when {
+                            result.isFailure -> result.exceptionOrNull()?.message ?: "模型请求失败，已有消息还在"
+                            saved != null && saved.summary != history.summary -> "上下文已自动压缩"
+                            else -> null
+                        }
+                        _ui.update { it.copy(standaloneNotice = notice) }
+                    }
                 }
-                session = session.copy(
-                    title = session.title.ifBlank { text.take(24) },
-                    messages = session.messages + StandaloneMessage("assistant", reply),
-                )
-                val compacted = if (standaloneContextTokens(session) > 3000) compactStandaloneSession(session) else null
-                val saved = compacted ?: session
-                container.standaloneStore.save(saved)
-                if (!isStandaloneSessionCurrent(sessionId)) return@launch
-                showStandaloneSession(saved)
-                _ui.update { it.copy(standaloneNotice = if (compacted != null) "上下文已自动压缩" else null) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (isStandaloneRequestCurrent(settings)) {
+                    if (!persisted) _ui.update { state ->
+                        state.copy(
+                            composer = listOf(text, state.composer).filter(String::isNotEmpty).joinToString("\n"),
+                            bubbles = state.bubbles.filterNot { it.id == userBubble.id },
+                        )
+                    }
+                    standaloneStorageError()
+                }
             } finally {
-                // Every exit, including a cancel or a failed request, releases the
-                // indicator. A newer attempt owns it and settles it itself.
-                if (generation == standaloneRequestGeneration) {
-                    _ui.update { it.copy(isResponding = false) }
-                }
+                if (generation == standaloneRequestGeneration) _ui.update { it.copy(isResponding = false) }
             }
         }
     }
 
-    private fun showStandaloneSession(session: StandaloneSession? = null) {
+    private fun standaloneStorageError() {
+        _ui.update { it.copy(historyLoading = false, standaloneNotice = "会话读写失败，原文件已保留，请检查存储空间") }
+    }
+
+    private fun showStandaloneSession() {
         if (!isStandaloneConnection()) return
-        val settings = container.settingsRepository.snapshot()
-        val loaded = session ?: container.standaloneStore.load(settings.standaloneSessionId)
-        val bubbles = loaded.messages.mapIndexed { index, message ->
-            ChatBubble(
-                id = "standalone-$index-${message.content.hashCode()}",
-                role = if (message.kind == "search") "search" else message.role,
-                content = message.content,
-            )
+        val settings = standaloneSettings()
+        val render = ++standaloneRender
+        viewModelScope.launch {
+            try {
+                renderStandaloneSession(container.standaloneStore.load(settings.sessionId), render)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (render == standaloneRender && isStandaloneRequestCurrent(settings)) standaloneStorageError()
+            }
         }
-        _ui.update { it.copy(bubbles = bubbles, standaloneTokens = standaloneContextTokens(loaded), historyLoading = false) }
+    }
+
+    private suspend fun renderStandaloneSession(loaded: StandaloneSession, render: Int) {
+        val (bubbles, tokens) = withContext(Dispatchers.Default) {
+            loaded.messages.mapIndexed { index, message ->
+                ChatBubble(
+                    id = "standalone-$index-${message.content.hashCode()}",
+                    role = if (message.kind == "search") "search" else message.role,
+                    content = message.content,
+                )
+            } to standaloneContextTokens(loaded)
+        }
+        if (render != standaloneRender || !isStandaloneSessionCurrent(loaded.id)) return
+        _ui.update { it.copy(bubbles = bubbles, standaloneTokens = tokens, historyLoading = false) }
     }
 
     private fun standaloneSettings(): StandaloneSettings {
