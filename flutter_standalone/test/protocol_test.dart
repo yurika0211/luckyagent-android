@@ -575,4 +575,34 @@ void main() {
     expect(service.calls, contains('POST /api/v1/plugins'));
     expect(other.calls, isEmpty);
   });
+
+  test('enqueue consumes its own saved draft and preserves a newer edit',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'draft-peer');
+    final store = MemoryConversations();
+    final first = Conversation(api, store, 'conversation');
+    final reopened = Conversation(api, store, 'conversation');
+    addTearDown(() async {
+      first.dispose();
+      reopened.dispose();
+      api.close();
+      await service.close();
+    });
+    await first.saveDraft('第一次编辑');
+    expect(await reopened.readDraft(), '第一次编辑');
+
+    await first.saveDraft('发送前最后一句');
+    await reopened.enqueue('发送前最后一句', clearDraftIf: '第一次编辑');
+    final submitted = await store.read('draft-peer', 'conversation');
+    expect(submitted.outbox.single.message, '发送前最后一句');
+    expect(submitted.draft, '');
+
+    await first.saveDraft('下一句');
+    await reopened.enqueue('较早文本', clearDraftIf: '');
+    final saved = await store.read('draft-peer', 'conversation');
+    expect(saved.draft, '下一句');
+    expect((await store.read('draft-peer', 'other-session')).draft, '');
+    expect((await store.read('other-computer', 'conversation')).draft, '');
+  });
 }

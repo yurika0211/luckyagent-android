@@ -4,8 +4,9 @@ import 'dart:convert';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:task_detail/appearance.dart';
 import 'package:task_detail/chat_approvals.dart';
-import 'package:task_detail/chat_markdown.dart';
+import 'package:task_detail/chat_history.dart';
 import 'package:task_detail/clover_mark.dart';
 import 'package:task_detail/task_detail.dart';
 
@@ -333,10 +334,57 @@ class ConversationScreen extends StatefulWidget {
 class _ConversationScreenState extends State<ConversationScreen> {
   final composer = TextEditingController();
   bool saving = false;
+  int edits = 0;
+  String? pendingDraft;
+  Timer? draftTimer;
+  late final AppLifecycleListener lifecycle;
+
   Conversation get conversation => widget.conversation;
 
   @override
+  void initState() {
+    super.initState();
+    lifecycle =
+        AppLifecycleListener(onPause: _flushDraft, onDetach: _flushDraft);
+    unawaited(_restoreDraft());
+  }
+
+  Future<void> _restoreDraft() => _attempt(context, () async {
+        final value = await conversation.readDraft();
+        if (!mounted || edits != 0) return;
+        composer.value = TextEditingValue(
+          text: value,
+          selection: TextSelection.collapsed(offset: value.length),
+        );
+      });
+
+  void _draftChanged(String value) {
+    edits++;
+    pendingDraft = value;
+    draftTimer?.cancel();
+    draftTimer = Timer(const Duration(milliseconds: 300), _flushDraft);
+  }
+
+  void _flushDraft() {
+    draftTimer?.cancel();
+    final value = pendingDraft;
+    if (value == null) return;
+    pendingDraft = null;
+    final savedEdit = edits;
+    unawaited(conversation.saveDraft(value).catchError((Object error) {
+      if (edits != savedEdit || saving) return;
+      pendingDraft ??= value;
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('草稿保存失败，请稍后重试')));
+      }
+    }));
+  }
+
+  @override
   void dispose() {
+    _flushDraft();
+    lifecycle.dispose();
     composer.dispose();
     super.dispose();
   }
@@ -345,10 +393,20 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (saving || composer.text.trim().isEmpty) return;
     setState(() => saving = true);
     final original = composer.text;
+    final sentEdit = edits;
+    final savedDraft = conversation.draft;
+    draftTimer?.cancel();
+    pendingDraft = null;
+    var submitted = false;
     await _attempt(context, () async {
-      await conversation.enqueue(original);
-      if (mounted && composer.text == original) composer.clear();
+      await conversation.enqueue(original, clearDraftIf: savedDraft);
+      submitted = true;
+      if (mounted && edits == sentEdit) composer.clear();
     });
+    if (!submitted && edits == sentEdit) {
+      pendingDraft ??= original;
+      if (!mounted) _flushDraft();
+    }
     if (mounted) setState(() => saving = false);
   }
 
@@ -368,41 +426,46 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
   }
 
-  Widget _row(BuildContext context, String role, String body,
-      {Key? key,
-      bool preview = false,
-      bool failed = false,
-      VoidCallback? open}) {
-    final theme = Theme.of(context);
-    return Align(
-      key: key,
-      alignment: role == 'user' ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640),
-        child: Card(
-          color: role == 'user'
-              ? theme.colorScheme.primaryContainer
-              : theme.colorScheme.surfaceContainer,
-          child: InkWell(
-            onLongPress: () => Clipboard.setData(ClipboardData(text: body)),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ChatMarkdown(body, style: theme.textTheme.bodyMedium!),
-                  if (open != null)
-                    TextButton(onPressed: open, child: const Text('读取原文')),
-                  if (preview) Text('预览', style: theme.textTheme.labelSmall),
-                  if (failed) Text('处理失败', style: theme.textTheme.labelSmall),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+  Json _historyRow(String id, String role, String body,
+          {bool live = false, bool full = false, String? delivery}) =>
+      {
+        'key': id,
+        'id': id,
+        'role': role,
+        'body': body,
+        'markdown': role == 'assistant',
+        'live': live,
+        'full': full,
+        if (delivery != null) 'delivery': delivery,
+      };
+
+  String _historyId(Message message) =>
+      'history-${message.stableId ?? message.position}';
+
+  void _historyAction(String action, String id, Map<String, Message> documents,
+      List<Json> rows) {
+    switch (action) {
+      case 'historyRefresh':
+        _refresh();
+      case 'historyMore':
+        unawaited(conversation.refresh(older: true));
+      case 'historyFull' || 'historyProcess':
+        final message = documents[id];
+        if (message != null) _readMessage(message);
+      case 'historyCopy':
+        final value = rows.where((row) => row['id'] == id).firstOrNull?['body'];
+        if (value is String) {
+          unawaited(Clipboard.setData(ClipboardData(text: value)));
+        }
+    }
+  }
+
+  void _refresh() {
+    if (conversation.link == LinkState.offline) {
+      unawaited(conversation.reconnect());
+    } else {
+      unawaited(conversation.refresh());
+    }
   }
 
   String _bodyPreview(String body) =>
@@ -470,77 +533,123 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: conversation,
-        builder: (context, _) {
-          final pending = conversation.pending;
-          final visible = <Widget>[
-            if (conversation.hasOlder)
-              TextButton(
-                onPressed: conversation.historyBusy
-                    ? null
-                    : () => conversation.refresh(older: true),
-                child: const Text('加载更早消息'),
-              ),
-            for (final message in conversation.history)
-              if (message.role == 'tool' ||
-                  (message.body.isEmpty && message.toolCalls.isNotEmpty))
-                ListTile(
-                  dense: true,
-                  title: Text(message.toolName ??
-                      (message.role == 'tool' ? '工具结果' : '工具参数')),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _readMessage(message),
-                )
-              else if ((message.role == 'user' ||
-                      message.role == 'assistant') &&
-                  message.body.isNotEmpty)
-                _row(context, message.role, _bodyPreview(message.body),
-                    preview: message.preview || message.body.length > 3000,
-                    open: message.opensReader
-                        ? () => _readMessage(message)
-                        : null,
-                    key: ValueKey(
-                        message.stableId ?? 'history-${message.position}')),
-            for (final turn in conversation.finished) ...[
-              if (!conversation.hasRecordedUserMessage(turn.request,
-                  baseline: turn.baseline))
-                _row(context, 'user', turn.request.message),
-              _row(context, 'assistant', turn.answer),
-            ],
-            for (final item in pending)
-              if (!conversation.hasRecordedUserMessage(item))
-                _row(context, 'user', item.message,
-                    key: ValueKey(item.id),
-                    failed: item.state == SendState.failed),
-            if (conversation.partial.isNotEmpty)
-              _row(context, 'assistant', conversation.partial,
-                  key: const ValueKey('stream')),
-          ];
-          return Scaffold(
-            appBar: AppBar(
-              title: Text(widget.title),
-              actions: [
-                IconButton(
-                  tooltip: '同步历史',
-                  onPressed: () {
-                    if (conversation.link == LinkState.offline) {
-                      unawaited(conversation.reconnect());
-                    } else {
-                      unawaited(conversation.refresh());
-                    }
-                  },
-                  icon: const Icon(Icons.refresh),
+  Widget _compose(BuildContext context) {
+    final palette = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: palette.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(CloverRadii.composerPill),
+          border: Border.all(
+              color: palette.outlineVariant, width: CloverRadii.hairline),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: composer,
+                  onChanged: _draftChanged,
+                  decoration: const InputDecoration(
+                    hintText: '消息',
+                    border: InputBorder.none,
+                    filled: false,
+                  ),
+                  minLines: 1,
+                  maxLines: 5,
                 ),
-              ],
+              ),
+              if (conversation.canStop)
+                IconButton(
+                  tooltip: '停止',
+                  onPressed: () => _attempt(context, conversation.stop),
+                  icon: const Icon(Icons.stop_circle_outlined),
+                ),
+              ListenableBuilder(
+                listenable: composer,
+                builder: (context, _) => IconButton.filled(
+                  tooltip: '发送',
+                  onPressed:
+                      saving || composer.text.trim().isEmpty ? null : _send,
+                  icon: const Icon(Icons.arrow_upward),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: Text(widget.title),
+          actions: [
+            IconButton(
+              tooltip: '同步历史',
+              icon: const Icon(Icons.refresh),
+              onPressed: _refresh,
             ),
-            body: SafeArea(
-              child: Column(
+          ],
+        ),
+        body: SafeArea(
+          child: ListenableBuilder(
+            listenable: conversation,
+            builder: (context, _) {
+              final documents = <String, Message>{
+                for (final message in conversation.history)
+                  if (const {'user', 'assistant', 'tool'}
+                      .contains(message.role))
+                    _historyId(message): message,
+              };
+              final rows = <Json>[
+                for (final MapEntry(key: id, value: message)
+                    in documents.entries)
+                  if (message.role == 'tool' ||
+                      (message.body.isEmpty && message.toolCalls.isNotEmpty))
+                    _historyRow(
+                      id,
+                      'assistant',
+                      message.toolName ??
+                          (message.role == 'tool' ? '工具结果' : '工具参数'),
+                      full: true,
+                    )
+                  else if (message.body.isNotEmpty)
+                    _historyRow(id, message.role, _bodyPreview(message.body),
+                        full: message.opensReader),
+                for (final turn in conversation.finished) ...[
+                  if (!conversation.hasRecordedUserMessage(turn.request,
+                      baseline: turn.baseline))
+                    _historyRow('sent-${turn.request.id}', 'user',
+                        turn.request.message),
+                  _historyRow(
+                      'answer-${turn.request.id}', 'assistant', turn.answer),
+                ],
+                for (final item in conversation.pending)
+                  if (!conversation.hasRecordedUserMessage(item))
+                    _historyRow(
+                      'pending-${item.id}',
+                      'user',
+                      item.message,
+                      delivery: switch (item.state) {
+                        SendState.queued => '待发送',
+                        SendState.dispatched => '等待电脑确认',
+                        SendState.stopping => '正在停止',
+                        SendState.failed => '处理失败',
+                        SendState.cancelled => null,
+                      },
+                    ),
+                if (conversation.partial.isNotEmpty)
+                  _historyRow('stream', 'assistant', conversation.partial,
+                      live: true),
+              ];
+              final approvals = conversation.approvals;
+              return Column(
                 children: [
-                  if (conversation.historyBusy) const LinearProgressIndicator(),
-                  if (conversation.error case final String error)
-                    ListTile(dense: true, title: Text(error)),
                   if (conversation.waitingForReconciliation)
                     const ListTile(dense: true, title: Text('等待电脑确认，刷新可核对历史')),
                   for (final run in conversation.activity)
@@ -551,57 +660,37 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       onTap: () => _showRun(context, run),
                     ),
                   Expanded(
-                    child: ListView.builder(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 4),
-                      reverse: true,
-                      itemCount: visible.length,
-                      itemBuilder: (context, index) =>
-                          visible[visible.length - index - 1],
+                    child: ChatHistory(
+                      data: {
+                        'window': conversation.sessionId,
+                        'rows': rows,
+                        'loading': conversation.historyBusy,
+                        'more': conversation.hasOlder,
+                        'canQuote': false,
+                        'formattedPreview': false,
+                        if (conversation.error != null)
+                          'notice': conversation.error,
+                      },
+                      action: (action, [String id = '']) =>
+                          _historyAction(action, id, documents, rows),
                     ),
                   ),
-                  if (conversation.approvals
-                      .any((item) => item.needsSecureInput))
+                  if (approvals.any((item) => item.needsSecureInput))
                     const ListTile(dense: true, title: Text('凭据审批需要安全输入窗口')),
                   ChatApprovals(
                     rows: [
-                      for (final approval in conversation.approvals)
+                      for (final approval in approvals)
                         if (!approval.needsSecureInput) approval.view,
                     ],
                     hasError: conversation.approvalError,
                     action: _approval,
                   ),
-                  Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                            child: TextField(
-                          controller: composer,
-                          decoration: const InputDecoration(labelText: '消息'),
-                          minLines: 1,
-                          maxLines: 4,
-                        )),
-                        if (conversation.canStop)
-                          IconButton(
-                            tooltip: '停止',
-                            onPressed: () =>
-                                _attempt(context, conversation.stop),
-                            icon: const Icon(Icons.stop_circle_outlined),
-                          ),
-                        IconButton(
-                          tooltip: '发送',
-                          onPressed: saving ? null : _send,
-                          icon: const Icon(Icons.send),
-                        ),
-                      ],
-                    ),
-                  ),
+                  _compose(context),
                 ],
-              ),
-            ),
-          );
-        },
+              );
+            },
+          ),
+        ),
       );
 }
 

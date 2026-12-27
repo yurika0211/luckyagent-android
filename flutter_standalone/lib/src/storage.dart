@@ -78,17 +78,25 @@ class Outbound {
 }
 
 class ConversationRecord {
-  const ConversationRecord({this.cursor = '', this.outbox = const []});
+  const ConversationRecord({
+    this.cursor = '',
+    this.outbox = const [],
+    this.draft = '',
+  });
   factory ConversationRecord.fromJson(Json value) => ConversationRecord(
         cursor: text(value['cursor']) ?? '',
         outbox: objects(value['outbox']).map(Outbound.fromJson).toList(),
+        draft: text(value['draft']) ?? '',
       );
 
   final String cursor;
   final List<Outbound> outbox;
+  final String draft;
+
   Json toJson() => {
         'cursor': cursor,
-        'outbox': outbox.map((item) => item.toJson()).toList()
+        'outbox': outbox.map((item) => item.toJson()).toList(),
+        if (draft.isNotEmpty) 'draft': draft,
       };
 }
 

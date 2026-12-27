@@ -75,6 +75,7 @@ class Conversation extends ChangeNotifier {
       pending.any((item) => item.state != SendState.failed);
 
   String get computerId => gateway.computer.id;
+  String get draft => _record.draft;
 
   Outbound? get _active =>
       _record.outbox.where((item) => item.inFlight).firstOrNull;
@@ -99,6 +100,8 @@ class Conversation extends ChangeNotifier {
   Future<void> _save({
     List<Outbound> Function(List<Outbound>)? updateOutbox,
     String? cursor,
+    String? draft,
+    List<String> clearDrafts = const [],
   }) async {
     final previousCursor = _record.cursor;
     _record = await store.update(computerId, sessionId, (current) {
@@ -108,10 +111,15 @@ class Conversation extends ChangeNotifier {
       final nextCursor = current.cursor == previousCursor
           ? cursor ?? current.cursor
           : current.cursor;
-      if (identical(items, current.outbox) && nextCursor == current.cursor) {
+      final nextDraft =
+          draft ?? (clearDrafts.contains(current.draft) ? '' : current.draft);
+      if (identical(items, current.outbox) &&
+          nextCursor == current.cursor &&
+          nextDraft == current.draft) {
         return current;
       }
-      return ConversationRecord(cursor: nextCursor, outbox: items);
+      return ConversationRecord(
+          cursor: nextCursor, outbox: items, draft: nextDraft);
     });
     _changed();
   }
@@ -208,13 +216,28 @@ class Conversation extends ChangeNotifier {
     }));
   }
 
-  Future<void> enqueue(String message) async {
+  Future<String> readDraft() async {
+    await _serialize(_load);
+    return _record.draft;
+  }
+
+  Future<void> saveDraft(String value) => _serialize(() async {
+        await _load();
+        await _save(draft: value);
+      });
+
+  Future<void> enqueue(String message, {String? clearDraftIf}) async {
     final trimmed = message.trim();
     if (trimmed.isEmpty) return;
     await _serialize(() async {
       await _load();
       final queued = Outbound(const Uuid().v4(), trimmed, SendState.queued);
-      await _save(updateOutbox: (items) => [...items, queued]);
+      await _save(
+        updateOutbox: (items) => [...items, queued],
+        clearDrafts: [
+          if (clearDraftIf != null) ...[clearDraftIf, message]
+        ],
+      );
     });
     unawaited(_drain());
   }
