@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 
 import 'gateway.dart';
 import 'models.dart';
@@ -33,8 +34,13 @@ class _AttachmentScreenState extends State<AttachmentScreen> {
     content = widget.gateway.readAttachment(widget.attachment);
   }
 
+  static const _files = MethodChannel('luckyagent.standalone/files');
+
   bool get _canExport =>
-      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+      Platform.isAndroid ||
+      Platform.isWindows ||
+      Platform.isMacOS ||
+      Platform.isLinux;
 
   Future<void> _save(Uint8List bytes) async {
     if (saving) return;
@@ -43,11 +49,19 @@ class _AttachmentScreenState extends State<AttachmentScreen> {
         .replaceAll(RegExp(r'[. ]+$'), '');
     setState(() => saving = true);
     try {
-      final location = await getSaveLocation(
-        suggestedName: label.isEmpty ? 'attachment' : label,
-      );
-      if (location == null || !mounted) return;
-      await XFile.fromData(bytes).saveTo(location.path);
+      final name = label.isEmpty ? 'attachment' : label;
+      if (Platform.isAndroid) {
+        final exportName = String.fromCharCodes(name.runes.take(90));
+        final saved = await _files.invokeMethod<bool>('saveAttachment', {
+          'bytes': bytes,
+          'name': exportName,
+        });
+        if (saved != true) return;
+      } else {
+        final location = await getSaveLocation(suggestedName: name);
+        if (location == null || !mounted) return;
+        await XFile.fromData(bytes).saveTo(location.path);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('已保存副本')));
