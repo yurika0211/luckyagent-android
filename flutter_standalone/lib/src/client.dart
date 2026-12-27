@@ -63,16 +63,24 @@ class Client extends ChangeNotifier {
   Future<bool> _select(Computer computer, int generation) async {
     final pending = _selection.then((_) async {
       if (_disposed || generation != _generation) return false;
+      final target = computers
+              .where((item) => item.hasSameCredentials(
+                  computer.address, computer.key, computer.bearer))
+              .firstOrNull ??
+          computer;
       final updated = [
         for (final item in computers)
-          if (item.id != computer.id) item,
-        computer,
+          if (item.id != target.id) item,
+        target,
       ];
-      await computersStore.write(updated, computer.id);
-      if (_disposed || generation != _generation) return false;
+      // Once started, a successful secure-store write commits the selection.
+      // A newer attempt can replace it only by committing its own selection.
+      await computersStore.write(updated, target.id);
+      if (_disposed) return false;
       computers = updated;
-      _activate(computer);
-      return true;
+      _activate(target);
+      _changed();
+      return generation == _generation;
     });
     _selection = pending.then<void>((_) {}, onError: (Object _) {});
     return pending;
