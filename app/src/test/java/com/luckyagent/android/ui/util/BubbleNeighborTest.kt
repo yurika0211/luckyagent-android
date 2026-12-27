@@ -8,6 +8,33 @@ import org.junit.Test
 
 class BubbleNeighborTest {
     @Test
+    fun readsScaleLinearlyEvenWithProcessAndSeparatorRows() {
+        val roles = (0 until 2000).associate { "m$it" to if (it % 3 == 0) "user" else "assistant" }
+        val source = buildList<TimelineRow> {
+            roles.keys.forEachIndexed { i, key ->
+                if (i % 20 == 0) add(DateSeparatorRow("date$i", "day"))
+                if (i % 37 == 0) add(MessageRow("process$i"))
+                if (i == 1000) add(UnreadSeparatorRow("unread", 1000, key))
+                add(MessageRow(key))
+            }
+        }
+        var reads = 0
+        val rows = object : AbstractList<TimelineRow>() {
+            override val size = source.size
+            override fun get(index: Int): TimelineRow {
+                reads++
+                return source[index]
+            }
+        }
+        val edges = bubbleNeighborEdges(rows, roles)
+        assertTrue("reads=$reads for ${rows.size} rows", reads <= 6 * rows.size)
+        assertEquals(roles.size, edges.size)
+        val sample = source.take(120)
+        assertEquals(scanEdges(sample, roles), bubbleNeighborEdges(sample, roles))
+        assertFalse(edges.getValue("m1000").flatTop)
+    }
+
+    @Test
     fun consecutiveSameRoleSharesEdges() {
         val rows = listOf(MessageRow("a"), MessageRow("b"), MessageRow("c"))
         val roles = mapOf("a" to "assistant", "b" to "assistant", "c" to "assistant")
