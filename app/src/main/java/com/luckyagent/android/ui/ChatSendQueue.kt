@@ -10,6 +10,7 @@ import java.time.Instant
  * time.
  */
 enum class OutboundQueueStatus {
+    Persisting,
     Queued,
     Sending,
     Accepted,
@@ -26,6 +27,7 @@ enum class OutboundQueueStatus {
  */
 fun outboundStatusLabel(status: OutboundQueueStatus): String = when (status) {
     OutboundQueueStatus.Failed -> "未送达"
+    OutboundQueueStatus.Persisting,
     OutboundQueueStatus.Queued,
     OutboundQueueStatus.Sending,
     OutboundQueueStatus.Accepted,
@@ -57,6 +59,7 @@ internal fun holdOutboundUntilSocketReady(
 
 /** True when this row never reached the socket, so a retry is still a first send. */
 internal fun OutboundQueueStatus.neverLeftDevice(): Boolean = when (this) {
+    OutboundQueueStatus.Persisting,
     OutboundQueueStatus.Queued,
     OutboundQueueStatus.Failed,
     -> true
@@ -73,6 +76,7 @@ internal fun OutboundQueueStatus.isInFlight(): Boolean = when (this) {
     OutboundQueueStatus.ServerQueued,
     OutboundQueueStatus.Running,
     -> true
+    OutboundQueueStatus.Persisting,
     OutboundQueueStatus.Queued,
     OutboundQueueStatus.Failed,
     -> false
@@ -89,6 +93,16 @@ data class OutboundQueueItem(
     val error: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+/** A completed coroutine alone says nothing about whether Room committed. */
+internal suspend fun writeOutboxRow(write: suspend () -> Unit): Boolean = try {
+    write()
+    true
+} catch (cancel: kotlinx.coroutines.CancellationException) {
+    throw cancel
+} catch (_: Exception) {
+    false
+}
 
 /** Small synchronized store so ViewModel event callbacks can update queue state safely. */
 class OutboundChatQueue {
@@ -111,6 +125,15 @@ class OutboundChatQueue {
         } finally {
             synchronized(this) { draining.remove(sessionId) }
         }
+    }
+
+    /** Only the original write may release this slot. Stop, removal or a new
+     * attempt supersedes its completion, even if the client id is reused. */
+    @Synchronized
+    internal fun finishPersistence(attempt: OutboundQueueItem, saved: Boolean): OutboundQueueItem? {
+        if (attempt.status != OutboundQueueStatus.Persisting || items[attempt.id] !== attempt) return null
+        return if (saved) update(attempt.id, OutboundQueueStatus.Queued, clearError = true)
+        else update(attempt.id, OutboundQueueStatus.Failed, error = "本地保存失败，未发送，请重试")
     }
 
     @Synchronized
@@ -169,8 +192,12 @@ class OutboundChatQueue {
      */
     @Synchronized
     fun firstQueued(sessionId: String): OutboundQueueItem? {
-        val sessionItems = items.values.filter { it.sessionId == sessionId }
-        return sessionItems.firstOrNull { it.status == OutboundQueueStatus.Queued }
+        // An older pending disk write is a FIFO barrier, including on reconnect.
+        val head = items.values.firstOrNull {
+            it.sessionId == sessionId && (it.status == OutboundQueueStatus.Persisting ||
+                it.status == OutboundQueueStatus.Queued)
+        }
+        return head?.takeIf { it.status == OutboundQueueStatus.Queued }
     }
 
     @Synchronized
@@ -224,6 +251,7 @@ internal fun confirmedOutboundIds(
     }.toMutableList()
     val confirmed = mutableSetOf<String>()
     items.sortedBy(OutboundQueueItem::createdAt).forEach { item ->
+        if (item.status == OutboundQueueStatus.Persisting) return@forEach
         if (item.id in storedIds) {
             confirmed += item.id
             return@forEach

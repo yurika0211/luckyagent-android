@@ -1461,7 +1461,7 @@ class AppViewModel(
             if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@launch
             if (stoppedDuringRestore !== stopped) return@launch
             stoppedDuringRestore = null
-            val restoredItems = restored.map { cached ->
+            val restoredItems = restored.filterNot { it.status == "Removed" }.map { cached ->
                 OutboundQueueItem(
                     id = cached.clientMessageId,
                     sessionId = cached.sessionId,
@@ -1511,10 +1511,11 @@ class AppViewModel(
         }
     }
 
-    private fun persistOutbound(item: OutboundQueueItem): Job {
+    private fun persistOutbound(item: OutboundQueueItem) {
         val settings = container.settingsRepository.snapshot()
-        return enqueueOutboundPersistence(item.id) {
-            runCatching {
+        enqueueOutboundPersistence(item.id) {
+            val initial = item.status == OutboundQueueStatus.Persisting
+            val saved = writeOutboxRow {
                 container.sessionCache.saveOutbound(
                     apiBase = settings.apiBase,
                     apiKey = settings.apiKey,
@@ -1524,7 +1525,7 @@ class AppViewModel(
                         preview = item.preview,
                         message = item.message,
                         attachments = item.attachments,
-                        status = item.status.name,
+                        status = if (initial) OutboundQueueStatus.Queued.name else item.status.name,
                         requestId = item.requestId,
                         error = item.error,
                         createdAt = item.createdAt,
@@ -1532,19 +1533,48 @@ class AppViewModel(
                     ),
                 )
             }
+            if (!saved && !initial && currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) {
+                _ui.update { it.copy(snackbarMessage = "待发状态未保存，重连时请核对消息") }
+            }
+            if (initial) withContext(Dispatchers.Main.immediate) {
+                if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@withContext
+                val row = outboundChatQueue.finishPersistence(item, saved) ?: return@withContext
+                if (!saved) {
+                    if (!isCurrentSessionRunActive()) noteOutboundSendFailure(row, row.error.orEmpty())
+                }
+                publishOutboundQueue(item.sessionId)
+                dispatchNextOutbound(item.sessionId)
+            }
         }
     }
 
     private fun removePersistedOutbound(item: OutboundQueueItem): Job {
         val settings = container.settingsRepository.snapshot()
         return enqueueOutboundPersistence(item.id) {
-            runCatching {
+            val removed = writeOutboxRow {
                 container.sessionCache.removeOutbound(
                     apiBase = settings.apiBase,
                     apiKey = settings.apiKey,
                     sessionId = item.sessionId,
                     clientMessageId = item.id,
                 )
+            }
+            if (!removed) {
+                // Persist a non-replayable tombstone if deletion alone failed.
+                val marked = writeOutboxRow {
+                    container.sessionCache.saveOutbound(
+                        settings.apiBase,
+                        CachedOutboundMessage(
+                            sessionId = item.sessionId, clientMessageId = item.id, preview = "", message = "",
+                            attachments = emptyList(), status = "Removed", requestId = null, error = null,
+                            createdAt = item.createdAt, updatedAt = System.currentTimeMillis(),
+                        ),
+                        settings.apiKey,
+                    )
+                }
+                if (!marked && currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) {
+                    _ui.update { it.copy(snackbarMessage = "未能清除本地待发记录，请在重启前核对消息") }
+                }
             }
         }
     }
@@ -1709,10 +1739,9 @@ class AppViewModel(
         holdOutboundUntilSocketReady { force ->
             container.wsClient.connect(item.sessionId, force = force)
         }
-        val retried = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Queued, clearError = true)
+        val retried = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Persisting, clearError = true)
         if (retried != null) persistOutbound(retried)
         publishOutboundQueue(item.sessionId)
-        dispatchNextOutbound(item.sessionId)
     }
 
     /** Removes one outbound item (including stuck in-flight indicators) without touching the rest of the FIFO. */
@@ -6488,11 +6517,9 @@ class AppViewModel(
             preview = preview,
             message = message,
             attachments = descriptors,
-            // The dispatcher promotes exactly one queued item to Sending.
-            status = OutboundQueueStatus.Queued,
+            status = OutboundQueueStatus.Persisting,
         )
         outboundChatQueue.add(item)
-        val persisted = persistOutbound(item)
         if (!wasRunning) {
             currentTurnId = "turn-${System.currentTimeMillis()}"
             turnSendBaseline = confirmedTurnBaseline()
@@ -6534,15 +6561,7 @@ class AppViewModel(
                 progressSteps = listOf(ChatProgressStep("phase-thinking", "Thinking through the request", ProgressStatus.Active)),
             )
         }
-        // Only the dispatcher sends, and only after this row is durable. A
-        // process death before that replays the same id instead of losing it.
-        persisted.invokeOnCompletion { cause ->
-            if (cause == null) viewModelScope.launch {
-                if (outboundChatQueue.findByRequestOrId(sessionId, item.id) != null) {
-                    dispatchNextOutbound(sessionId)
-                }
-            }
-        }
+        persistOutbound(item)
     }
 
     private fun dispatchPendingSessions() {

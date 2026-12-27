@@ -6,8 +6,54 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.async
 
 class ChatSendQueueTest {
+    @Test
+    fun diskCompletionIsRequiredForEveryDrainAndPreservesOrder() = kotlinx.coroutines.runBlocking {
+        val queue = OutboundChatQueue()
+        val first = item("a", status = OutboundQueueStatus.Persisting)
+        val second = item("b", status = OutboundQueueStatus.Persisting)
+        queue.add(first)
+        queue.add(second)
+        val sent = mutableListOf<String>()
+        fun connected() = queue.drain("s1") { row ->
+            sent += row.id
+            queue.update(row.id, OutboundQueueStatus.Sending)
+            true
+        }
+        val commit = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val disk = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { writeOutboxRow { commit.await() } }
+        connected()
+        queue.finishPersistence(second, true)
+        connected()
+        assertTrue(sent.isEmpty())
+        assertTrue(confirmedOutboundIds(listOf(first), listOf(ProviderMessage(role = "user", content = first.message))).isEmpty())
+        commit.complete(Unit)
+        queue.finishPersistence(first, disk.await())
+        connected()
+        connected()
+        assertEquals(listOf("a", "b"), sent)
+    }
+
+    @Test
+    fun failedSaveIsRetryableButAStoppedOrStaleAttemptCannotReleaseTheRetry() = kotlinx.coroutines.runBlocking {
+        val queue = OutboundChatQueue()
+        val first = item("a", status = OutboundQueueStatus.Persisting)
+        queue.add(first)
+        val saved = writeOutboxRow { throw java.io.IOException("disk full") }
+        val failed = requireNotNull(queue.finishPersistence(first, saved))
+        assertEquals(OutboundQueueStatus.Failed, failed.status)
+        assertEquals(first.message, failed.message)
+        queue.drain("s1") { error("unsaved row sent") }
+        val retry = requireNotNull(queue.update(first.id, OutboundQueueStatus.Persisting, clearError = true))
+        assertNull(queue.finishPersistence(first, true))
+        assertNull(queue.firstQueued("s1"))
+        queue.removeSession("s1")
+        assertNull(queue.finishPersistence(retry, true))
+        assertTrue(queue.items("s1").isEmpty())
+    }
+
     @Test
     fun outboundStatusLabelIsSilentUntilFailure() {
         assertEquals("", outboundStatusLabel(OutboundQueueStatus.Queued))
