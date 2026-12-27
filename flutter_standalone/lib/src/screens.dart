@@ -16,6 +16,7 @@ import 'package:task_detail/task_detail.dart';
 import 'attachment_screen.dart';
 import 'client.dart';
 import 'conversation.dart';
+import 'conversation_pet.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'open_ui.dart';
@@ -340,6 +341,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final composer = TextEditingController();
   bool saving = false;
   bool pickingAttachment = false;
+  bool showPet = false;
   int edits = 0;
   bool get _canSend =>
       !saving &&
@@ -461,6 +463,64 @@ class _ConversationScreenState extends State<ConversationScreen> {
           text(choice['input']) ?? '',
         ));
       }
+    }
+  }
+
+  Widget _approvalPanel() {
+    final approvals = conversation.approvals;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (approvals.any((item) => item.needsSecureInput))
+          const ListTile(dense: true, title: Text('凭据审批需要安全输入窗口')),
+        ChatApprovals(
+          rows: [
+            for (final approval in approvals)
+              if (!approval.needsSecureInput) approval.view,
+          ],
+          hasError: conversation.approvalError,
+          action: _approval,
+        ),
+      ],
+    );
+  }
+
+  void _petTapped() {
+    if (conversation.link != LinkState.online) {
+      unawaited(conversation.reconnect());
+      return;
+    }
+    if (conversation.approvals.isNotEmpty) {
+      unawaited(showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        builder: (context) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: ListenableBuilder(
+              listenable: conversation,
+              builder: (context, _) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const ListTile(title: Text('待处理审批')),
+                  if (conversation.link != LinkState.online)
+                    const ListTile(title: Text('等待重新连接'))
+                  else if (conversation.approvals.isEmpty &&
+                      !conversation.approvalError)
+                    const ListTile(title: Text('当前没有待处理的审批'))
+                  else
+                    _approvalPanel(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ));
+      return;
+    }
+    if (conversation.activity.firstOrNull case final Json run) {
+      _showRun(context, run);
     }
   }
 
@@ -775,6 +835,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
           title: Text(widget.title),
           actions: [
             IconButton(
+              tooltip: showPet ? '隐藏桌宠' : '显示桌宠',
+              icon: const CloverMark(size: 24, animate: false),
+              onPressed: () => setState(() => showPet = !showPet),
+            ),
+            IconButton(
               tooltip: '同步历史',
               icon: const Icon(Icons.refresh),
               onPressed: _refresh,
@@ -870,7 +935,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   _historyRow('stream', 'assistant', conversation.partial,
                       live: true, openUi: transientPreviews['stream']?.label),
               ];
-              final approvals = conversation.approvals;
               return Column(
                 children: [
                   if (conversation.waitingForReconciliation)
@@ -883,31 +947,33 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       onTap: () => _showRun(context, run),
                     ),
                   Expanded(
-                    child: ChatHistory(
-                      data: {
-                        'window': conversation.sessionId,
-                        'rows': rows,
-                        'loading': conversation.historyBusy,
-                        'more': conversation.hasOlder,
-                        'canQuote': false,
-                        'formattedPreview': false,
-                        if (conversation.error != null)
-                          'notice': conversation.error,
-                      },
-                      action: (action, [String id = '']) => _historyAction(
-                          action, id, documents, transientPreviews, rows),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        ChatHistory(
+                          data: {
+                            'window': conversation.sessionId,
+                            'rows': rows,
+                            'loading': conversation.historyBusy,
+                            'more': conversation.hasOlder,
+                            'canQuote': false,
+                            'formattedPreview': false,
+                            if (conversation.error != null)
+                              'notice': conversation.error,
+                          },
+                          action: (action, [String id = '']) => _historyAction(
+                              action, id, documents, transientPreviews, rows),
+                        ),
+                        if (showPet)
+                          ConversationPet(
+                            conversation: conversation,
+                            onTap: _petTapped,
+                            onHide: () => setState(() => showPet = false),
+                          ),
+                      ],
                     ),
                   ),
-                  if (approvals.any((item) => item.needsSecureInput))
-                    const ListTile(dense: true, title: Text('凭据审批需要安全输入窗口')),
-                  ChatApprovals(
-                    rows: [
-                      for (final approval in approvals)
-                        if (!approval.needsSecureInput) approval.view,
-                    ],
-                    hasError: conversation.approvalError,
-                    action: _approval,
-                  ),
+                  _approvalPanel(),
                   _compose(context),
                 ],
               );
