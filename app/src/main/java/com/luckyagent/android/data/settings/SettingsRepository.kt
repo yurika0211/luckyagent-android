@@ -92,9 +92,8 @@ data class ClientSettings(
 )
 
 /** Session IDs only identify a draft within one connection. Never adopt unowned legacy drafts. */
-internal fun sessionDraftStorageKey(settings: ClientSettings, trial: Boolean): String {
+internal fun sessionDraftStorageKey(settings: ClientSettings): String {
     val legacy = "session_drafts"
-    if (!trial) return legacy
     val fields = if (settings.connectionMode == "standalone") {
         listOf(settings.connectionMode, settings.standaloneApiBase, settings.standaloneApiKey)
     } else {
@@ -442,15 +441,15 @@ class SettingsRepository internal constructor(
         }
     }
 
-    fun sessionDraft(sessionId: String): SessionDraft? = synchronized(stateLock) {
+    fun sessionDraft(sessionId: String, settings: ClientSettings = snapshot()): SessionDraft? = synchronized(stateLock) {
         if (sessionId.isBlank()) return@synchronized null
-        val storageKey = sessionDraftStorageKey(snapshot(), BuildConfig.FLUTTER_TASK_DETAIL)
+        val storageKey = sessionDraftStorageKey(settings)
         localState.drafts[storageKey]?.get(sessionId)
     }
 
     fun saveSessionDraft(draft: SessionDraft, settings: ClientSettings = snapshot()) {
         if (draft.sessionId.isBlank()) return
-        val storageKey = sessionDraftStorageKey(settings, BuildConfig.FLUTTER_TASK_DETAIL)
+        val storageKey = sessionDraftStorageKey(settings)
         editLocalState { state, changes ->
             val drafts = state.drafts.getOrPut(storageKey) { mutableMapOf() }
             val changed = if (draft.isEmpty()) {
@@ -509,8 +508,7 @@ class SettingsRepository internal constructor(
     private fun readLocalState(values: Map<String, *>): LocalState = LocalState().apply {
         scrollAnchors.putAll(decodeScrollMap(values.string(KEY_SCROLL_ANCHORS)))
         values.forEach { (key, value) ->
-            val ownsNamespace = if (BuildConfig.FLUTTER_TASK_DETAIL) key.startsWith(KEY_SESSION_DRAFTS + "_v2_")
-                else key == KEY_SESSION_DRAFTS
+            val ownsNamespace = key.startsWith(KEY_SESSION_DRAFTS + "_v2_")
             if (ownsNamespace && value is String) {
                 val decoded = runCatching { json.decodeFromString<Map<String, SessionDraft>>(value) }
                     .getOrDefault(emptyMap())
