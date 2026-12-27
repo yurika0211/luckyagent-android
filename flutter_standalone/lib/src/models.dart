@@ -73,13 +73,41 @@ class Computer {
       };
 }
 
+class SessionRecap {
+  const SessionRecap(this.body, this.updatedAt);
+
+  final String body;
+  final DateTime? updatedAt;
+
+  static SessionRecap? fromJson(Json value) {
+    final body = text(value['recap'])?.trim();
+    if (body == null || body.isEmpty) return null;
+    final stamp = text(value['recap_updated_at']);
+    return SessionRecap(body, stamp == null ? null : DateTime.tryParse(stamp));
+  }
+
+  String get label {
+    if (RegExp(r'[\u3040-\u30ff]').hasMatch(body)) return '振り返り';
+    if (RegExp(r'[\uac00-\ud7af]').hasMatch(body)) return '돌아보기';
+    if (RegExp(r'[\u4e00-\u9fff]').hasMatch(body)) return '回顾';
+    return 'Recap';
+  }
+
+  String get firstLine {
+    final end = body.indexOf(RegExp(r'[\r\n]'));
+    return end < 0 ? body : body.substring(0, end).trimRight();
+  }
+}
+
 class Session {
   Session.fromJson(Json value)
       : id = text(value['id']) ?? (throw const FormatException()),
-        title = text(value['title']) ?? '未命名会话';
+        title = text(value['title']) ?? '未命名会话',
+        recap = SessionRecap.fromJson(value);
 
   final String id;
   final String title;
+  final SessionRecap? recap;
 }
 
 class ChatAttachment {
@@ -178,7 +206,8 @@ class Message {
 }
 
 class HistoryPage {
-  HistoryPage.fromJson(Json value, {required this.offset, required int limit}) {
+  HistoryPage.fromJson(Json value, {required this.offset, required int limit})
+      : recap = SessionRecap.fromJson(value) {
     final rows = objects(value['messages']);
     final count = value['message_count'];
     final before = count is int ? count - offset - rows.length : null;
@@ -198,6 +227,7 @@ class HistoryPage {
   }
 
   final int offset;
+  final SessionRecap? recap;
   late final int? total;
   late final List<Message> messages;
   late final bool hasMore;

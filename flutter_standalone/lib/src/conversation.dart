@@ -56,6 +56,14 @@ class Conversation extends ChangeNotifier {
   int _generation = 0;
   int _attempt = 0;
   int _historyLoad = 0;
+  int _recapRequest = 0;
+  int _appliedRecap = 0;
+  SessionRecap? _recap;
+
+  SessionRecap? get recap => _recap;
+  bool get canReadRecap => _enabled && !_closed;
+  bool get replying =>
+      _active != null || partial.isNotEmpty || activity.isNotEmpty;
   int _nextOffset = 0;
   int? _newestCount;
   bool _checkingActivity = false;
@@ -188,14 +196,16 @@ class Conversation extends ChangeNotifier {
     });
   }
 
-  void enable() {
+  void enable({SessionRecap? recap}) {
     if (_closed || _enabled) return;
+    _recap = recap;
     _enabled = true;
     unawaited(reconnect());
   }
 
   void disable() {
     _enabled = false;
+    _recap = null;
     _closeSocket();
     approvals = const [];
     _approvalError = null;
@@ -871,10 +881,30 @@ class Conversation extends ChangeNotifier {
     activity = activity.where((item) => item['run_id'] != run).toList();
   }
 
+  // Recaps are server metadata. Reading one must never move the chat window,
+  // generate a summary or replay a message.
+  Future<void> readRecap() async {
+    const stale = GatewayException('会话已切换，请重新打开回顾');
+    if (!canReadRecap) throw stale;
+    final generation = _generation;
+    final request = ++_recapRequest;
+    final page = await gateway.history(sessionId, limit: 1);
+    if (!_isCurrent(generation)) throw stale;
+    _applyRecap(page, request);
+    _changed();
+  }
+
+  void _applyRecap(HistoryPage page, int request) {
+    if (request <= _appliedRecap) return;
+    _appliedRecap = request;
+    _recap = page.recap;
+  }
+
   Future<void> refresh({bool older = false}) async {
     if (!_enabled || _closed || (older && (historyBusy || !hasOlder))) return;
     final generation = _generation;
     final request = ++_historyLoad;
+    final recapRequest = older ? null : ++_recapRequest;
     historyBusy = true;
     _changed();
     try {
@@ -916,6 +946,7 @@ class Conversation extends ChangeNotifier {
           ? page.total! - history.first.position
           : page.nextOffset;
       _newestCount = page.total;
+      if (recapRequest != null) _applyRecap(page, recapRequest);
       _fetchedHistory = true;
       hasOlder = keepOlder ? history.first.position > 0 : page.hasMore;
       historyPreview = page.truncated || (keepOlder && historyPreview);

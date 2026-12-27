@@ -149,6 +149,10 @@ class Gateway {
         if (full) 'include': 'full',
       },
     );
+    if ((value['id'] != null && value['id'] != session) ||
+        (value['session_id'] != null && value['session_id'] != session)) {
+      throw const GatewayException('历史与当前会话不匹配');
+    }
     return HistoryPage.fromJson(value, offset: offset, limit: limit);
   }
 

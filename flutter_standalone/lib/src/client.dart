@@ -265,7 +265,12 @@ class Workspace extends ChangeNotifier {
     final next = _opened.putIfAbsent(
         session.id, () => Conversation(gateway, store, session.id));
     selected = next;
-    if (_active) next.enable();
+    if (_active) {
+      // A deep link or task may provide only an ID. Never seed a preview from
+      // another workspace's Session object, even if it has the same ID.
+      final local = sessions.where((row) => row.id == session.id).firstOrNull;
+      next.enable(recap: local?.recap);
+    }
     return next;
   }
 

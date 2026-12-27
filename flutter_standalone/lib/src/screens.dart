@@ -27,6 +27,7 @@ import 'open_ui.dart';
 import 'pairing_code.dart';
 import 'pairing_screen.dart';
 import 'reading_screen.dart';
+import 'recap_screen.dart';
 import 'server_management_screen.dart';
 import 'storage.dart' show SendState;
 import 'tasks_screen.dart';
@@ -373,6 +374,10 @@ class SessionsScreen extends StatelessWidget {
                     key: ValueKey(session.id),
                     title: Text(session.title,
                         maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: session.recap == null
+                        ? null
+                        : Text(session.recap!.firstLine,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
                     onTap: () => _open(context, session),
                     trailing: IconButton(
                       tooltip: '修改名称',
@@ -426,9 +431,23 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void initState() {
     super.initState();
-    lifecycle =
-        AppLifecycleListener(onPause: _flushDraft, onDetach: _flushDraft);
+    lifecycle = AppLifecycleListener(
+      onPause: _flushDraft,
+      onDetach: _flushDraft,
+      onRestart: _refreshRecap,
+    );
     unawaited(_restoreDraft());
+  }
+
+  Future<void> _refreshRecap() async {
+    if (!conversation.canReadRecap || ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    try {
+      await conversation.readRecap();
+    } on Exception {
+      // Keep the last preview. Opening the detail explicitly offers retry.
+    }
   }
 
   Future<void> _restoreDraft() => _attempt(context, () async {
@@ -1063,6 +1082,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
               icon: const CloverMark(size: 24, animate: false),
               onPressed: () => setState(() => showPet = !showPet),
             ),
+            IconButton(
+              tooltip: '会话回顾',
+              icon: const Icon(Icons.history_outlined),
+              onPressed: () => openRecap(context, conversation, widget.title),
+            ),
             if (_oldDrafts.isNotEmpty)
               IconButton(
                 tooltip: '认领旧版草稿',
@@ -1215,6 +1239,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       ],
                     ),
                   ),
+                  if (conversation.recap case final recap?
+                      when !conversation.replying)
+                    RecapCard(
+                      key: ObjectKey(conversation),
+                      recap: recap,
+                      onOpen: () =>
+                          openRecap(context, conversation, widget.title),
+                    ),
                   _approvalPanel(),
                   _compose(context),
                 ],
