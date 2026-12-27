@@ -150,6 +150,7 @@ private class TaskFrame(
     private var version = 0
     private var rendered = 0
     private var published = 0
+    private var publishedChat: Map<String, Any>? = null
     private val chat get() = snapshot?.get("page") == "chat" || snapshot?.get("page") == "sessions"
     private var firstFrame = false
     private var ready = false
@@ -225,6 +226,8 @@ private class TaskFrame(
             if (closed) return@setMethodCallHandler
             when (call.method) {
                 "ready" -> {
+                    // A restarted Dart isolate no longer has a snapshot to reference.
+                    publishedChat = null
                     ready = true
                     publish()
                 }
@@ -284,8 +287,11 @@ private class TaskFrame(
     }
 
     private fun publish() {
+        val data = snapshot ?: return
+        val wire = chatWireSnapshot(data, publishedChat.takeIf { published == rendered }, rendered)
+        publishedChat = data.takeIf { it["page"] == "chat" }
         published = version
-        channel?.invokeMethod("snapshot", snapshot.orEmpty() + ("version" to version))
+        channel?.invokeMethod("snapshot", wire + ("version" to version))
     }
 
     override fun onFlutterUiDisplayed() {
@@ -309,6 +315,7 @@ private class TaskFrame(
     fun release() {
         if (closed) return
         closed = true
+        publishedChat = null
         deadlines.removeCallbacks(timeout)
         lifecycle.removeObserver(observer)
         setOverlay(null)

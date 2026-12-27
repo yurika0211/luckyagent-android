@@ -185,7 +185,7 @@ class _RichMessageDialog extends StatelessWidget {
                     for (final block in blocks)
                       _DocumentBlock(block: block, action: action),
                     for (final node in nodes)
-                      _InteractiveCard(node: node, action: action),
+                      ChatInteractiveCard(node: node, action: action),
                     for (final attachment in attachments)
                       _ReaderAttachment(
                         attachment: attachment,
@@ -194,10 +194,12 @@ class _RichMessageDialog extends StatelessWidget {
                       ),
                     if (bundle.length >= 2)
                       OutlinedButton.icon(
-                        onPressed: bundling ? null : () => action('richBundleZip'),
+                        onPressed:
+                            bundling ? null : () => action('richBundleZip'),
                         icon: const Icon(Icons.folder_zip_outlined),
-                        label: Text(
-                            bundling ? '正在打包下载' : '打包下载 ZIP（${bundle.length} 个文件）'),
+                        label: Text(bundling
+                            ? '正在打包下载'
+                            : '打包下载 ZIP（${bundle.length} 个文件）'),
                       ),
                     if (document['fetchFull'] == true)
                       Align(
@@ -378,8 +380,9 @@ class _RichInlineState extends State<_RichInline> {
       ));
 }
 
-class _InteractiveCard extends StatelessWidget {
-  const _InteractiveCard({required this.node, required this.action});
+class ChatInteractiveCard extends StatelessWidget {
+  const ChatInteractiveCard(
+      {super.key, required this.node, required this.action});
 
   final Map node;
   final PageAction action;
@@ -623,12 +626,12 @@ class _ReaderAttachment extends StatelessWidget {
                     onPressed: () => action('richCancelDownload', index),
                     child: const Text('取消下载'),
                   )
-                else if (phase == 'Done')
+                else if (phase == 'Done' && attachment['saved'] != false)
                   TextButton(
                     onPressed: () => action('richOpenFile', index),
                     child: const Text('打开文件'),
                   )
-                else
+                else if (attachment['downloadable'] != false)
                   TextButton(
                     onPressed: () => action('richDownload', index),
                     child: Text(phase == 'Failed' ? '重试下载' : '下载'),

@@ -45,6 +45,7 @@ internal fun PendingMedia.flutterSnapshot() = mapOf(
     "id" to id,
     "name" to fileName.take(200),
     "image" to mimeType.startsWith("image/"),
+    "compressible" to com.luckyagent.android.data.media.ChatImageCompress.isCompressibleMime(mimeType, fileName),
     "ready" to (descriptor != null),
     "error" to when (error) {
         null -> ""

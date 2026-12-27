@@ -1,6 +1,7 @@
 package com.luckyagent.android.data.settings
 
 import android.content.SharedPreferences
+import com.luckyagent.android.BuildConfig
 import com.luckyagent.android.ui.util.DraftMedia
 import com.luckyagent.android.ui.util.ScrollAnchor
 import com.luckyagent.android.ui.util.SessionDraft
@@ -76,7 +77,14 @@ class SettingsRepositoryTest {
             assertEquals(4 to 18, repository.scrollAnchor("kept"))
             assertEquals(6 to 0, repository.scrollAnchor("new"))
             assertFalse(repository.scrollAnchorRecord("new")!!.followLatest)
-            assertEquals(kept, repository.sessionDraft("kept"))
+            if (BuildConfig.FLUTTER_TASK_DETAIL) {
+                // Loading the stored connection must not adopt an unowned legacy draft
+                // or a draft made before credentials were available.
+                assertNull(repository.sessionDraft("kept"))
+                assertNull(repository.sessionDraft("new"))
+            } else {
+                assertEquals(kept, repository.sessionDraft("kept"))
+            }
             assertNull(repository.sessionDraft("removed"))
             assertEquals("old-message", repository.readCursor("kept")?.messageId)
             assertEquals("new-message", repository.readCursor("new")?.messageId)
@@ -84,8 +92,15 @@ class SettingsRepositoryTest {
             assertEquals(setOf("kept\u001fold-bubble", "new\u001fnew-bubble"), repository.hiddenMessageIds())
 
             val saved = prefs.nextCommit()
-            assertEquals(mapOf("kept" to kept, "new" to SessionDraft("new", "new draft")),
-                json.decodeFromString<Map<String, SessionDraft>>(saved.getValue("session_drafts") as String))
+            fun drafts(key: String) =
+                json.decodeFromString<Map<String, SessionDraft>>(saved.getValue(key) as String)
+            if (BuildConfig.FLUTTER_TASK_DETAIL) {
+                assertEquals(mapOf("kept" to kept, "removed" to removed), drafts("session_drafts"))
+                val earlyKey = sessionDraftStorageKey(ClientSettings(), trial = true)
+                assertEquals(mapOf("new" to SessionDraft("new", "new draft")), drafts(earlyKey))
+            } else {
+                assertEquals(mapOf("kept" to kept, "new" to SessionDraft("new", "new draft")), drafts("session_drafts"))
+            }
             assertEquals(4, json.decodeFromString<Map<String, ScrollAnchor>>(saved.getValue("scroll_anchors") as String).getValue("kept").index)
             assertEquals("old-event", saved["event_cursor_v2_kept"])
             assertEquals("new-event", saved["event_cursor_v2_new"])

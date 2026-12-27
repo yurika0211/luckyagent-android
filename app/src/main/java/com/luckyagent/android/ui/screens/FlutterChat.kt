@@ -14,11 +14,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import com.luckyagent.android.BuildConfig
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.OutboundQueueStatus
+import com.luckyagent.android.ui.recapLabel
+import com.luckyagent.android.ui.retrySourceForAssistant
 import com.luckyagent.android.ui.sameTaskConnection
 import com.luckyagent.android.ui.util.TokenFormat
 import kotlinx.coroutines.delay
@@ -61,6 +64,21 @@ internal class ChatInput {
     }
 }
 
+internal fun AppUiState.currentChatRecap(): String? =
+    sessionRecap?.takeIf { it.sessionId == settings.sessionId && it.endpoint == settings.apiBase }
+        ?.text?.takeIf { it.isNotBlank() && !isResponding }
+
+internal fun AppUiState.flutterRecap(collapsed: Boolean, page: Int): Map<String, Any> {
+    val text = currentChatRecap() ?: return emptyMap()
+    // Keep long recaps readable without growing the method channel payload.
+    val content = if (collapsed) emptyMap() else chatDetailText(text, page)
+    return content + mapOf(
+        "label" to recapLabel(text),
+        "collapsed" to collapsed,
+        "opacity" to settings.recapOpacity.coerceIn(0, 100),
+    )
+}
+
 @Composable
 internal fun FlutterChat(
     state: AppUiState,
@@ -72,6 +90,8 @@ internal fun FlutterChat(
     voiceLocked: Boolean,
     voicePhase: String,
     voiceLockProgress: Float,
+    recapCollapsed: Boolean,
+    onToggleRecap: () -> Unit,
     chrome: FlutterChatChrome,
     timeline: List<ChatTimelineItem>,
     onCapture: (String) -> Unit,
@@ -80,6 +100,7 @@ internal fun FlutterChat(
     modifier: Modifier,
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
         state.settings.standaloneApiBase, state.settings.standaloneApiKey) {
         val input = remember { ChatInput() }
@@ -115,6 +136,8 @@ internal fun FlutterChat(
             state.dismissedWorkCardIds, state.settings.showSessionCard, state.hiddenSessionCards,
             state.historyHasMore, state.historyLoading, state.historyRefreshing, state.historyLoadingMore,
             state.isResponding, state.readCursorMessageId, state.showingOfflineCache, state.activityLine,
+            state.liveSummary, state.processNotice, state.settings.bubbleOpacity,
+            state.openUiSelection, state.openUiInFlightTreeIds, state.socketState,
             timeline, historyPages, chrome.search["key"], searching,
         ) {
             chatHistorySnapshot(state, timeline, historyPages.lastOrNull(), chrome.search["key"] as? String) +
@@ -124,9 +147,10 @@ internal fun FlutterChat(
             timeline.filterIsInstance<ChatTimelineItem.Process>().singleOrNull { it.key == processKey }
         }
         val banner = state.proactiveBanners.firstOrNull()
-        val recap = state.sessionRecap?.takeIf {
-            it.sessionId == state.settings.sessionId && it.endpoint == state.settings.apiBase
-        }?.text?.take(12 * 1024).orEmpty()
+        var recapPage by remember(state.sessionRecap, recapCollapsed) { mutableIntStateOf(0) }
+        val recap = remember(state.sessionRecap, state.isResponding, state.settings.recapOpacity, recapCollapsed, recapPage) {
+            state.flutterRecap(recapCollapsed, recapPage)
+        }
         val thumbnails = flutterChatThumbnails(state, state.flutterMediaHeaders())
         val snapshot = mapOf(
             "page" to "chat",
@@ -162,6 +186,8 @@ internal fun FlutterChat(
             "mediaBatch" to state.pendingMedia.flutterBatchId(),
             "recording" to recording?.snapshot().orEmpty(),
             "voiceLocked" to voiceLocked,
+            "lockHint" to (state.settings.voiceLockHintShown < 3),
+            "pauseHint" to !state.settings.voicePauseHintSeen,
             "voicePhase" to voicePhase,
             "voiceLockProgress" to voiceLockProgress,
             "captureHint" to captureHint.orEmpty(),
@@ -207,6 +233,16 @@ internal fun FlutterChat(
                     ) vm.setModelEffort(value)
                     "queueRetry", "queueRestore", "queueRemove", "luckyCommand", "luckyRetry" ->
                         if (visible) current.handleFlutterComposerAction(vm, name, value)
+                    "recapToggle", "recapPage" -> if (visible && recap.isNotEmpty() &&
+                        current.currentChatRecap() == state.currentChatRecap()
+                    ) {
+                        if (name == "recapToggle") onToggleRecap()
+                        else value.toIntOrNull()?.takeIf { it in 0 until (recap["pages"] as? Int ?: 0) }
+                            ?.let { recapPage = it }
+                    }
+                    "historyRetryLoad" -> if (visible && !searching && current.historyLoading && current.bubbles.isEmpty()) {
+                        vm.loadHistory(forceSync = true)
+                    }
                     "historyOlder" -> if (visible && !searching &&
                         history["clipped"] == true && value.isNotBlank() && value == history["olderKey"]
                     ) historyPages = historyPages + value
@@ -301,6 +337,21 @@ internal fun FlutterChat(
                     "mediaOriginal" -> if (value.isNotEmpty() && value == current.pendingMedia.flutterBatchId()) {
                         vm.setSendOriginalImage(context.contentResolver, current.pendingMedia.none { it.sendOriginal })
                     }
+                    "inlineChoice", "inlineNode", "inlineCitation" -> if (visible) {
+                        val parts = name.split(':')
+                        val index = parts.getOrNull(2)?.toIntOrNull() ?: return@action
+                        val node = current.validInlineNode(history, state, value, parts[1], index, parts.first()) ?: return@action
+                        when (parts.first()) {
+                            "inlineNode" -> richMedia.handle("inlineNode:$index", value)
+                            "inlineCitation" -> node.chatCitationUrl()?.let { runCatching { uriHandler.openUri(it) } }
+                            "inlineChoice" -> {
+                                val choiceIndex = parts.getOrNull(3)?.toIntOrNull() ?: return@action
+                                val choice = node.richChoices().getOrNull(choiceIndex) ?: return@action
+                                val tree = current.bubbles.single { it.id == value }.openUi ?: return@action
+                                vm.sendOpenUiAction(tree.treeId, node.id, choice.id, choice.label)
+                            }
+                        }
+                    }
                     "historyMedia", "mediaPreview", "richClose", "richOriginal", "richBlock",
                     "richNode", "richCitation", "richLink", "richLoadFull", "richChoice", "richAttachment", "richDownload",
                     "richCancelDownload", "richOpenFile", "richBundleZip" -> richMedia.handle(name, value)
@@ -314,18 +365,24 @@ internal fun FlutterChat(
                         vm.refreshContextInspect()
                         showContext = true
                     }
-                    "historyInfo", "historyDelete", "historySpeak", "historyRetry" -> {
+                    "historyInfo", "historyDelete", "historySpeak", "historyRetry", "historyContinue" -> {
+                        if (!visible) return@action
                         val bubble = current.bubbles.singleOrNull { it.id == value && !it.streaming } ?: return@action
                         when (name) {
                             "historySpeak" -> onSpeak(bubble.content)
-                            "historyRetry" -> if (bubble.role.equals("assistant", true)) {
+                            "historyRetry", "historyContinue" -> if (bubble.role.equals("assistant", true) &&
+                                (name != "historyContinue" || bubble.interrupted && bubble.content.isNotBlank()) &&
+                                retrySourceForAssistant(current.bubbles, value) != null
+                            ) {
                                 if (current.composer.isNotEmpty() || current.pendingQuote != null ||
-                                    current.pendingMedia.isNotEmpty() || current.isResponding ||
+                                    current.pendingMedia.isNotEmpty() || current.isResponding || recording != null ||
+                                    current.commandExecuting || current.composerExpanding ||
                                     current.bubbles.any { it.streaming }
                                 ) {
                                     Toast.makeText(context, "请先处理草稿或等待回复结束", Toast.LENGTH_SHORT).show()
                                 } else {
-                                    vm.retryAssistantResponse(value)
+                                    if (name == "historyContinue") vm.retryAssistantResponseFromPartial(value)
+                                    else vm.retryAssistantResponse(value)
                                 }
                             }
                             else -> dialog = name to value

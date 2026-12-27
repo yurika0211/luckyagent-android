@@ -5,7 +5,9 @@ import com.luckyagent.android.data.api.modelKindLabel
 import com.luckyagent.android.data.api.modelSheetSections
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
+import com.luckyagent.android.ui.AttachmentDownloadPhase
 import com.luckyagent.android.ui.ChatBubble
+import com.luckyagent.android.ui.util.composerDownloadCaption
 import com.luckyagent.android.ui.OutboundQueueStatus
 import com.luckyagent.android.ui.components.socketStateLabel
 import com.luckyagent.android.ui.util.HoldTalkGesture
@@ -62,10 +64,12 @@ internal fun AppUiState.flutterModels(): Map<String, Any> = mapOf(
                         listOf("vision", "image", "multimodal").any { capabilities.contains(it, true) }
                     } == true),
                     "selected" to (active?.flutterKey() == model.flutterKey()),
+                    "switching" to (modelSwitchingKey == "$kind|${model.id}"),
                 )
             },
         )
     },
+    "effortAvailable" to (modelEffort != null),
     "effort" to modelEffort?.effort.orEmpty(),
     "effortSupported" to (modelEffort?.supported == true),
     "effortOptions" to modelEffort?.options.orEmpty().filter(String::isNotBlank),
@@ -84,6 +88,9 @@ internal fun AppUiState.selectFlutterModel(vm: AppViewModel, token: String): Boo
 internal fun AppUiState.flutterComposerStatus(): Map<String, Any> {
     val failed = luckyPending.filter { it.error != null }
     val waiting = luckyPending.count { it.error == null }
+    val activity = composerActivityLabel(isResponding, commandExecuting, bubbles.any { it.streaming })
+    val download = attachmentDownload.takeIf { it.phase == AttachmentDownloadPhase.Running }
+    val notice = attachmentNotice?.takeIf { it.isComplete || it.isError }
     return mapOf(
         "failed" to outboundQueue.filter { it.status == OutboundQueueStatus.Failed }.take(80).map {
             mapOf("id" to it.id, "label" to it.preview.take(160))
@@ -102,6 +109,13 @@ internal fun AppUiState.flutterComposerStatus(): Map<String, Any> {
         "expand" to composerExpanding,
         "expandError" to composerExpandError.orEmpty().take(280),
         "executing" to commandExecuting,
+        "activity" to activity.name,
+        "activityFailed" to activityStatusFailed(activityLine),
+        "download" to (download?.let {
+            mapOf("percent" to (it.percent ?: -1), "label" to composerDownloadCaption(it).orEmpty())
+        }.orEmpty()),
+        "notice" to notice?.text.orEmpty().take(280),
+        "noticeError" to (notice?.isError == true),
     )
 }
 

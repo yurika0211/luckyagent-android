@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'appearance.dart';
 import 'task_detail.dart';
 import 'chat_page.dart';
+import 'chat_snapshot.dart';
 import 'chat_rich_preview.dart';
 import 'chat_sessions.dart';
 import 'work_page.dart';
@@ -135,6 +136,7 @@ class _TaskDetailHostState extends State<TaskDetailHost> {
       var next = call.arguments as Map;
       final version = next['version'] as int;
       if (version <= _latestVersion) return;
+      next = expandChatSnapshot(next, current);
       _latestVersion = version;
       final appearance = next['appearance'] as Map? ?? const {};
       if (CloverProse.fromPreference(appearance['fontFamily']).family ==

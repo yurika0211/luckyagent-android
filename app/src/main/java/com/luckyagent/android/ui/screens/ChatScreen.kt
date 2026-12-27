@@ -1631,9 +1631,7 @@ private fun ChatConversation(
     DisposableEffect(messageSpeaker) {
         onDispose { messageSpeaker.release() }
     }
-    val recap = state.sessionRecap?.takeIf {
-        it.sessionId == state.settings.sessionId && it.endpoint == state.settings.apiBase
-    }?.text?.takeIf { it.isNotBlank() }
+    val recap = state.currentChatRecap()
     var recapCollapsed by rememberSaveable(state.settings.apiBase, state.settings.sessionId) { mutableStateOf(true) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, state.settings.apiBase, state.settings.sessionId) {
@@ -1823,6 +1821,8 @@ private fun ChatConversation(
                 voiceLocked = voiceLocked,
                 voicePhase = holdPhase.name,
                 voiceLockProgress = lockProgress,
+                recapCollapsed = recapCollapsed,
+                onToggleRecap = { recapCollapsed = !recapCollapsed },
                 timeline = timeline,
                 chrome = FlutterChatChrome(showSessionMenu, openNavigation != null, search) { name, value ->
                     when (name) {
@@ -3972,6 +3972,21 @@ private fun ApprovalCard(
     }
 }
 
+internal fun processTimelineLabel(
+    steps: List<ChatBubble>,
+    isResponding: Boolean,
+    liveSummary: String?,
+    collabLabel: String?,
+): String = when {
+    liveSummary != null -> liveSummary
+    collabLabel != null -> collabLabel
+    steps.all { it.role == "compact" } && steps.any { it.streaming } -> "压缩中"
+    steps.all { it.role == "compact" } -> "上下文压缩"
+    steps.all(::isTurnStatusPlaceholder) -> "正在思考"
+    isResponding && steps.any { !it.toolDone && it.role == "tool" } -> "执行中"
+    else -> "思考了 ${steps.count { !isTurnStatusPlaceholder(it) }} 步"
+}
+
 @Composable
 internal fun ProcessTimeline(
     steps: List<ChatBubble>,
@@ -4008,15 +4023,7 @@ internal fun ProcessTimeline(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                when {
-                    liveSummary != null -> liveSummary
-                    collabLabel != null -> collabLabel
-                    steps.all { it.role == "compact" } && steps.any { it.streaming } -> "压缩中"
-                    steps.all { it.role == "compact" } -> "上下文压缩"
-                    steps.all(::isTurnStatusPlaceholder) -> "正在思考"
-                    isResponding && steps.any { !it.toolDone && it.role == "tool" } -> "执行中"
-                    else -> "思考了 ${steps.count { !isTurnStatusPlaceholder(it) }} 步"
-                },
+                processTimelineLabel(steps, isResponding, liveSummary, collabLabel),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelMedium,
