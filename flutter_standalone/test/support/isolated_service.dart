@@ -45,6 +45,8 @@ class IsolatedService {
   final pluginRows = <String, Json>{};
   Json config = {'enabled': true, 'labels': [], 'secret_key': 'fixture-secret'};
   int configurationVersion = 1;
+  String? configurationEtag;
+  Uri? managementRedirect;
   final fullHistoryOffsets = <int>[];
   final calls = <String>[];
   final chatIds = <String>[];
@@ -108,6 +110,12 @@ class IsolatedService {
       return;
     }
     final path = request.uri.pathSegments.skip(2).toList();
+    if (managementRedirect case final Uri redirect
+        when request.method == 'POST' && path.firstOrNull == 'plugins') {
+      await request.response
+          .redirect(redirect, status: HttpStatus.temporaryRedirect);
+      return;
+    }
     if (path.isEmpty) {
       await _json(request, {}, 404);
       return;
@@ -208,8 +216,8 @@ class IsolatedService {
           ],
         });
       case 'config' when request.method == 'GET':
-        request.response.headers
-            .set(HttpHeaders.etagHeader, '"cfg-$configurationVersion"');
+        request.response.headers.set(HttpHeaders.etagHeader,
+            configurationEtag ?? '"cfg-$configurationVersion"');
         await _json(request, {
           'client': {...config, 'secret_key': 'redacted'}
         });

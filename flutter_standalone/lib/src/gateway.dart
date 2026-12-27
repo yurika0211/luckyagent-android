@@ -173,8 +173,12 @@ class Gateway {
     return RuntimeConfig(responses[0], responses[1], version);
   }
 
-  Future<Json> changeRuntimeConfig(Json patch) =>
-      _request('PATCH', ['config'], body: patch);
+  Future<Json> changeRuntimeConfig(Json patch) {
+    if (RuntimeConfig.strongVersion(patch['if_match']) == null) {
+      throw const GatewayException('配置版本无效，请刷新后重新编辑');
+    }
+    return _request('PATCH', ['config'], body: patch);
+  }
 
   Future<void> reloadConfig() async {
     await _request('POST', ['config', 'reload'], body: const {});
@@ -182,14 +186,42 @@ class Gateway {
 
   Future<Json> plugins() => _request('GET', ['plugins']);
 
+  static String pluginState(Json plugin) => jsonEncode([
+        for (final field in [
+          'name',
+          'source',
+          'ref',
+          'subdir',
+          'revision',
+          'version',
+          'digest',
+          'installed_at',
+          'enabled',
+          'trusted',
+          'requires_trust'
+        ])
+          plugin[field],
+      ]);
+
+  Future<void> verifyPluginState(String name, String expected) async {
+    final matches = objects((await plugins())['plugins'])
+        .where((plugin) => plugin['name'] == name)
+        .toList(growable: false);
+    if (matches.length != 1 || pluginState(matches.single) != expected) {
+      throw const GatewayException('插件状态已变化，请先刷新');
+    }
+  }
+
   Future<Json> changePlugin(String action, Json value) {
     const timeout = Duration(seconds: 110);
     final trusted = value['trust'] == true;
     if (action == 'install') {
+      final source = requiredString(value, 'source').trim();
+      if (source.isEmpty) throw const GatewayException('请输入插件来源');
       return _request('POST', ['plugins'],
           timeout: timeout,
           body: {
-            'source': requiredString(value, 'source').trim(),
+            'source': source,
             'ref': text(value['ref']) ?? '',
             'subdir': text(value['subdir']) ?? '',
             'trust': trusted,

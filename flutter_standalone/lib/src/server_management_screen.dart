@@ -7,6 +7,7 @@ import 'package:task_detail/config_editor.dart';
 import 'package:task_detail/management_page.dart';
 
 import 'client.dart';
+import 'gateway.dart';
 import 'models.dart';
 import 'reading_screen.dart';
 import 'runtime_config.dart';
@@ -150,14 +151,6 @@ class _PluginsScreenState extends State<PluginsScreen> {
 
   bool get _current => mounted && widget.workspace.active;
 
-  String _target(Json plugin) => jsonEncode([
-        plugin['source'],
-        plugin['ref'],
-        plugin['subdir'],
-        plugin['revision'],
-        plugin['version'],
-      ]);
-
   Json _row(Json plugin) {
     final name = requiredString(plugin, 'name');
     final enabled = plugin['enabled'] == true;
@@ -169,7 +162,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
       'group': '',
       'status': enabled ? '已启用' : '已停用',
       'created': text(plugin['installed_at']) ?? '',
-      'target': _target(plugin),
+      'target': Gateway.pluginState(plugin),
       'details': [
         if (version != null) '版本 $version',
         plugin['trusted'] == true ? '已授予执行信任' : '未授予执行信任',
@@ -211,12 +204,19 @@ class _PluginsScreenState extends State<PluginsScreen> {
           'install' || 'update' => object(jsonDecode(payload)),
           _ => {'id': payload},
         };
-        if (action == 'update') {
+        if (action != 'install') {
+          final name = requiredString(value, 'id');
           final target =
-              plugins.where((item) => item['name'] == value['id']).firstOrNull;
-          if (target == null || value['target'] != _target(target)) {
+              plugins.where((item) => item['name'] == name).firstOrNull;
+          if (target == null) {
             throw const GatewayException('插件状态已变化，请先刷新');
           }
+          final expected = Gateway.pluginState(target);
+          if (action == 'update' && value['target'] != expected) {
+            throw const GatewayException('插件状态已变化，请先刷新');
+          }
+          await gateway.verifyPluginState(name, expected);
+          if (!_current) return;
         }
         final result = await gateway.changePlugin(action, value);
         restart = result['runtime_restart_required'] == true;

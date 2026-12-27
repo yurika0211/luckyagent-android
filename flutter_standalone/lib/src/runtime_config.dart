@@ -47,8 +47,9 @@ class ConfigField {
 }
 
 class RuntimeConfig {
-  RuntimeConfig(Json schema, this.values, this.version)
-      : fields = {
+  RuntimeConfig(Json schema, this.values, String? version)
+      : version = strongVersion(version),
+        fields = {
           for (final entry
               in objects(schema['fields']).map(ConfigField.fromJson))
             entry.path: entry,
@@ -60,8 +61,19 @@ class RuntimeConfig {
   final Json values;
   final String? version;
 
-  RuntimeConfig updated(Json values, String version) => RuntimeConfig._(
-      fields, values, version.startsWith('"') ? version : '"$version"');
+  static String? strongVersion(Object? value) {
+    if (value is! String) return null;
+    final version = value.trim();
+    return version != '"*"' && RegExp(r'^"[!#-~]+"$').hasMatch(version)
+        ? version
+        : null;
+  }
+
+  RuntimeConfig updated(Json values, String version) {
+    final raw = version.trim();
+    final tag = raw.startsWith('"') ? raw : '"$raw"';
+    return RuntimeConfig._(fields, values, strongVersion(tag));
+  }
 
   Object? fieldValue(String path) {
     var value = values as Object?;

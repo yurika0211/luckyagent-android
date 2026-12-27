@@ -515,4 +515,64 @@ void main() {
         objects((await right.plugins())['plugins']).single['enabled'], isFalse);
     expect(second.calls.where((call) => call.startsWith('POST')), isEmpty);
   });
+
+  test('configuration writes require a strong version from their computer',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'version');
+    addTearDown(() async {
+      api.close();
+      await service.close();
+    });
+    for (final tag in ['*', '"*"', 'W/"cfg-1"']) {
+      service.configurationEtag = tag;
+      final snapshot = await api.runtimeConfig();
+      expect(snapshot.version, isNull);
+      expect(() => snapshot.patch({'client.enabled': 'false'}, preview: false),
+          throwsA(isA<GatewayException>()));
+      expect(() => api.changeRuntimeConfig({'if_match': tag, 'patch': {}}),
+          throwsA(isA<GatewayException>()));
+    }
+    expect(service.calls.where((call) => call.startsWith('PATCH ')), isEmpty);
+  });
+
+  test('a changed plugin revision requires a fresh confirmation', () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'plugin-revision');
+    addTearDown(() async {
+      api.close();
+      await service.close();
+    });
+    service.pluginRows['fixture'] = {
+      'name': 'fixture',
+      'digest': 'first',
+      'enabled': false,
+      'trusted': false,
+    };
+    final old = objects((await api.plugins())['plugins']).single;
+    final state = Gateway.pluginState(old);
+    await api.verifyPluginState('fixture', state);
+    service.pluginRows['fixture']!['digest'] = 'new';
+    await expectLater(api.verifyPluginState('fixture', state),
+        throwsA(isA<GatewayException>()));
+    expect(service.calls.where((call) => call.startsWith('POST ')), isEmpty);
+  });
+
+  test('a redirected plugin write never leaves the selected computer',
+      () async {
+    final service = await IsolatedService.open();
+    final other = await IsolatedService.open();
+    final api = gateway(service, 'plugin-redirect');
+    addTearDown(() async {
+      api.close();
+      await service.close();
+      await other.close();
+    });
+    service.managementRedirect = other.address.resolve('/api/v1/plugins');
+    await expectLater(
+        api.changePlugin('install', {'source': 'synthetic-fixture'}),
+        throwsA(isA<GatewayException>()));
+    expect(service.calls, contains('POST /api/v1/plugins'));
+    expect(other.calls, isEmpty);
+  });
 }
