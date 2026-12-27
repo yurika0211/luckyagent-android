@@ -70,8 +70,7 @@ internal class LegacyAndroidData(private val context: Context) {
             override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
                 require(name == PREFS)
                 return object : SharedPreferences by existing {
-                    override fun edit(): SharedPreferences.Editor =
-                        throw IllegalStateException("Legacy preferences are read-only")
+                    override fun edit(): SharedPreferences.Editor = ReadOnlyPreferencesEditor
                 }
             }
         }
@@ -80,6 +79,22 @@ internal class LegacyAndroidData(private val context: Context) {
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
+    }
+
+    // Tink acquires an editor when opening its existing keysets.
+    private object ReadOnlyPreferencesEditor : SharedPreferences.Editor {
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor = reject()
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = reject()
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor = reject()
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor = reject()
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = reject()
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = reject()
+        override fun remove(key: String?): SharedPreferences.Editor = reject()
+        override fun clear(): SharedPreferences.Editor = reject()
+        override fun commit(): Boolean = reject()
+        override fun apply(): Unit = reject()
+
+        private fun reject(): Nothing = throw IllegalStateException("Legacy preferences are read-only")
     }
 
     private data class Endpoint(
