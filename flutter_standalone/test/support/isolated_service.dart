@@ -57,6 +57,7 @@ class IsolatedService {
   final chatAttempts = <String>[];
   final stops = <String>[];
   final cancelTargets = <String?>[];
+  final otherRuns = <String, List<Json>>{};
   final decisions = <String>[];
   final reconnectCursors = <String>[];
   final _journal = <String, List<Json>>{};
@@ -196,6 +197,7 @@ class IsolatedService {
         await _json(request, {'id': session, 'title': title}, 201);
       case 'sessions' when path.length == 3 && path.last == 'activity':
         final run = _running[path[1]];
+        final extra = [...?otherRuns[path[1]]];
         final delay = delayActivity;
         delayActivity = null;
         await delay?.future;
@@ -203,6 +205,7 @@ class IsolatedService {
           'session_id': path[1],
           'runs': [
             if (run != null) {'run_id': run.run, 'state': 'running'},
+            ...extra,
           ],
         });
       case 'sessions' when path.length == 2:
@@ -490,6 +493,7 @@ class IsolatedService {
         stops.add(session);
         final target = text(frame['run_id']);
         cancelTargets.add(target);
+        otherRuns[session]?.removeWhere((row) => row['run_id'] == target);
         final run = _running[session];
         if (run != null && (target == null || target == run.run)) {
           _running.remove(session);

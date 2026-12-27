@@ -65,6 +65,7 @@ class Conversation extends ChangeNotifier {
   String? _liveRun;
   String? _submittedOnSocket;
   (String, String)? _stopIssued;
+  final _externalStops = <String, Timer>{};
   int? _turnBaseline;
   String? _approvalError;
   int _approvalRevision = 0;
@@ -89,9 +90,9 @@ class Conversation extends ChangeNotifier {
   bool get approvalError => _approvalError != null;
   bool get waitingForReconciliation =>
       _active != null && (_liveRun == null || link != LinkState.online);
-  bool get canStop =>
-      activity.isNotEmpty ||
+  bool get canStopLocal =>
       pending.any((item) => item.state != SendState.failed);
+  bool get canStop => activity.isNotEmpty || canStopLocal;
 
   String get computerId => gateway.computer.id;
   String get draft => _record.draft;
@@ -183,6 +184,10 @@ class Conversation extends ChangeNotifier {
     _retry?.cancel();
     _replayDeadline?.cancel();
     _stopIssued = null;
+    for (final timeout in _externalStops.values) {
+      timeout.cancel();
+    }
+    _externalStops.clear();
     final socket = _socket;
     final inbound = _inbound;
     _socket = null;
@@ -398,6 +403,7 @@ class Conversation extends ChangeNotifier {
   Future<void> stop() async {
     await _serialize(() async {
       await _load();
+      if (!canStopLocal) return;
       await _save(
           updateOutbox: (items) => [
                 for (final item in items)
@@ -407,15 +413,65 @@ class Conversation extends ChangeNotifier {
                     _ => item,
                   },
               ]);
-      if (_active != null) {
-        _sendStop();
-        return;
-      }
-      for (final item in activity) {
-        final run = text(item['run_id']);
-        if (run != null) _sendCancel('cancel-${const Uuid().v4()}', run);
-      }
+      _sendStop();
     });
+  }
+
+  // A run discovered via /activity may belong to another client. Never infer
+  // its target from the position of a row or the absence of a local outbox.
+  bool _currentRun(Json row, String id) =>
+      _enabled &&
+      !_closed &&
+      _activityReady &&
+      link == LinkState.online &&
+      _socket?.readyState == WebSocket.open &&
+      (_active == null ||
+          (_liveRun != null && _liveRun != id && _active?.id != id)) &&
+      id.trim().isNotEmpty &&
+      id == id.trim() &&
+      const {'queued', 'running'}.contains(row['state']) &&
+      identical(
+          activity.where((item) => item['run_id'] == id).singleOrNull, row);
+
+  bool stoppingRun(Json row) => _externalStops.containsKey(row['run_id']);
+
+  bool canStopRun(Json row) =>
+      !stoppingRun(row) && _currentRun(row, text(row['run_id']) ?? '');
+
+  Future<void> stopRun(Json row) async {
+    const stale = GatewayException('运行状态已变化，请刷新后重新选择');
+    final id = text(row['run_id']);
+    if (id == null || !canStopRun(row)) throw stale;
+    final generation = _generation;
+    final deadline = Timer(const Duration(seconds: 30), () {
+      _externalStops.remove(id);
+      error = '停止回执未到，请刷新后核对';
+      _changed();
+    });
+    _externalStops[id] = deadline;
+    _changed();
+    try {
+      // Do not block incoming completions during the lookup. Process all
+      // queued events before checking the captured row and sending the frame.
+      final runs = await gateway.activity(sessionId);
+      final target = runs.where((run) => run['run_id'] == id).singleOrNull;
+      await _serialize(() async {
+        if (!_isCurrent(generation) ||
+            !identical(_externalStops[id], deadline) ||
+            !_currentRun(row, id) ||
+            target == null ||
+            !const {'queued', 'running'}.contains(target['state'])) {
+          throw stale;
+        }
+        if (!_sendCancel('cancel-${const Uuid().v4()}', id)) throw stale;
+      });
+    } catch (_) {
+      if (identical(_externalStops[id], deadline)) {
+        _externalStops.remove(id)?.cancel();
+        _changed();
+      }
+      rethrow;
+    }
   }
 
   bool _sendCancel(String id, String run) {
@@ -752,6 +808,7 @@ class Conversation extends ChangeNotifier {
   }
 
   void _removeActivity(String run) {
+    _externalStops.remove(run)?.cancel();
     _activityRevision++;
     activity = activity.where((item) => item['run_id'] != run).toList();
   }
@@ -905,6 +962,11 @@ class Conversation extends ChangeNotifier {
             return false;
           }
           activity = runs;
+          _externalStops.removeWhere((id, timeout) {
+            if (runs.any((run) => run['run_id'] == id)) return false;
+            timeout.cancel();
+            return true;
+          });
           _activityReady = true;
           _sendStop();
           return true;

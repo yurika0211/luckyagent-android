@@ -287,8 +287,16 @@ class Gateway {
     }
   }
 
-  Future<List<Json>> activity(String session) async => objects(
-      (await _request('GET', ['sessions', session, 'activity']))['runs']);
+  Future<List<Json>> activity(String session) async {
+    final response = await _request('GET', ['sessions', session, 'activity']);
+    final runs = objects(response['runs']);
+    bool foreign(Json value) =>
+        value['session_id'] != null && value['session_id'] != session;
+    if (foreign(response) || runs.any(foreign)) {
+      throw const GatewayException('活动状态与当前会话不匹配');
+    }
+    return runs;
+  }
 
   Future<List<Approval>> approvals() async =>
       objects((await _request('GET', ['approvals']))['approvals'])

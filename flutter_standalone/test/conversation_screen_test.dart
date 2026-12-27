@@ -10,7 +10,68 @@ import 'package:task_detail/chat_history.dart';
 
 import 'support/isolated_service.dart';
 
+class _ExternalRuns extends Conversation {
+  _ExternalRuns(Gateway gateway)
+      : super(gateway, MemoryConversations(), 'shared') {
+    activity = [
+      {'run_id': 'keep', 'state': 'running'},
+      {'run_id': 'chosen', 'state': 'queued'},
+    ];
+  }
+
+  final selected = <String>[];
+
+  @override
+  bool canStopRun(Json row) => activity.contains(row);
+
+  @override
+  Future<void> stopRun(Json row) async {
+    selected.add(row['run_id'] as String);
+  }
+}
+
 void main() {
+  testWidgets('a narrow chat explicitly confirms just one external run',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final api = Gateway(Computer(
+      id: 'test',
+      address: Uri.parse('http://127.0.0.1:1'),
+      key: 'fixture',
+      bearer: false,
+    ));
+    final conversation = _ExternalRuns(api);
+    addTearDown(() {
+      conversation.dispose();
+      api.close();
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      theme: cloverTheme(const {}),
+      home: ConversationScreen(title: '共享会话', conversation: conversation),
+    ));
+    await tester.pump();
+    expect(find.byTooltip('停止'), findsNothing);
+    expect(find.byTooltip('停止运行 keep'), findsOneWidget);
+    final button = find.byTooltip('停止运行 chosen');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('运行 ID  chosen'), findsOneWidget);
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    expect(conversation.selected, isEmpty);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('停止运行'));
+    await tester.pumpAndSettle();
+    expect(conversation.selected, ['chosen']);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
       'the independent conversation uses shared history and reopens its draft',
       (tester) async {

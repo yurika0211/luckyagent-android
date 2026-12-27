@@ -875,6 +875,58 @@ class _ConversationScreenState extends State<ConversationScreen> {
             : const JsonEncoder.withIndent('  ').convert(arguments ?? fields));
   }
 
+  Future<void> _confirmStopRun(Json run) async {
+    final target = conversation;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('停止这次运行？'),
+        content:
+            Text("${widget.title}\n运行 ID  ${run['run_id']}\n其他运行和待发消息会保留。"),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('返回'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('停止运行'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || !identical(target, conversation)) {
+      return;
+    }
+    await _attempt(context, () => target.stopRun(run));
+  }
+
+  Widget _activityRow(Json run) {
+    final id = text(run['run_id']);
+    final stopping = conversation.stoppingRun(run);
+    return ListTile(
+      dense: true,
+      leading: const Icon(Icons.timelapse),
+      title: Text(stopping
+          ? '正在停止'
+          : run['state'] == 'queued'
+              ? '等待执行'
+              : '运行中'),
+      subtitle: id == null
+          ? null
+          : Text(id, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: conversation.canStopRun(run)
+          ? IconButton(
+              tooltip: '停止运行 $id',
+              onPressed: () => _confirmStopRun(run),
+              icon: const Icon(Icons.stop_circle_outlined),
+            )
+          : const Icon(Icons.chevron_right),
+      onTap: id == null ? null : () => _showRun(context, run),
+    );
+  }
+
   void _showRun(BuildContext context, Json run) {
     final runId = text(run['run_id']);
     if (runId == null) return;
@@ -977,7 +1029,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       maxLines: 5,
                     ),
                   ),
-                  if (conversation.canStop)
+                  if (conversation.canStopLocal)
                     IconButton(
                       tooltip: '停止',
                       onPressed: () => _attempt(context, conversation.stop),
@@ -1046,6 +1098,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     conversation.history, conversation.gateway,
                     updates: updates);
               }
+              final runs = conversation.activity;
               final transientPreviews = <String, OpenUiPreview>{
                 if (livePreviews[conversation.activeRequestId]
                     case final OpenUiPreview live)
@@ -1123,12 +1176,15 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 children: [
                   if (conversation.waitingForReconciliation)
                     const ListTile(dense: true, title: Text('等待电脑确认，刷新可核对历史')),
-                  for (final run in conversation.activity)
-                    ListTile(
-                      leading: const Icon(Icons.timelapse),
-                      title: Text(run['state'] == 'queued' ? '等待执行' : '运行中'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _showRun(context, run),
+                  if (runs.isNotEmpty)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 144),
+                      child: ListView.builder(
+                        primary: false,
+                        shrinkWrap: true,
+                        itemCount: runs.length,
+                        itemBuilder: (_, index) => _activityRow(runs[index]),
+                      ),
                     ),
                   Expanded(
                     child: Stack(

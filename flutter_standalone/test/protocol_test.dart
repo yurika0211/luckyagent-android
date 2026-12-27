@@ -308,6 +308,137 @@ void main() {
         SendState.cancelled);
   });
 
+  test('stop requires a selected external run and preserves its neighbour',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'external');
+    final session = await api.createSession('两个运行');
+    service.seedRunning(session.id, 'other-request', 'keep');
+    service.otherRuns[session.id] = [
+      {'run_id': 'selected', 'state': 'queued'}
+    ];
+    final conversation = Conversation(api, MemoryConversations(), session.id)
+      ..enable();
+    final delay = Completer<void>();
+    addTearDown(() async {
+      if (!delay.isCompleted) delay.complete();
+      conversation.dispose();
+      api.close();
+      await service.close();
+    });
+
+    await until(() => conversation.activity.length == 2);
+    final selected = conversation.activity.last;
+    expect(conversation.canStopLocal, isFalse);
+    expect(conversation.canStopRun(selected), isTrue);
+    await conversation.stop();
+    expect(service.cancelTargets, isEmpty);
+    await conversation.enqueue('保留待发');
+    expect(conversation.canStopLocal, isTrue);
+    service.delayActivity = delay;
+    final pending = conversation.stopRun(selected);
+    await until(() => service.delayActivity == null);
+    expect(conversation.stoppingRun(selected), isTrue);
+    await expectLater(
+        conversation.stopRun(selected), throwsA(isA<GatewayException>()));
+    delay.complete();
+    await pending;
+    await until(() => conversation.activity.length == 1);
+    expect(conversation.activity.single['run_id'], 'keep');
+    expect(conversation.pending.single.message, '保留待发');
+    expect((await api.activity(session.id)).single['run_id'], 'keep');
+    expect(service.stops, [session.id]);
+    expect(service.cancelTargets, ['selected']);
+    expect(service.chatAttempts, isEmpty);
+    await expectLater(
+        conversation.stopRun(selected), throwsA(isA<GatewayException>()));
+    await conversation.stop();
+    expect(conversation.pending, isEmpty);
+    expect(service.cancelTargets, ['selected']);
+  });
+
+  test(
+      'external stops reject stale, ambiguous or foreign targets and a late lookup',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'pinned');
+    final session = await api.createSession('归属校验');
+    final run = <String, Object?>{'run_id': 'chosen', 'state': 'running'};
+    service.otherRuns[session.id] = [run];
+    final conversation = Conversation(api, MemoryConversations(), session.id)
+      ..enable();
+    final delay = Completer<void>();
+    addTearDown(() async {
+      if (!delay.isCompleted) delay.complete();
+      conversation.dispose();
+      api.close();
+      await service.close();
+    });
+
+    await until(() => conversation.activity.isNotEmpty);
+    final row = conversation.activity.single;
+    final rejected = throwsA(isA<GatewayException>());
+    await expectLater(conversation.stopRun({...row}), rejected);
+    for (final rows in <List<Json>>[
+      [],
+      [run, run],
+      [
+        {...run, 'state': 'completed'}
+      ],
+      [
+        {...run, 'session_id': 'unrelated'}
+      ],
+    ]) {
+      service.otherRuns[session.id] = rows;
+      await expectLater(conversation.stopRun(row), rejected);
+      expect(conversation.stoppingRun(row), isFalse);
+    }
+
+    service.otherRuns[session.id] = [run];
+    service.delayActivity = delay;
+    final pending = conversation.stopRun(row);
+    await until(() => service.delayActivity == null);
+    conversation.disable();
+    delay.complete();
+    await expectLater(pending, rejected);
+    expect(service.stops, isEmpty);
+    expect((await api.activity(session.id)).single['run_id'], 'chosen');
+  });
+
+  test('an external stop leaves an active local request and approval intact',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'mixed');
+    final session = await api.createSession('本地和外部');
+    final conversation = Conversation(api, MemoryConversations(), session.id)
+      ..enable();
+    addTearDown(() async {
+      conversation.dispose();
+      api.close();
+      await service.close();
+    });
+    service.requireApproval = true;
+    await conversation.enqueue('等待本机审批');
+    await until(() => conversation.approvals.isNotEmpty);
+    service.otherRuns[session.id] = [
+      {'run_id': 'outside', 'state': 'running'}
+    ];
+    await conversation.refresh();
+    final local = conversation.activity.first;
+    expect(conversation.canStopRun(local), isFalse);
+    await expectLater(
+        conversation.stopRun(local), throwsA(isA<GatewayException>()));
+    await conversation.stopRun(conversation.activity.last);
+    await until(() => conversation.activity.length == 1);
+    expect(service.cancelTargets, ['outside']);
+    expect(conversation.pending.single.id, service.chatIds.single);
+    expect(conversation.activity.single['run_id'], local['run_id']);
+    expect(conversation.approvals, hasLength(1));
+    await conversation.stop();
+    await until(() => conversation.pending.isEmpty);
+    expect(service.cancelTargets, ['outside', local['run_id']]);
+  });
+
   test('a stale activity snapshot cannot stall the next send', () async {
     final service = await IsolatedService.open();
     final api = gateway(service, 'activity');
@@ -394,8 +525,12 @@ void main() {
       ],
     });
     conversation.enable();
-    await until(
-        () => !conversation.historyBusy && conversation.history.isNotEmpty);
+    // Both opening and the WS handshake refresh history. Wait for the latter
+    // before growing the server tail, so only the reader can observe it.
+    await until(() =>
+        conversation.link == LinkState.online &&
+        !conversation.historyBusy &&
+        conversation.history.isNotEmpty);
     final preview = conversation.history.single;
     expect(preview.preview, isTrue);
     expect(preview.body.length, lessThan(original.length));
