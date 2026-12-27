@@ -183,6 +183,8 @@ class Workspace extends ChangeNotifier {
   List<Session> sessions = const [];
   Conversation? selected;
 
+  bool get active => _active && !_closed;
+
   void _changed() {
     if (!_closed) notifyListeners();
   }
