@@ -30,6 +30,30 @@ class InboundFrameTest {
     }
 
     @Test
+    fun oversizedErrorUsesOnlyEnvelopeIdAndDirectReplayFlag() {
+        val body = "x".repeat(LuckyAgentWsClient.MAX_INBOUND_MESSAGE_CHARS)
+        val frame = """{"data":{"event_id":"nested","rows":[{"id":"wrong"}],"body":"$body","replay":true},"event_id":"outer"}"""
+        val error = LuckyAgentWsClient.oversizedEnvelope(frame)
+        assertEquals("error", error.type)
+        assertEquals("outer", error.eventId)
+        assertEquals(kotlinx.serialization.json.JsonPrimitive(true),
+            (error.data as kotlinx.serialization.json.JsonObject)["replay"])
+        val fallback = """{"data":{"deeper":{"replay":true,"id":"bad"},"quoted":"\"id\":\"bad\""},"id":"outer"}"""
+        assertEquals("outer", LuckyAgentWsClient.inboundEventCursor(fallback))
+        assertEquals(null, LuckyAgentWsClient.oversizedEnvelope(fallback).data)
+    }
+
+    @Test
+    fun unusableHeadersCannotAdvanceTheCursor() {
+        for (frame in listOf(
+            """{"id":null,"data":{"id":"bad"}}""",
+            """{"id":"truncated","data":[{}""",
+            """{"event_id":"${"x".repeat(513)}"}""",
+            """{"event_id":" ","data":{"event_id":"not-a-cursor"}}""",
+        )) assertEquals("", LuckyAgentWsClient.inboundEventCursor(frame))
+    }
+
+    @Test
     fun oversizedNoticeIsMarkedAndDoesNotSliceSurrogates() {
         val notice = LuckyAgentWsClient.oversizedFrameNotice(8_000_001)
         assertTrue(notice.startsWith("{"))
