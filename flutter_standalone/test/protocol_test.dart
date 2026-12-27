@@ -364,4 +364,98 @@ void main() {
     await request;
     expect(conversation.approvals, isEmpty);
   });
+
+  test('reads only the captured message after the history tail grows',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'reading');
+    final session = await api.createSession('原文');
+    final conversation = Conversation(api, MemoryConversations(), session.id);
+    final gate = Completer<void>();
+    addTearDown(() async {
+      if (!gate.isCompleted) gate.complete();
+      conversation.dispose();
+      api.close();
+      await service.close();
+    });
+    service.previewHistory = true;
+    final original = List.filled(2000, '| 第一列 | 第二列 |').join('\n');
+    final messages = service.messages[session.id]!;
+    messages.add({
+      'id': 'selected',
+      'role': 'assistant',
+      'content': original,
+      'tool_calls': [
+        {
+          'function': {'name': 'inspect', 'arguments': '{"table":"synthetic"}'}
+        },
+      ],
+    });
+    conversation.enable();
+    await until(
+        () => !conversation.historyBusy && conversation.history.isNotEmpty);
+    final preview = conversation.history.single;
+    expect(preview.preview, isTrue);
+    expect(preview.body.length, lessThan(original.length));
+    messages.add({'id': 'newer', 'role': 'assistant', 'content': '后到消息'});
+    final full = await conversation.readFullMessage(preview);
+    expect(full.stableId, 'selected');
+    expect(full.body, original);
+    expect(object(full.toolCalls.single['function'])['arguments'],
+        '{"table":"synthetic"}');
+    expect(service.fullHistoryOffsets, [0, 1]);
+    expect(conversation.history.single, same(preview));
+
+    service.delayFullHistory = gate;
+    final late = conversation.readFullMessage(preview);
+    final checked = expectLater(late, throwsA(isA<GatewayException>()));
+    await until(() => service.delayFullHistory == null);
+    conversation.disable();
+    gate.complete();
+    await checked;
+  });
+
+  test('task detail, progress, and cancel stay with their original computer',
+      () async {
+    final first = await IsolatedService.open();
+    final second = await IsolatedService.open();
+    final left = gateway(first, 'left-tasks');
+    final right = gateway(second, 'right-tasks');
+    addTearDown(() async {
+      left.close();
+      right.close();
+      await first.close();
+      await second.close();
+    });
+    first.taskRows['same'] = {
+      'id': 'same',
+      'description': '电脑甲',
+      'status': 'running',
+      'execution_session_id': '甲的执行会话',
+    };
+    first.taskRows['unrelated'] = {
+      'id': 'unrelated',
+      'description': '其他任务',
+      'status': 'running',
+    };
+    second.taskRows['same'] = {
+      'id': 'same',
+      'description': '电脑乙',
+      'status': 'running',
+    };
+
+    expect((await left.tasks()).map((task) => task.id), ['same', 'unrelated']);
+    final detail = await left.taskDetails('same');
+    expect(detail.tree.task.title, '电脑甲');
+    expect(detail.tree.task.executionSession, '甲的执行会话');
+    expect(detail.tree.progress, 0.5);
+    expect(detail.events.single['type'], 'running');
+
+    await left.cancelTask('same');
+    expect((await left.taskDetails('same')).tree.task.status, 'cancelled');
+    expect((await left.taskDetails('unrelated')).tree.task.status, 'running');
+    expect((await right.taskDetails('same')).tree.task.title, '电脑乙');
+    expect((await right.taskDetails('same')).tree.task.status, 'running');
+    expect(second.calls.where((call) => call.startsWith('POST ')), isEmpty);
+  });
 }

@@ -13,7 +13,9 @@ import 'client.dart';
 import 'conversation.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'reading_screen.dart';
 import 'storage.dart' show SendState;
+import 'tasks_screen.dart';
 
 Future<void> _attempt(
     BuildContext context, Future<void> Function() action) async {
@@ -238,6 +240,15 @@ class SessionsScreen extends StatelessWidget {
           title: const Text('会话'),
           actions: [
             IconButton(
+              tooltip: '任务',
+              icon: const Icon(Icons.checklist_outlined),
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                    builder: (_) =>
+                        TasksScreen(workspace: workspace, openSession: _open)),
+              ),
+            ),
+            IconButton(
               tooltip: '定时任务',
               icon: const Icon(Icons.schedule),
               onPressed: () => Navigator.of(context).push<void>(
@@ -344,7 +355,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Widget _row(BuildContext context, String role, String body,
-      {Key? key, bool preview = false, bool failed = false}) {
+      {Key? key,
+      bool preview = false,
+      bool failed = false,
+      VoidCallback? open}) {
     final theme = Theme.of(context);
     return Align(
       key: key,
@@ -364,6 +378,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   ChatMarkdown(body, style: theme.textTheme.bodyMedium!),
+                  if (open != null)
+                    TextButton(onPressed: open, child: const Text('读取原文')),
                   if (preview) Text('预览', style: theme.textTheme.labelSmall),
                   if (failed) Text('处理失败', style: theme.textTheme.labelSmall),
                 ],
@@ -373,6 +389,37 @@ class _ConversationScreenState extends State<ConversationScreen> {
         ),
       ),
     );
+  }
+
+  String _bodyPreview(String body) =>
+      body.length > 3000 ? String.fromCharCodes(body.runes.take(3000)) : body;
+
+  void _readMessage(Message preview) {
+    Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => ReadingScreen(
+        title: preview.role == 'tool' ? '工具原文' : '消息原文',
+        load: () async {
+          final message = await conversation.readFullMessage(preview);
+          return [
+            if (message.body.isNotEmpty)
+              ReadingSection(message.toolName ?? '正文', message.body),
+            for (final call in message.toolCalls) _toolArguments(call),
+          ];
+        },
+      ),
+    ));
+  }
+
+  ReadingSection _toolArguments(Json call) {
+    final function = call['function'];
+    final fields = function is Json ? function : call;
+    final name = text(fields['name']) ?? '工具参数';
+    final arguments = fields['arguments'];
+    return ReadingSection(
+        name,
+        arguments is String
+            ? arguments
+            : const JsonEncoder.withIndent('  ').convert(arguments ?? fields));
   }
 
   void _showRun(BuildContext context, Json run) {
@@ -423,10 +470,23 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 child: const Text('加载更早消息'),
               ),
             for (final message in conversation.history)
-              if ((message.role == 'user' || message.role == 'assistant') &&
+              if (message.role == 'tool' ||
+                  (message.body.isEmpty && message.toolCalls.isNotEmpty))
+                ListTile(
+                  dense: true,
+                  title: Text(message.toolName ??
+                      (message.role == 'tool' ? '工具结果' : '工具参数')),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _readMessage(message),
+                )
+              else if ((message.role == 'user' ||
+                      message.role == 'assistant') &&
                   message.body.isNotEmpty)
-                _row(context, message.role, message.body,
-                    preview: message.preview,
+                _row(context, message.role, _bodyPreview(message.body),
+                    preview: message.preview || message.body.length > 3000,
+                    open: message.opensReader
+                        ? () => _readMessage(message)
+                        : null,
                     key: ValueKey(
                         message.stableId ?? 'history-${message.position}')),
             for (final turn in conversation.finished) ...[
