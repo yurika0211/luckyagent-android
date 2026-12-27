@@ -21,7 +21,13 @@ class CronWatchWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? LuckyAgentApp ?: return Result.failure()
         val settings = app.container.settingsRepository.awaitSettingsOrNull() ?: return Result.failure()
-        if (!settings.notifyOnCron || settings.connectionMode == "standalone") return Result.success()
+        fun current(): Boolean {
+            val now = app.container.settingsRepository.snapshot()
+            return now.notifyOnCron && now.connectionMode != "standalone" &&
+                now.connectionMode == settings.connectionMode && now.activeRuntimeEndpointId == settings.activeRuntimeEndpointId &&
+                now.apiBase == settings.apiBase && now.apiKey == settings.apiKey && now.useBearer == settings.useBearer
+        }
+        if (!current()) return Result.success()
         val prefs = applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val deviceId = prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString().also {
             prefs.edit().putString(KEY_DEVICE_ID, it).apply()
@@ -39,7 +45,8 @@ class CronWatchWorker(
             cursorAt = cursorAt ?: if (registered) null else Instant.now().toString(),
             cursorExecutionId = cursorExecutionId,
         )
-        val serverDevice = app.container.api.registerCronDevice(registration).getOrElse { return Result.retry() }
+        val serverDevice = app.container.api.registerCronDevice(registration, settings).getOrElse { return Result.retry() }
+        if (!current()) return Result.success()
         if (!registered) prefs.edit().putBoolean(KEY_REGISTERED, true).apply()
         if (!cursorAt.isNullOrBlank() && !cursorExecutionId.isNullOrBlank()) {
             // Keep the local tuple for a backend reset or a fresh process. The
@@ -53,7 +60,8 @@ class CronWatchWorker(
         // A disabled permission/channel means no notification was shown. Keep
         // the account delivery pending so a later capability change can show it.
         if (!capability.notificationsEnabled || !capability.channelEnabled) {
-            val jobs = app.container.api.listCronJobs().getOrElse { return Result.retry() }.jobs
+            val jobs = app.container.api.listCronJobs(settings).getOrElse { return Result.retry() }.jobs
+            if (!current()) return Result.success()
             CronWatchWork.enqueue(applicationContext, jobs)
             return Result.success()
         }
@@ -64,13 +72,16 @@ class CronWatchWorker(
         // Posted ids survive an ACK failure so the retry does not post again.
         var posted = PostedCronNotifications.decode(prefs.getString(KEY_POSTED_EXECUTIONS, null))
         while (true) {
-            val pending = app.container.api.pendingCronResults(deviceId, limit = 10).getOrElse { return Result.retry() }
+            if (!current()) return Result.success()
+            val pending = app.container.api.pendingCronResults(deviceId, limit = 10, origin = settings).getOrElse { return Result.retry() }
+            if (!current()) return Result.success()
             if (pending.items.isEmpty()) break
             var lastAcked: CronPendingItem? = null
             val outcome = drainCronDeliveries(
                 items = pending.items,
                 alreadyPosted = posted.asSet(),
                 notify = { item ->
+                    if (!current()) return@drainCronDeliveries false
                     val failed = item.execution.status.equals("failed", ignoreCase = true)
                     val detail = item.execution.error.ifBlank { item.execution.result }
                     val name = item.task.name.ifBlank { item.task.id }
@@ -83,7 +94,7 @@ class CronWatchWorker(
                         executionId = item.execution.id,
                     )
                 },
-                ack = { item -> app.container.api.ackCronDelivery(item.delivery.id, deviceId).isSuccess },
+                ack = { item -> current() && app.container.api.ackCronDelivery(item.delivery.id, deviceId, settings).isSuccess },
                 onPosted = { item ->
                     posted = posted.remember(item.execution.id)
                     // Persist the post before starting its network acknowledgement.
@@ -93,6 +104,7 @@ class CronWatchWorker(
                     lastAcked = item
                 },
             )
+            if (!current()) return Result.success()
             lastAcked?.let { acked ->
                 prefs.edit()
                     .putString(KEY_CURSOR_AT, acked.execution.scheduledAt)
@@ -105,7 +117,8 @@ class CronWatchWorker(
                 CronDrainOutcome.ACK_FAILED -> return Result.retry()
             }
         }
-        val jobs = app.container.api.listCronJobs().getOrElse { return Result.retry() }.jobs
+        val jobs = app.container.api.listCronJobs(settings).getOrElse { return Result.retry() }.jobs
+        if (!current()) return Result.success()
         CronWatchWork.enqueue(applicationContext, jobs)
         return Result.success()
     }

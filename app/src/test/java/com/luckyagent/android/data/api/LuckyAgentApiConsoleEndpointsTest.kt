@@ -56,6 +56,7 @@ class LuckyAgentApiConsoleEndpointsTest {
     private lateinit var server: MockWebServer
     private lateinit var api: LuckyAgentApi
     private lateinit var origin: ClientSettings
+    private lateinit var repo: SettingsRepository
 
     @Before
     fun setUp() {
@@ -67,7 +68,7 @@ class LuckyAgentApiConsoleEndpointsTest {
                 .putBoolean("use_bearer", true)
                 .commit()
         }
-        val repo = SettingsRepository({ prefs }, CoroutineScope(Dispatchers.Unconfined + settingsJob))
+        repo = SettingsRepository({ prefs }, CoroutineScope(Dispatchers.Unconfined + settingsJob))
         runBlocking { repo.awaitReady() }
         api = LuckyAgentApi(repo)
         origin = repo.snapshot()
@@ -77,6 +78,39 @@ class LuckyAgentApiConsoleEndpointsTest {
     fun tearDown() {
         settingsJob.cancel()
         server.shutdown()
+    }
+
+    @Test
+    fun pendingDeliveryKeepsOriginalHostAndCredentialAfterSwitch() = runBlocking {
+        MockWebServer().use { other ->
+            other.start()
+            repo.update { it.copy(apiBase = other.url("/").toString(), apiKey = "other", useBearer = false) }
+            assertEquals("other", repo.snapshot().apiKey)
+            server.enqueue(MockResponse().setResponseCode(204))
+            other.enqueue(MockResponse().setBody("ok"))
+            api.ackCronDelivery("part/1", "device", origin).getOrThrow()
+            val original = requireNotNull(server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("/api/v1/cron/results/deliveries/part%2F1/ack", original.path)
+            assertEquals("Bearer secret-token", original.getHeader("Authorization"))
+            assertEquals(null, original.getHeader("X-API-Key"))
+            assertEquals(0, other.requestCount)
+            api.healthLive().getOrThrow()
+            val fresh = requireNotNull(other.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("other", fresh.getHeader("X-API-Key"))
+            assertEquals(null, fresh.getHeader("Authorization"))
+        }
+    }
+
+    @Test
+    fun legacyEndpointDoesNotForwardApiKeyOnRedirect() = runBlocking {
+        MockWebServer().use { other ->
+            other.start()
+            repo.update { it.copy(useBearer = false) }
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", other.url("/redirected")))
+            other.enqueue(MockResponse().setBody("ok"))
+            assertTrue(api.healthLive().isFailure)
+            assertEquals(0, other.requestCount)
+        }
     }
 
     @Test
