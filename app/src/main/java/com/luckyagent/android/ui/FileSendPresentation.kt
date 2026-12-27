@@ -4,6 +4,7 @@ import com.luckyagent.android.data.openui.canSendSandboxAction
 import com.luckyagent.android.data.openui.htmlInitialState
 import com.luckyagent.android.data.openui.htmlSource
 import com.luckyagent.android.ui.components.deliverableIdentifier
+import com.luckyagent.android.ui.components.shouldHideRawFileSendToolOutput
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -45,9 +46,17 @@ internal fun ChatBubble.permitsDeliveryCall(apiBase: String, op: String, params:
         params.size == 1 && params["deliverable_id"] == JsonPrimitive(id)
 }
 
+// Match a complete local stored name or an exact URL. A display name alone is not unique.
+internal fun ChatMedia.presentedFileKey(apiBase: String): String? {
+    if (localUri != null) return null
+    return deliverableIdentifier(this, apiBase)?.let { "local:$it" }
+        ?: descriptor.fileUrl?.takeIf { it.isNotBlank() }?.let { "url:$it" }
+}
+
 internal fun ChatBubble.withoutPresentedFiles(apiBase: String, presented: Set<String>): ChatBubble {
     if (presented.isEmpty() || role != "tool" || toolName != "file_send" || toolSuccess == false) return this
-    val remaining = attachments.filterNot { deliverableIdentifier(it, apiBase)?.substringBeforeLast('.') in presented }
+    val remaining = attachments.filterNot { it.presentedFileKey(apiBase) in presented }
     if (remaining.size == attachments.size) return this
-    return copy(attachments = remaining, toolOutput = null)
+    val hideRaw = shouldHideRawFileSendToolOutput(toolName, toolSuccess, toolOutput, attachments)
+    return copy(attachments = remaining, toolOutput = if (hideRaw) null else toolOutput)
 }
