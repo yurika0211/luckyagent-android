@@ -4344,6 +4344,7 @@ private fun ToolPart(
                 when {
                     !bubble.toolDone -> "运行中"
                     bubble.toolSuccess == false -> "失败"
+                    bubble.toolName == "terminal" && bubble.toolOutput?.contains("\nbackground terminal started") == true -> "已启动"
                     else -> "完成"
                 },
                 style = MaterialTheme.typography.labelSmall,

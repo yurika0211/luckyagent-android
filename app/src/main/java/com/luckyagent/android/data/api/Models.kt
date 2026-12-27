@@ -162,6 +162,7 @@ data class ProviderMessage(
     @SerialName("blob_bytes") val blobBytes: Int? = null,
     /** Stable client id used to reconcile a local outbox bubble with server history. */
     @SerialName("client_message_id") val clientMessageId: String? = null,
+    val status: String? = null,
 )
 
 @Serializable
@@ -783,6 +784,7 @@ data class TerminalTaskOutputResponse(
     val truncated: Boolean = false,
     val state: String = "",
     @SerialName("exit_code") val exitCode: Int? = null,
+    @SerialName("total_bytes") val totalBytes: Long? = null,
 )
 
 @Serializable

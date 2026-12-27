@@ -33,6 +33,8 @@ import com.luckyagent.android.data.openui.OpenUiDelta
 import com.luckyagent.android.data.openui.asOpenUiDelta
 import com.luckyagent.android.data.openui.htmlSource
 import com.luckyagent.android.data.openui.mergePatch
+import com.luckyagent.android.ui.ChatBubble
+import com.luckyagent.android.ui.terminalMonitor
 import com.luckyagent.android.ui.OpenUiWidgetStateStore
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.serialization.json.Json
@@ -71,6 +73,59 @@ class OpenUiSandboxE2ETest {
 
     @get:Rule
     val compose = createComposeRule()
+
+    @Test
+    fun terminalReadsOnlyOnTapAndResumesAfterRemount() {
+        val id = "shell-12345678-1234-1234-1234-123456789abc"
+        val tree = ChatBubble(
+            id = "step", role = "tool", content = "", toolDone = true, toolName = "terminal",
+            toolArgs = """{"background":true}""", toolSuccess = true,
+            toolOutput = "task_id=$id\nbackground terminal started",
+        ).terminalMonitor(allowCancel = false)!!.openUi!!
+        val calls = CopyOnWriteArrayList<String>()
+        val store = OpenUiWidgetStateStore()
+        var active by mutableStateOf(true)
+        compose.setContent {
+            SandboxHost {
+                OpenUiTree(
+                    tree = tree, interactive = true, active = active, onAction = { _, _ -> },
+                    readWidgetState = { key -> store.read("a", tree.treeId, key) },
+                    writeWidgetState = { key, raw -> store.write("a", tree.treeId, key, raw) },
+                    onOpenUiInvoke = { call ->
+                        calls += call.operation + call.paramsJson
+                        val response = when (calls.size) {
+                            1 -> """{"task_id":"$id","offset":0,"next_offset":4,"chunk":"<br>","state":"running","total_bytes":4}"""
+                            2 -> null
+                            else -> """{"task_id":"$id","offset":4,"next_offset":8,"chunk":"oops","state":"exited","exit_code":7,"total_bytes":8}"""
+                        }
+                        call.reply(if (response == null) Result.failure(IllegalStateException("断线")) else Result.success(response))
+                    },
+                )
+            }
+        }
+        fun waitFor(text: String) = compose.waitUntil(20_000) {
+            webView() != null && javascript("document.body.innerText")?.contains(text) == true
+        }
+        waitFor("查看进度")
+        assertTrue(calls.isEmpty())
+        javascript("document.getElementById('more').click()")
+        waitFor("运行中")
+        assertEquals("0", javascript("document.getElementById('log').children.length"))
+        assertEquals("true", javascript("document.getElementById('stop').hidden"))
+        compose.runOnIdle { active = false }
+        compose.waitUntil(10_000) { webView() == null }
+        assertEquals(1, calls.size)
+        compose.runOnIdle { active = true }
+        waitFor("继续查看")
+        javascript("document.getElementById('more').click()")
+        waitFor("重试读取")
+        javascript("document.getElementById('more').click()")
+        waitFor("退出码 7")
+        assertEquals(3, calls.size)
+        assertTrue(calls.all { it.startsWith("terminal.tasks.output") && it.contains(id) })
+        assertTrue(calls.drop(1).all { it.contains("\"offset\":4") })
+        assertNull(store.read("other", tree.treeId, "output"))
+    }
 
     @Test
     fun teachingFixtureRendersWithZeroNetworkRequestsAndSavesStateAcrossUnmountRemount() {

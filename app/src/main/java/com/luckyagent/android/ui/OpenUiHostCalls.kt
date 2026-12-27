@@ -109,6 +109,18 @@ internal class OpenUiHostCalls {
         }
         if (write && !pendingWrites.add(key)) return Result.failure(IllegalStateException("已有操作正在处理"))
         return try {
+            if (treeId.startsWith("terminal-monitor-")) {
+                val params = OpenUiHostRpcDispatcher.parseParamsObject(call.paramsJson).getOrThrow()
+                val id = treeId.removePrefix("terminal-monitor-")
+                val allowed = when (op) {
+                    "terminal.tasks.output" -> setOf("task_id", "offset", "limit")
+                    "terminalKill" -> setOf("task_id")
+                    else -> emptySet()
+                }
+                if (bubble.id != treeId || params["task_id"] != JsonPrimitive(id) ||
+                    !allowed.containsAll(params.keys)
+                ) error("终端任务与卡片不匹配")
+            }
             if (write || bubble.isFileSendWidget()) {
                 val params = OpenUiHostRpcDispatcher.parseParamsObject(call.paramsJson).getOrThrow()
                 if (bubble.isFileSendWidget() && !bubble.permitsDeliveryCall(origin.settings.apiBase, op, params)) {

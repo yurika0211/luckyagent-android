@@ -227,3 +227,9 @@ UI 测试使用独立包名，避免测试清理卸载日常使用的 debug 应�
 ```
 
 第二条命令恢复正常 debug 包名。验收覆盖标题/列表/表格内 HTML、链接点击、代码文字、details 流式状态、CSS/DOM 预览、源码切换保留状态、HTML 附件和深色大字显示。
+
+### 后台终端监控
+
+收到 terminal 的真实后台启动回执后，聊天与历史页在本机生成受限 OpenUI WebWidget。点“查看进度”才读日志，每页 8 KiB。点击“继续读取”或“刷新”沿用字节游标，断线后手动重试。关闭或切换页面不结束命令。取消走原生确认，历史卡片不允许写操作。退出状态与产物分开，交付文件沿用 file_send。旧服务端无新回执时不创建监控卡。需要配套支持会话范围的终端管理接口。
+
+仪器测试入口为 OpenUiSandboxE2ETest.terminalReadsOnlyOnTapAndResumesAfterRemount。测试在真实 WebView 中使用可重复的本地宿主响应，不需要生产凭据。
