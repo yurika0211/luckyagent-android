@@ -452,10 +452,8 @@ class LuckyAgentWsClient internal constructor(
         // A reconnect can replay a large or malformed frame. Do not let
         // callback-thread exceptions crash the process.
         if (text.length > MAX_INBOUND_MESSAGE_CHARS) {
-            val cursor = inboundEventCursor(text)
-            if (cursor.isNotEmpty()) {
-                settingsRepository.saveEventCursor(connection.cursorKey, cursor)
-            }
+            val envelope = oversizedEnvelope(text)
+            if (!deferCursorCommits) commitEventCursorInternal(connection, envelope)
             _raw.tryEmit(oversizedFrameNotice(text.length))
             if (isCurrent(connection)) {
                 _lastError.value = "WebSocket message too large"
@@ -466,11 +464,7 @@ class LuckyAgentWsClient internal constructor(
                     connectionId = connection.id,
                     sessionId = connection.config.sessionId,
                     cursorKey = connection.cursorKey,
-                    envelope = WsEnvelope(
-                        type = "error",
-                        eventId = cursor.takeIf { it.isNotEmpty() },
-                        error = "WebSocket message too large (${text.length} chars)",
-                    ),
+                    envelope = envelope,
                 ),
             )
             return
@@ -505,21 +499,13 @@ class LuckyAgentWsClient internal constructor(
         }
     }
 
-    private fun isReplayEnvelope(env: WsEnvelope): Boolean =
-        (env.data as? JsonObject)
-            ?.get("replay")
-            ?.let { (it as? JsonPrimitive)?.booleanOrNull } == true
-
     private fun commitEventCursorInternal(connection: ManagedConnection, env: WsEnvelope) {
-        val cursor = env.eventId?.takeIf { it.isNotBlank() }
-            ?: env.id?.takeIf { it.isNotBlank() }
-            ?: return
-        val replay = isReplayEnvelope(env)
         synchronized(connection) {
             if (connection.userClosed.get() || connections[connection.id] !== connection) return
-            if (replay && connection.hasLiveCursor) return
-            if (!replay) connection.hasLiveCursor = true
-            settingsRepository.saveEventCursor(connection.cursorKey, cursor)
+            env.commitCursor(connection.hasLiveCursor) { cursor, live ->
+                if (live) connection.hasLiveCursor = true
+                settingsRepository.saveEventCursor(connection.cursorKey, cursor)
+            }
         }
     }
 
@@ -841,40 +827,112 @@ class LuckyAgentWsClient internal constructor(
         internal fun oversizedFrameNotice(length: Int): String =
             "{\"type\":\"error\",\"error\":\"frame truncated for display\",\"chars\":$length}"
 
-        /** Find a short event id without decoding or copying the whole frame. */
-        internal fun inboundEventCursor(text: String): String =
-            cursorField(text, "event_id")
-                ?: cursorField(text, "\"id\"")
-                ?: ""
+        internal fun inboundEventCursor(text: String): String = oversizedEnvelope(text).eventId.orEmpty()
 
-        private fun cursorField(window: String, field: String): String? {
-            val key = if (field.startsWith("\"")) field else "\"$field\""
-            var from = 0
-            while (from < window.length) {
-                val at = window.indexOf(key, from)
-                if (at < 0) return null
-                var i = at + key.length
-                while (i < window.length && window[i].isWhitespace()) i++
-                if (i >= window.length || window[i] != ':') {
-                    from = at + key.length
-                    continue
-                }
-                i++
-                while (i < window.length && window[i].isWhitespace()) i++
-                if (i >= window.length || window[i] != '"') return null
-                i++
-                val start = i
-                while (i < window.length && window[i] != '"') {
-                    if (window[i] == '\\') return null
-                    i++
-                }
-                if (i >= window.length) return null
-                val value = window.substring(start, i)
-                return value.takeIf { it.isNotBlank() }
-            }
-            return null
+        internal fun oversizedEnvelope(text: String): WsEnvelope {
+            val header = FrameHeader(text).read()
+            return WsEnvelope(
+                type = "error",
+                eventId = header?.first,
+                data = if (header?.second == true) JsonObject(mapOf("replay" to JsonPrimitive(true))) else null,
+                error = "WebSocket message too large (${text.length} chars)",
+            )
         }
     }
+}
+
+/**
+ * Walk just the envelope and direct data members. Skip containers iteratively
+ * and never materialize a skipped payload or an unbounded string.
+ */
+private class FrameHeader(private val text: String) {
+    private var i = 0
+    private var event: String? = null
+    private var fallback: String? = null
+    private var replay = false
+    private val stack = CharArray(128)
+
+    fun read(): Pair<String, Boolean>? {
+        if (!members(root = true) || next() != null) return null
+        return (event ?: fallback)?.let { it to replay }
+    }
+
+    private fun next(): Char? {
+        while (i < text.length && text[i].isWhitespace()) i++
+        return text.getOrNull(i)
+    }
+
+    private fun members(root: Boolean): Boolean {
+        if (next() != '{') return false
+        i++
+        if (next() != '}') while (true) {
+            if (next() != '"') return false
+            val key = token(16)
+            if (next() != ':') return false
+            i++
+            val value = next() ?: return false
+            when {
+                root && key == "data" && value == '{' -> if (!members(root = false)) return false
+                root && key == "event_id" && value == '"' -> event = token(512)
+                root && key == "id" && value == '"' -> fallback = token(512)
+                !root && key == "replay" -> {
+                    replay = text.startsWith("true", i) || text.startsWith("\"true\"", i)
+                    if (!skipValue()) return false
+                }
+                !skipValue() -> return false
+            }
+            if (next() != ',') break
+            i++
+        }
+        if (next() != '}') return false
+        i++
+        return true
+    }
+
+    // Escaped identifiers are not safe verbatim reconnect tokens.
+    private fun token(limit: Int): String? {
+        val start = ++i
+        var valid = true
+        while (i < text.length) {
+            when (text[i++]) {
+                '\\' -> { valid = false; i++ }
+                '"' -> return if (valid && i - start - 1 in 1..limit) {
+                    text.substring(start, i - 1).takeIf { it.isNotBlank() }
+                } else null
+                in '\u0000'..'\u001f' -> valid = false
+            }
+        }
+        return null
+    }
+
+    private fun skipValue(): Boolean {
+        val start = i
+        var depth = 0
+        while (i < text.length) {
+            when (val c = text[i]) {
+                '"' -> token(0)
+                '{', '[' -> {
+                    if (depth == stack.size) return false
+                    stack[depth++] = if (c == '{') '}' else ']'
+                    i++
+                }
+                '}', ']' -> {
+                    if (depth == 0) return i > start
+                    if (stack[--depth] != c) return false
+                    i++
+                }
+                ',' -> if (depth == 0) return i > start else i++
+                else -> i++
+            }
+        }
+        return false
+    }
+}
+
+internal inline fun WsEnvelope.commitCursor(hasLiveCursor: Boolean, save: (String, Boolean) -> Unit) {
+    val cursor = eventId?.takeIf { it.isNotBlank() } ?: id?.takeIf { it.isNotBlank() } ?: return
+    val replay = ((data as? JsonObject)?.get("replay") as? JsonPrimitive)?.booleanOrNull == true
+    if (!hasLiveCursor || !replay) save(cursor, !replay)
 }
 
 internal fun socketStateForInboundFrame(env: WsEnvelope): SocketState? = when (env.type) {
