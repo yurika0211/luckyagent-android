@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' show MultipartFile, MultipartRequest;
 
+import 'memory.dart';
 import 'models.dart';
 import 'runtime_config.dart';
 import 'server_task.dart';
@@ -375,6 +376,27 @@ class Gateway {
 
   Future<void> reloadConfig() async {
     await _request('POST', ['config', 'reload'], body: const {});
+  }
+
+  Future<int?> memoryTotal() async {
+    final response = await _request('GET', ['memory']);
+    final stats = response['stats'];
+    if (stats == null) return null;
+    final total = object(stats)['total'];
+    if (total == null) return null;
+    if (total is int && total >= 0) return total;
+    throw const GatewayException('无法读取记忆统计');
+  }
+
+  Future<List<MemoryEntry>> recallMemory(String query) async {
+    final result = await _request('GET', [
+      'memory',
+      'recall'
+    ], query: {
+      'q': MemoryEntry.normalizeQuery(query),
+      'limit': '50',
+    });
+    return MemoryEntry.fromResponse(result);
   }
 
   Future<Json> plugins() => _request('GET', ['plugins']);

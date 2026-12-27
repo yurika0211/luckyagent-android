@@ -253,6 +253,9 @@ class Workspace extends ChangeNotifier {
     for (final conversation in _opened.values) {
       conversation.disable();
     }
+    // Management screens must invalidate sensitive data immediately, even
+    // when the same computer is selected again before an HTTP request ends.
+    _changed();
   }
 
   Conversation open(Session session) {

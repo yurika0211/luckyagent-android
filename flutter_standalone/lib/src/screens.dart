@@ -22,6 +22,7 @@ import 'delivery_media.dart';
 import 'gateway.dart';
 import 'legacy_recovery.dart';
 import 'legacy_screen.dart';
+import 'memory_screen.dart';
 import 'models.dart';
 import 'open_ui.dart';
 import 'pairing_code.dart';
@@ -324,13 +325,16 @@ class SessionsScreen extends StatelessWidget {
               tooltip: '管理电脑',
               onSelected: (value) => Navigator.of(context).push<void>(
                 MaterialPageRoute(
-                    builder: (_) => value == 'config'
-                        ? RuntimeConfigScreen(workspace: workspace)
-                        : PluginsScreen(workspace: workspace)),
+                    builder: (_) => switch (value) {
+                          'memory' => MemoryScreen(workspace: workspace),
+                          'config' => RuntimeConfigScreen(workspace: workspace),
+                          _ => PluginsScreen(workspace: workspace),
+                        }),
               ),
               itemBuilder: (_) => const [
                 PopupMenuItem(value: 'config', child: Text('服务器配置')),
                 PopupMenuItem(value: 'plugins', child: Text('插件')),
+                PopupMenuItem(value: 'memory', child: Text('记忆')),
               ],
             ),
             if (onLegacy != null)
