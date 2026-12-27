@@ -13,6 +13,7 @@ import 'client.dart';
 import 'conversation.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'storage.dart' show SendState;
 
 Future<void> _attempt(
     BuildContext context, Future<void> Function() action) async {
@@ -343,7 +344,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Widget _row(BuildContext context, String role, String body,
-      {Key? key, bool preview = false}) {
+      {Key? key, bool preview = false, bool failed = false}) {
     final theme = Theme.of(context);
     return Align(
       key: key,
@@ -364,6 +365,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 children: [
                   ChatMarkdown(body, style: theme.textTheme.bodyMedium!),
                   if (preview) Text('预览', style: theme.textTheme.labelSmall),
+                  if (failed) Text('处理失败', style: theme.textTheme.labelSmall),
                 ],
               ),
             ),
@@ -435,7 +437,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
             ],
             for (final item in pending)
               if (!conversation.hasRecordedUserMessage(item))
-                _row(context, 'user', item.message, key: ValueKey(item.id)),
+                _row(context, 'user', item.message,
+                    key: ValueKey(item.id),
+                    failed: item.state == SendState.failed),
             if (conversation.partial.isNotEmpty)
               _row(context, 'assistant', conversation.partial,
                   key: const ValueKey('stream')),

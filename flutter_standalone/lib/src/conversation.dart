@@ -42,10 +42,12 @@ class Conversation extends ChangeNotifier {
   int? _newestCount;
   bool _checkingActivity = false;
   bool _activityReady = false;
+  int _activityRevision = 0;
   bool _fetchedHistory = false;
   String _liveCursor = '';
   String? _liveRun;
-  String? _stopIssued;
+  String? _submittedOnSocket;
+  (String, String)? _stopIssued;
   int? _turnBaseline;
   String? _approvalError;
   int _approvalRevision = 0;
@@ -68,15 +70,14 @@ class Conversation extends ChangeNotifier {
   bool get approvalError => _approvalError != null;
   bool get waitingForReconciliation =>
       _active != null && (_liveRun == null || link != LinkState.online);
-  bool get canStop => pending.isNotEmpty || activity.isNotEmpty;
+  bool get canStop =>
+      activity.isNotEmpty ||
+      pending.any((item) => item.state != SendState.failed);
 
   String get computerId => gateway.computer.id;
 
-  Outbound? get _active => _record.outbox
-      .where((item) =>
-          item.state == SendState.dispatched ||
-          item.state == SendState.stopping)
-      .firstOrNull;
+  Outbound? get _active =>
+      _record.outbox.where((item) => item.inFlight).firstOrNull;
 
   void _changed() {
     if (!_closed) notifyListeners();
@@ -95,13 +96,23 @@ class Conversation extends ChangeNotifier {
     _loaded = true;
   }
 
-  Future<void> _save({List<Outbound>? outbox, String? cursor}) async {
-    final next = ConversationRecord(
-      cursor: cursor ?? _record.cursor,
-      outbox: outbox ?? _record.outbox,
-    );
-    await store.write(computerId, sessionId, next);
-    _record = next;
+  Future<void> _save({
+    List<Outbound> Function(List<Outbound>)? updateOutbox,
+    String? cursor,
+  }) async {
+    final previousCursor = _record.cursor;
+    _record = await store.update(computerId, sessionId, (current) {
+      final items = updateOutbox?.call(current.outbox) ?? current.outbox;
+      // The event cursor is opaque. Preserve a checkpoint another writer
+      // committed after this instance read its previous checkpoint.
+      final nextCursor = current.cursor == previousCursor
+          ? cursor ?? current.cursor
+          : current.cursor;
+      if (identical(items, current.outbox) && nextCursor == current.cursor) {
+        return current;
+      }
+      return ConversationRecord(cursor: nextCursor, outbox: items);
+    });
     _changed();
   }
 
@@ -114,14 +125,20 @@ class Conversation extends ChangeNotifier {
   void disable() {
     _enabled = false;
     _closeSocket();
+    approvals = const [];
+    _approvalError = null;
     link = LinkState.offline;
     _changed();
   }
 
   void _closeSocket() {
     _generation++;
+    _approvalRevision++;
     _checkingActivity = false;
     _activityReady = false;
+    historyBusy = false;
+    _liveRun = null;
+    _submittedOnSocket = null;
     _retry?.cancel();
     _replayDeadline?.cancel();
     _stopIssued = null;
@@ -196,12 +213,20 @@ class Conversation extends ChangeNotifier {
     if (trimmed.isEmpty) return;
     await _serialize(() async {
       await _load();
-      await _save(outbox: [
-        ..._record.outbox,
-        Outbound(const Uuid().v4(), trimmed, SendState.queued),
-      ]);
+      final queued = Outbound(const Uuid().v4(), trimmed, SendState.queued);
+      await _save(updateOutbox: (items) => [...items, queued]);
     });
     unawaited(_drain());
+  }
+
+  void _sendChat(WebSocket socket, Outbound request) {
+    _sendFrame(
+      socket,
+      'chat',
+      {'message': request.message, 'stream': true, 'max_iterations': 0},
+      id: request.id,
+    );
+    _submittedOnSocket = request.id;
   }
 
   Future<void> _drain() async {
@@ -213,42 +238,48 @@ class Conversation extends ChangeNotifier {
             link != LinkState.online ||
             !_fetchedHistory ||
             !_activityReady ||
-            _checkingActivity ||
-            _active != null ||
-            activity.isNotEmpty) {
+            _checkingActivity) {
           return;
         }
-        final queued = _record.outbox
-            .where((item) => item.state == SendState.queued)
-            .firstOrNull;
-        if (queued == null) return;
-        await _save(outbox: [
-          for (final item in _record.outbox)
-            item.id == queued.id ? item.withState(SendState.dispatched) : item,
-        ]);
-        if (!_enabled || !identical(_socket, socket)) {
-          // No frame was written. Make this item eligible on the next socket.
-          await _save(outbox: [
-            for (final item in _record.outbox)
-              item.id == queued.id ? item.withState(SendState.queued) : item,
-          ]);
+        final active = _active;
+        if (active != null) {
+          if (active.state == SendState.stopping) {
+            _sendStop();
+          } else if (_liveRun == null &&
+              _submittedOnSocket != active.id &&
+              activity.isEmpty) {
+            // A crash can occur on either side of submitting the frame.
+            // The service replays an accepted request with the same ID.
+            _sendChat(socket, active);
+          }
           return;
         }
+        if (activity.isNotEmpty ||
+            !_record.outbox.any((item) => item.state == SendState.queued)) {
+          return;
+        }
+
+        Outbound? claimed;
+        await _save(updateOutbox: (items) {
+          if (items.any((item) => item.inFlight)) return items;
+          final queued =
+              items.where((item) => item.state == SendState.queued).firstOrNull;
+          if (queued == null) return items;
+          final request = queued.withState(SendState.dispatched);
+          claimed = request;
+          return [
+            for (final item in items) item.id == queued.id ? request : item,
+          ];
+        });
+        final request = claimed;
+        if (request == null || !_enabled || !identical(_socket, socket)) return;
         partial = '';
         _liveRun = null;
         _turnBaseline = _newestCount;
-        _sendFrame(
-            socket,
-            'chat',
-            {
-              'message': queued.message,
-              'stream': true,
-              'max_iterations': 0,
-            },
-            id: queued.id);
+        _sendChat(socket, request);
       });
     } on Exception {
-      error = '待发消息无法继续，请核对历史后重试';
+      error = '发送前保存失败，请刷新后重试';
       _changed();
     }
   }
@@ -256,32 +287,41 @@ class Conversation extends ChangeNotifier {
   Future<void> stop() async {
     await _serialize(() async {
       await _load();
-      await _save(outbox: [
-        for (final item in _record.outbox)
-          switch (item.state) {
-            SendState.queued => item.withState(SendState.cancelled),
-            SendState.dispatched => item.withState(SendState.stopping),
-            _ => item,
-          },
-      ]);
-      _sendStop(includeOtherRun: true);
+      await _save(
+          updateOutbox: (items) => [
+                for (final item in items)
+                  switch (item.state) {
+                    SendState.queued => item.withState(SendState.cancelled),
+                    SendState.dispatched => item.withState(SendState.stopping),
+                    _ => item,
+                  },
+              ]);
+      if (_active != null) {
+        _sendStop();
+        return;
+      }
+      for (final item in activity) {
+        final run = text(item['run_id']);
+        if (run != null) _sendCancel('cancel-${const Uuid().v4()}', run);
+      }
     });
   }
 
-  void _sendStop({bool includeOtherRun = false}) {
+  bool _sendCancel(String id, String run) {
     final socket = _socket;
+    if (!_enabled || socket == null || link != LinkState.online) return false;
+    _sendFrame(socket, 'cancel', {'session_id': sessionId}, id: id, runId: run);
+    return true;
+  }
+
+  void _sendStop() {
     final active = _active;
-    if (!_enabled || socket == null || link != LinkState.online) return;
-    if (active?.state != SendState.stopping &&
-        (!includeOtherRun || activity.isEmpty)) {
-      return;
+    if (active == null || active.state != SendState.stopping) return;
+    final id = 'cancel-${active.id}';
+    final target = (id, active.targetRun);
+    if (_stopIssued != target && _sendCancel(id, active.targetRun)) {
+      _stopIssued = target;
     }
-    final stopId =
-        active == null ? 'cancel-${const Uuid().v4()}' : 'cancel-${active.id}';
-    if (_stopIssued == stopId) return;
-    _stopIssued = stopId;
-    _sendFrame(socket, 'cancel', {'session_id': sessionId},
-        id: stopId, runId: active == null ? null : _liveRun);
   }
 
   Future<void> _receive(Object? raw, int generation) async {
@@ -306,8 +346,30 @@ class Conversation extends ChangeNotifier {
         final run = text(frame['run_id']);
         final active = _active;
         final ownsRun = active != null &&
-            (parent == active.id || (run != null && run == _liveRun));
+            (parent == active.id || (run != null && run == active.targetRun));
         final state = data['state'];
+        final type = frame['type'];
+        final progressing =
+            type == 'status' && (state == 'queued' || state == 'running');
+        final chunk = const {
+          'stream_chunk',
+          'assistant_delta',
+          'delta',
+          'chunk'
+        }.contains(type);
+        if (ownsRun && run != null && (progressing || chunk)) {
+          if (active.runId != run) {
+            await _save(
+                updateOutbox: (items) => [
+                      for (final item in items)
+                        item.id == active.id && item.inFlight
+                            ? item.withRun(run)
+                            : item,
+                    ]);
+            if (!_isCurrent(generation)) return;
+          }
+          _liveRun = run;
+        }
         switch (frame['type']) {
           case 'status'
               when state == 'connected' && data['message'] == 'reconnected':
@@ -315,19 +377,13 @@ class Conversation extends ChangeNotifier {
             link = LinkState.online;
             error = null;
             _attempt = 0;
+            _sendStop();
             unawaited(refresh());
-          case 'status' when state == 'queued' || state == 'running':
-            if (ownsRun && run != null) _liveRun = run;
-            if (run != null && !activity.any((item) => item['run_id'] == run)) {
-              activity = [
-                ...activity,
-                {'run_id': run, 'state': state}
-              ];
-            }
-            if (ownsRun && active.state == SendState.stopping) _sendStop();
+          case 'status' when progressing:
+            if (run != null) _updateActivity(run, state);
+            if (ownsRun) _sendStop();
           case 'stream_chunk' || 'assistant_delta' || 'delta' || 'chunk':
             if (ownsRun && active.state == SendState.dispatched) {
-              _liveRun ??= run;
               partial += text(data['content']) ?? text(data['text']) ?? '';
             }
           case 'stream_end' ||
@@ -346,19 +402,28 @@ class Conversation extends ChangeNotifier {
             unawaited(refresh());
           case 'status' when state == 'cancelled':
             if (ownsRun ||
-                (active != null && parent == 'cancel-${active.id}')) {
+                (active != null &&
+                    parent == 'cancel-${active.id}' &&
+                    run == active.targetRun)) {
               await _settle(active, cursor, cancelled: true);
             }
             if (run != null) _removeActivity(run);
             unawaited(refresh());
-          case 'status' when state == 'completed' || state == 'failed':
+          case 'status'
+              when const {'completed', 'failed', 'error'}.contains(state):
+            if (ownsRun) {
+              await _settle(active, cursor, failed: state != 'completed');
+            }
             if (run != null) _removeActivity(run);
             unawaited(refresh());
           case 'error':
             error = data['code'] == 'RECOVERY_FAILED'
                 ? '事件回放失败，正在通过活动状态和历史核对'
                 : '电脑报告运行失败，请核对活动状态和历史';
-            if (ownsRun && run != null) _removeActivity(run);
+            if (ownsRun && data['code'] != 'RECOVERY_FAILED') {
+              await _settle(active, cursor, failed: true);
+              if (run != null) _removeActivity(run);
+            }
             unawaited(refresh());
           case 'approval' || 'approval_request' || 'approval_resolved':
             unawaited(refreshApprovals());
@@ -377,17 +442,35 @@ class Conversation extends ChangeNotifier {
   }
 
   Future<void> _settle(Outbound active, String cursor,
-      {String? answer, bool cancelled = false}) async {
-    final stopped = cancelled || active.state == SendState.stopping;
-    await _save(cursor: cursor, outbox: [
-      for (final item in _record.outbox)
-        if (item.id != active.id)
-          item
-        else if (stopped)
-          item.withState(SendState.cancelled),
-    ]);
-    if (!stopped && answer != null && answer.isNotEmpty) {
-      _finished.add((request: active, answer: answer, baseline: _turnBaseline));
+      {String? answer, bool cancelled = false, bool failed = false}) async {
+    Outbound? settled;
+    await _save(
+        cursor: cursor,
+        updateOutbox: (items) {
+          settled = items
+              .where((item) => item.id == active.id && item.inFlight)
+              .firstOrNull;
+          final current = settled;
+          if (current == null) return items;
+          return [
+            for (final item in items)
+              if (item.id != current.id)
+                item
+              else if (cancelled || current.state == SendState.stopping)
+                item.withState(SendState.cancelled)
+              else if (failed)
+                item.withState(SendState.failed),
+          ];
+        });
+    final current = settled;
+    if (current != null &&
+        !cancelled &&
+        !failed &&
+        current.state != SendState.stopping &&
+        answer != null &&
+        answer.isNotEmpty) {
+      _finished
+          .add((request: current, answer: answer, baseline: _turnBaseline));
     }
     partial = '';
     _liveRun = null;
@@ -395,19 +478,33 @@ class Conversation extends ChangeNotifier {
     _turnBaseline = null;
   }
 
+  void _updateActivity(String run, Object? state) {
+    if (activity
+        .any((item) => item['run_id'] == run && item['state'] == state)) {
+      return;
+    }
+    _activityRevision++;
+    activity = [
+      ...activity.where((item) => item['run_id'] != run),
+      {'run_id': run, 'state': state},
+    ];
+  }
+
   void _removeActivity(String run) {
+    _activityRevision++;
     activity = activity.where((item) => item['run_id'] != run).toList();
   }
 
   Future<void> refresh({bool older = false}) async {
-    if (_closed || (older && (historyBusy || !hasOlder))) return;
+    if (!_enabled || _closed || (older && (historyBusy || !hasOlder))) return;
+    final generation = _generation;
     final request = ++_historyLoad;
     historyBusy = true;
     _changed();
     try {
       final page =
           await gateway.history(sessionId, offset: older ? _nextOffset : 0);
-      if (_closed || request != _historyLoad) return;
+      if (!_isCurrent(generation) || request != _historyLoad) return;
       final changedCount = older &&
           _newestCount != null &&
           page.total != null &&
@@ -452,9 +549,11 @@ class Conversation extends ChangeNotifier {
         await _reconcile();
       }
     } on Exception catch (failure) {
-      if (request == _historyLoad) error = displayError(failure);
+      if (_isCurrent(generation) && request == _historyLoad) {
+        error = displayError(failure);
+      }
     } finally {
-      if (request == _historyLoad) {
+      if (_isCurrent(generation) && request == _historyLoad) {
         historyBusy = false;
         _changed();
       }
@@ -471,7 +570,9 @@ class Conversation extends ChangeNotifier {
   bool _matchesUserHistory(Message message, Outbound request, int? baseline) =>
       message.role == 'user' &&
       (message.requestId == request.id ||
+          message.runId == request.targetRun ||
           (message.requestId == null &&
+              message.runId == null &&
               baseline != null &&
               message.position >= baseline &&
               message.body == request.message));
@@ -501,23 +602,27 @@ class Conversation extends ChangeNotifier {
     final generation = _generation;
     _checkingActivity = true;
     try {
-      final runs = await gateway.activity(sessionId);
-      await _serialize(() async {
-        if (!_isCurrent(generation)) return;
-        activity = runs;
-        _activityReady = true;
-        final active = _active;
-        if (active != null && runs.isEmpty && _historyShows(active)) {
-          await _settle(active, _liveCursor);
-        }
-        _sendStop();
-      });
+      while (_isCurrent(generation)) {
+        final revision = _activityRevision;
+        final runs = await gateway.activity(sessionId);
+        final applied = await _serialize(() async {
+          if (!_isCurrent(generation) || revision != _activityRevision) {
+            return false;
+          }
+          activity = runs;
+          _activityReady = true;
+          _sendStop();
+          return true;
+        });
+        if (applied) break;
+      }
     } on Exception catch (failure) {
       if (_isCurrent(generation)) error = displayError(failure);
     } finally {
       if (generation == _generation) _checkingActivity = false;
     }
     if (!_isCurrent(generation)) return;
+    _changed();
     unawaited(refreshApprovals());
     unawaited(_drain());
   }
@@ -527,7 +632,7 @@ class Conversation extends ChangeNotifier {
     final revision = ++_approvalRevision;
     try {
       final result = await gateway.approvals();
-      if (_closed || revision != _approvalRevision) return;
+      if (_closed || !_enabled || revision != _approvalRevision) return;
       approvals = result
           .where((item) =>
               item.sessionId == sessionId &&
@@ -549,12 +654,14 @@ class Conversation extends ChangeNotifier {
         !_submittingApprovals.add(token)) {
       return;
     }
+    final generation = _generation;
     try {
       await gateway.resolve(approval, decision, input);
+      if (!_isCurrent(generation)) return;
       approvals = approvals.where((item) => item.token != token).toList();
       await refreshApprovals();
     } on Exception {
-      _approvalError = '审批处理失败';
+      if (_isCurrent(generation)) _approvalError = '审批处理失败';
     } finally {
       _submittingApprovals.remove(token);
       _changed();

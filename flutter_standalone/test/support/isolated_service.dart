@@ -14,9 +14,12 @@ class MemoryConversations implements ConversationStore {
       _records[(computer, session)] ?? const ConversationRecord();
 
   @override
-  Future<void> write(
-      String computer, String session, ConversationRecord value) async {
-    _records[(computer, session)] = value;
+  Future<ConversationRecord> update(String computer, String session,
+      ConversationRecord Function(ConversationRecord) change) async {
+    final key = (computer, session);
+    final next = change(_records[key] ?? const ConversationRecord());
+    _records[key] = next;
+    return next;
   }
 }
 
@@ -40,7 +43,9 @@ class IsolatedService {
   final messages = <String, List<Json>>{};
   final calls = <String>[];
   final chatIds = <String>[];
+  final chatAttempts = <String>[];
   final stops = <String>[];
+  final cancelTargets = <String?>[];
   final decisions = <String>[];
   final reconnectCursors = <String>[];
   final _journal = <String, List<Json>>{};
@@ -50,10 +55,14 @@ class IsolatedService {
   final key = 'local-test-key';
   bool cronEnabled = true;
   bool disconnectNext = false;
+  bool dropBeforeAccept = false;
+  bool skipReplay = false;
   bool requireApproval = false;
   bool sendClientMessageIds = true;
   String? redirectUpgrade;
   Completer<void>? delaySessions;
+  Completer<void>? delayActivity;
+  Completer<void>? delayApprovals;
 
   Uri get address => Uri.parse('http://127.0.0.1:${server.port}');
 
@@ -67,6 +76,10 @@ class IsolatedService {
           'content': '消息 $i'
         },
     ];
+  }
+
+  void seedRunning(String session, String request, String run) {
+    _running[session] = (request: request, run: run);
   }
 
   Future<Json> _body(HttpRequest request) async =>
@@ -128,6 +141,9 @@ class IsolatedService {
         await _json(request, {'id': session, 'title': title}, 201);
       case 'sessions' when path.length == 3 && path.last == 'activity':
         final run = _running[path[1]];
+        final delay = delayActivity;
+        delayActivity = null;
+        await delay?.future;
         await _json(request, {
           'session_id': path[1],
           'runs': [
@@ -157,7 +173,11 @@ class IsolatedService {
           'has_more': start > 0,
         });
       case 'approvals' when request.method == 'GET':
-        await _json(request, {'approvals': _approvals.values.toList()});
+        final approvals = _approvals.values.toList();
+        final delay = delayApprovals;
+        delayApprovals = null;
+        await delay?.future;
+        await _json(request, {'approvals': approvals});
       case 'approvals' when request.method == 'POST':
         final payload = await _body(request);
         final approval = _approvals.remove(payload['approval_id']);
@@ -198,7 +218,9 @@ class IsolatedService {
       case 'reconnect':
         final cursor = data['last_message_id'] as String;
         reconnectCursors.add(cursor);
-        final events = _journal[session] ?? const <Json>[];
+        final events =
+            skipReplay ? const <Json>[] : _journal[session] ?? const <Json>[];
+        skipReplay = false;
         final index = events.indexWhere((event) => event['event_id'] == cursor);
         for (final event in events.skip(index + 1)) {
           socket.add(jsonEncode({
@@ -223,7 +245,21 @@ class IsolatedService {
         }));
       case 'chat':
         final request = frame['id'] as String;
-        if (chatIds.contains(request)) return;
+        chatAttempts.add(request);
+        if (dropBeforeAccept) {
+          dropBeforeAccept = false;
+          _sockets.remove(socket);
+          await socket.close(WebSocketStatus.goingAway);
+          return;
+        }
+        if (chatIds.contains(request)) {
+          final events = _journal[session] ?? const <Json>[];
+          for (final event
+              in events.where((item) => item['parent_id'] == request)) {
+            socket.add(jsonEncode(event));
+          }
+          return;
+        }
         chatIds.add(request);
         final run = (request: request, run: 'run-${chatIds.length}');
         _running[session] = run;
@@ -260,15 +296,19 @@ class IsolatedService {
         }
       case 'cancel':
         stops.add(session);
-        final run = _running.remove(session);
-        _approvals.removeWhere((_, value) => value['session_id'] == session);
-        if (run != null) {
+        final target = text(frame['run_id']);
+        cancelTargets.add(target);
+        final run = _running[session];
+        if (run != null && (target == null || target == run.run)) {
+          _running.remove(session);
+          _approvals.removeWhere((_, value) => value['session_id'] == session);
           _event(session, run, 'status', {'state': 'cancelled'});
         } else {
           socket.add(jsonEncode({
             'type': 'status',
             'session_id': session,
             'parent_id': frame['id'],
+            'run_id': target,
             'data': {'state': 'cancelled'},
           }));
         }
