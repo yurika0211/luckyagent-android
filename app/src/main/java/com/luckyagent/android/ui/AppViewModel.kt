@@ -3035,7 +3035,9 @@ class AppViewModel(
      * the worker retries. This is not FCM and does not clear stored tasks.
      */
     private fun refreshForegroundCronPending() {
-        if (!container.settingsRepository.snapshot().notifyOnCron) return
+        val origin = _ui.value
+        fun current() = taskConnectionMatches(origin) && container.settingsRepository.snapshot().notifyOnCron
+        if (!current()) return
         if (isStandaloneConnection()) return
         viewModelScope.launch {
             val capability = container.notifications.cronNotificationCapability()
@@ -3044,7 +3046,9 @@ class AppViewModel(
                 .getSharedPreferences(com.luckyagent.android.data.work.CronWatchWorker.PREFS, android.content.Context.MODE_PRIVATE)
                 .getString(com.luckyagent.android.data.work.CronWatchWorker.KEY_DEVICE_ID, null)
                 ?: return@launch
-            val pending = container.api.pendingCronResults(deviceId, limit = 10).getOrNull() ?: return@launch
+            if (!current()) return@launch
+            val pending = container.api.pendingCronResults(deviceId, limit = 10, origin = origin.settings).getOrNull() ?: return@launch
+            if (!current()) return@launch
             val item = newestPending(pending.items) ?: return@launch
             val prefs = container.appContext.getSharedPreferences(
                 com.luckyagent.android.data.work.CronWatchWorker.PREFS,
@@ -3056,7 +3060,7 @@ class AppViewModel(
             // Already submitted on this device: retry the ACK only. Do not
             // raise the in-app card or the system notification again.
             if (posted.contains(item.execution.id)) {
-                container.api.ackCronDelivery(item.delivery.id, deviceId)
+                container.api.ackCronDelivery(item.delivery.id, deviceId, origin.settings)
                 return@launch
             }
             val failed = item.execution.status.equals("failed", ignoreCase = true)
@@ -3078,7 +3082,8 @@ class AppViewModel(
                     posted.remember(item.execution.id).encoded(),
                 )
                 .apply()
-            container.api.ackCronDelivery(item.delivery.id, deviceId)
+            container.api.ackCronDelivery(item.delivery.id, deviceId, origin.settings)
+            if (!current()) return@launch
             _ui.update {
                 it.copy(cronPopup = CronPopup(
                     jobId = item.task.id,
@@ -5133,7 +5138,10 @@ class AppViewModel(
         forceSync: Boolean = false,
     ) {
         if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey)) return
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val cached = runCatching { container.sessionCache.sessionMeta(apiBase, sessionId, apiKey) }.getOrNull()
+        if (!taskConnectionMatches(origin) || currentSessionId() != sessionId || historySessionId != sessionId) return
         val remote = _ui.value.sessions.firstOrNull { it.id == sessionId }
         val action = when {
             !historyBodiesFull || historyMessages.any { it.contentTruncated } -> HistorySync.Invalidate
@@ -5162,8 +5170,9 @@ class AppViewModel(
             limit = SessionCachePolicy.LATEST_PAGE,
             offset = 0,
             includeFull = true,
+            origin = origin.settings,
         )
-        if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+        if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
         result.onSuccess { fetch ->
             if (isStandaloneConnection()) return@onSuccess
             if (fetch.notModified) {
@@ -5207,13 +5216,16 @@ class AppViewModel(
 
     private suspend fun syncFullHistory(apiBase: String, apiKey: String, sessionId: String) {
         if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey)) return
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val result = container.api.sessionHistory(
             sessionId,
             limit = null,
             offset = 0,
             includeFull = true,
+            origin = origin.settings,
         )
-        if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+        if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
         result.onSuccess { fetch ->
             if (fetch.notModified) {
                 finishHistoryRefresh(sessionId, offline = false, activity = historyLoadedLine(sessionId))
@@ -5325,17 +5337,20 @@ class AppViewModel(
         // server total, not from how many rows happen to be cached. Messages that
         // arrived since the cache was painted would otherwise push the page past
         // the window start and turn one "load older" into a full refetch.
+        val origin = _ui.value
         val cached = currentHistoryPage()
         var offset = olderHistoryOffset(cached.messageCount, cached.startIndex)
         var attempts = 0
         while (true) {
+            if (!taskConnectionMatches(origin)) return
             val result = container.api.sessionHistory(
                 sessionId,
                 limit = SessionCachePolicy.LATEST_PAGE,
                 offset = offset,
                 includeFull = true,
+                origin = origin.settings,
             )
-            if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+            if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
             val failure = result.exceptionOrNull()
             if (failure != null) {
                 if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId) return
