@@ -86,7 +86,8 @@ class Client extends ChangeNotifier {
     return pending;
   }
 
-  Future<bool> pair(String address, String key, {required bool bearer}) async {
+  Future<bool> pair(String address, String key,
+      {required bool bearer, String? name}) async {
     if (!storageReady) return false;
     final generation = ++_generation;
     _verification?.close();
@@ -109,7 +110,8 @@ class Client extends ChangeNotifier {
               id: const Uuid().v4(),
               address: endpoint,
               key: secret,
-              bearer: bearer);
+              bearer: bearer,
+              name: name);
       probe = Gateway(computer);
       _verification = probe;
       _changed();

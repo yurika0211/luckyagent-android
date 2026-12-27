@@ -18,6 +18,7 @@ class Computer {
     required this.address,
     required this.key,
     required this.bearer,
+    this.name,
   });
 
   factory Computer.fromJson(Json value) => Computer(
@@ -25,6 +26,7 @@ class Computer {
         address: parseAddress(requiredString(value, 'address')),
         key: requiredString(value, 'key'),
         bearer: value['bearer'] == true,
+        name: text(value['name']),
       );
 
   static String idValue(Json value) {
@@ -39,6 +41,7 @@ class Computer {
   final Uri address;
   final String key;
   final bool bearer;
+  final String? name;
 
   static Uri parseAddress(String input) {
     final uri = Uri.tryParse(input.trim());
@@ -66,6 +69,7 @@ class Computer {
         'address': address.toString(),
         'key': key,
         'bearer': bearer,
+        if (name != null) 'name': name,
       };
 }
 

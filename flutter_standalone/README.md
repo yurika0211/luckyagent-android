@@ -46,3 +46,7 @@ flutter test integration_test/standalone_test.dart -d <android-device>
 有归属的草稿从对应电脑的聊天页认领。无归属的旧草稿需要在当前会话确认认领，已有草稿或附件优先保留。旧待发记录可按原顺序和请求 ID 查看，发送权交接由独立的升级步骤完成。
 
 测试构建可以指定 Gradle 属性 luckyagentLegacyUpgradeFixture=true，使用隔离的 com.luckyagent.migrationfixture 应用身份和版本码 2。合成原生样本使用相同测试签名和版本码 1，原生回退样本使用版本码 3。普通独立测试包仍由默认配置构建。
+
+## 二维码配对
+
+在连接页选择「二维码配对」，读取剪贴板中的 `lh qr` 内容，或在 Android 和 iOS 选择二维码图片。独立客户端会校验版本与有效期，显示配对地址，并在确认后通过现有的 API Key 鉴权建立连接。连接成功后由安全存储保存凭据。iOS 图片识别需要在 Xcode 构建和设备上验收。

@@ -5,6 +5,7 @@ import android.content.Intent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import java.io.IOException
 import kotlin.concurrent.thread
 
@@ -13,13 +14,14 @@ class MainActivity : FlutterActivity() {
 
     private var files: MethodChannel? = null
     private var legacy: MethodChannel? = null
+    private var pairing: MethodChannel? = null
     private var export: AttachmentExport? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         legacy = MethodChannel(messenger, "luckyagent.standalone/legacy",
-            io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
+            StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
         legacy?.setMethodCallHandler { call, result ->
             val source = LegacyAndroidData(applicationContext)
             when (call.method) {
@@ -32,7 +34,17 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
-        files = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "luckyagent.standalone/files")
+        pairing = MethodChannel(messenger, "luckyagent.standalone/pairing",
+            StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
+        pairing?.setMethodCallHandler { call, result ->
+            if (call.method != "decodeImage") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val bytes = call.arguments as? ByteArray
+            result.success(bytes?.let { runCatching { PairingQrImage.decode(it) }.getOrNull() })
+        }
+        files = MethodChannel(messenger, "luckyagent.standalone/files")
         files?.setMethodCallHandler { call, result ->
             if (call.method != "saveAttachment") {
                 result.notImplemented()
@@ -95,6 +107,8 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         legacy?.setMethodCallHandler(null)
         legacy = null
+        pairing?.setMethodCallHandler(null)
+        pairing = null
         files?.setMethodCallHandler(null)
         files = null
         export?.result?.success(false)

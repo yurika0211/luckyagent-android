@@ -22,6 +22,8 @@ import 'legacy_recovery.dart';
 import 'legacy_screen.dart';
 import 'models.dart';
 import 'open_ui.dart';
+import 'pairing_code.dart';
+import 'pairing_screen.dart';
 import 'reading_screen.dart';
 import 'server_management_screen.dart';
 import 'storage.dart' show SendState;
@@ -141,6 +143,20 @@ class _ComputersScreenState extends State<ComputersScreen> {
     }
   }
 
+  Future<void> _pairWithCode() async {
+    final code = await showDialog<PairingCode>(
+      context: context,
+      builder: (_) => const PairingCodeDialog(),
+    );
+    if (!mounted || code == null || widget.client.pairing) return;
+    _selected(await widget.client.pair(
+      code.address.toString(),
+      code.token,
+      bearer: false,
+      name: code.name,
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final client = widget.client;
@@ -160,7 +176,10 @@ class _ComputersScreenState extends State<ComputersScreen> {
                   for (final computer in client.computers)
                     ListTile(
                       leading: const Icon(Icons.computer),
-                      title: Text(computer.address.toString()),
+                      title: Text(computer.name ?? computer.address.toString()),
+                      subtitle: computer.name == null
+                          ? null
+                          : Text(computer.address.toString()),
                       selected:
                           client.current?.gateway.computer.id == computer.id,
                       onTap: client.pairing
@@ -210,6 +229,12 @@ class _ComputersScreenState extends State<ComputersScreen> {
                   else
                     FilledButton(
                         onPressed: client.restore, child: const Text('重试读取凭据')),
+                  if (client.storageReady)
+                    OutlinedButton.icon(
+                      onPressed: client.pairing ? null : _pairWithCode,
+                      icon: const Icon(Icons.qr_code_scanner),
+                      label: const Text('二维码配对'),
+                    ),
                   if (widget.onLegacy != null)
                     TextButton(
                         onPressed: widget.onLegacy,
