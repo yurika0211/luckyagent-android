@@ -122,6 +122,22 @@ class WsConnectionLifecycleTest {
     }
 
     @Test
+    fun replayUsesWireRunNotParentAndFailsClosedIfItIsMissing() = runBlocking {
+        val peer = connectedPeer()
+        val handle = client.sendChat("from this connection")!!
+        peer.nextFrame()
+        val env = WsEnvelope(type = "status", parentId = "task-1", runId = "handoff-task-1")
+        val event = WsEvent(handle.connectionId, handle.sessionId, env, handle.cursorKey)
+        assertTrue(client.cancel(client.replayHandle(event, "task-1")))
+        assertEquals("handoff-task-1", peer.nextFrame()["run_id"]?.jsonPrimitive?.content)
+        listOf(null, "  ").forEach { missing ->
+            val replay = client.replayHandle(event.copy(envelope = env.copy(runId = missing)), "task-1")
+            assertFalse(client.cancel(replay))
+        }
+        assertTrue(peer.frames.isEmpty())
+    }
+
+    @Test
     fun missingTargetOrWrongSessionCannotSendASessionCancel() = runBlocking {
         val peer = connectedPeer()
         val sent = client.sendChat("one")!!

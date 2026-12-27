@@ -226,6 +226,9 @@ data class WsChatHandle(
     val sessionId: String,
     val requestId: String,
     val ownsLease: Boolean = true,
+    // A replayed handoff can have a different parent and server run ID.
+    val runId: String? = null,
+    internal val cursorKey: String = "",
 )
 
 @Serializable
