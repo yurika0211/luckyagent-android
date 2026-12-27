@@ -81,7 +81,7 @@ class OpenUiSandboxE2ETest {
             id = "step", role = "tool", content = "", toolDone = true, toolName = "terminal",
             toolArgs = """{"background":true}""", toolSuccess = true,
             toolOutput = "task_id=$id\nbackground terminal started",
-        ).terminalMonitor()!!.openUi!!
+        ).terminalMonitor(allowCancel = false)!!.openUi!!
         val calls = CopyOnWriteArrayList<String>()
         val store = OpenUiWidgetStateStore()
         var active by mutableStateOf(true)
@@ -111,6 +111,7 @@ class OpenUiSandboxE2ETest {
         javascript("document.getElementById('more').click()")
         waitFor("运行中")
         assertEquals("0", javascript("document.getElementById('log').children.length"))
+        assertEquals("true", javascript("document.getElementById('stop').hidden"))
         compose.runOnIdle { active = false }
         compose.waitUntil(10_000) { webView() == null }
         assertEquals(1, calls.size)

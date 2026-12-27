@@ -64,7 +64,7 @@ internal fun projectHistoryBubbles(
     return buildList {
         for (row in bubbles) {
             add(row)
-            row.terminalMonitor()?.let { if (monitors.add(it.id)) add(it) }
+            row.terminalMonitor(allowCancel = false)?.let { if (monitors.add(it.id)) add(it) }
         }
     }
 }

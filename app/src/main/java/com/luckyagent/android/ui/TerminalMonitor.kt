@@ -17,7 +17,7 @@ internal fun rejectedToolOutput(output: String): Boolean {
 
 // Build a local OpenUI card from the real start receipt on both live and
 // history paths. No generated HTML or log data enters the model transcript.
-internal fun ChatBubble.terminalMonitor(): ChatBubble? {
+internal fun ChatBubble.terminalMonitor(allowCancel: Boolean = true): ChatBubble? {
     if (role != "tool" || toolName != "terminal" || !toolDone || toolSuccess == false) return null
     val task = startedTerminal.matchEntire(toolOutput?.trim() ?: return null)?.groupValues?.get(1) ?: return null
     val args = runCatching { Json.parseToJsonElement(toolArgs.orEmpty()) as? JsonObject }.getOrNull()
@@ -26,7 +26,7 @@ internal fun ChatBubble.terminalMonitor(): ChatBubble? {
     val treeId = "terminal-monitor-$task"
     val node = OpenUiNode(id = "output", type = "WebWidget", props = buildJsonObject {
         put("html", JsonPrimitive(terminalHtml.replace("__TASK_ID__", task)))
-        put("allow_actions", JsonPrimitive(true))
+        put("allow_actions", JsonPrimitive(allowCancel))
         put("allow_external_images", JsonPrimitive(false))
     })
     return ChatBubble(
@@ -87,7 +87,7 @@ pre{padding:12px;background:#14202a;color:#d1eade;max-height:240px;overflow:auto
      note.textContent="已读至 "+offset+" 字节"+(hasMore?" · 还有日志":running?" · 可手动刷新":" · 产物请以已核实的附件为准");
      more.textContent=hasMore?"继续读取":"刷新";
      more.hidden=!running&&!hasMore&&status!=="状态未确认";
-     stop.hidden=!running;
+     stop.hidden=!running||!host.canSendAction||!host.canSendAction();
      if(host.saveState)host.saveState({task:id,cursor:offset});
    }catch(error){
      state.textContent="状态未确认";
