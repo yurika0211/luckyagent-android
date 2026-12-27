@@ -1,37 +1,27 @@
 package com.luckyagent.android.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import okhttp3.HttpUrl
 import org.jsoup.Jsoup
-import java.util.concurrent.TimeUnit
 
 data class LinkPreview(
     val url: String,
@@ -41,89 +31,101 @@ data class LinkPreview(
     val image: String?,
 )
 
-private const val linkPreviewLimit = 256 * 1024
-
-private val linkPreviewClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
-        .callTimeout(4, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
-}
-
-/** Open Graph fields from a short HTML prefix. Null when the page is not HTML or has no title. */
 internal fun parseLinkPreview(url: String, html: String, contentType: String?): LinkPreview? {
-    val type = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-    if (type.isNotEmpty() && type != "text/html" && type != "application/xhtml+xml") return null
+    val type = contentType?.substringBefore(';')?.trim()?.lowercase()
+    if (type !in setOf("text/html", "application/xhtml+xml")) return null
+    val page = chatHttps(url) ?: return null
     val doc = Jsoup.parse(html, url)
-    fun meta(property: String): String? =
-        doc.selectFirst("meta[property=$property]")?.attr("content")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: doc.selectFirst("meta[name=$property]")?.attr("content")?.trim()?.takeIf { it.isNotEmpty() }
+    fun meta(property: String) = doc.selectFirst("meta[property=$property],meta[name=$property]")
+        ?.attr("content")?.trim()?.takeIf { it.isNotEmpty() }
     val title = meta("og:title") ?: doc.title().trim().takeIf { it.isNotEmpty() } ?: return null
     val description = meta("og:description") ?: meta("description").orEmpty()
-    val host = url.substringAfter("://", "").substringBefore('/').substringBefore('?')
-    val site = meta("og:site_name") ?: host
-    val image = meta("og:image")?.let { raw ->
-        val resolved = doc.selectFirst("meta[property=og:image]")?.attr("abs:content")?.takeIf { it.isNotBlank() }
-        inAppBrowserUrl(resolved ?: raw)
+    val image = meta("og:image")?.let { page.resolve(it) }?.toString()?.let(::inAppBrowserUrl)
+    return LinkPreview(url, title.take(160), description.take(240), meta("og:site_name")?.take(60) ?: page.host, image)
+}
+
+private suspend fun fetchCover(page: HttpUrl, preview: LinkPreview): Bitmap? {
+    val url = trustedCover(page, preview.image) ?: return null
+    val bytes = previewBytes(url, true) ?: return null
+    return withContext(Dispatchers.Default) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth !in 1..4096 || bounds.outHeight !in 1..4096 ||
+            bounds.outMimeType !in setOf("image/jpeg", "image/png", "image/webp")) return@withContext null
+        bounds.inJustDecodeBounds = false
+        bounds.inSampleSize = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / bounds.inSampleSize > 768) bounds.inSampleSize *= 2
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     }
-    return LinkPreview(url = url, title = title, description = description, site = site, image = image)
 }
 
 @Composable
 internal fun LinkPreviewCard(url: String, onOpen: () -> Unit) {
+    val page = remember(url) { chatHttps(url) } ?: return
+    val provider = remember(page) { videoProvider(page) }
+    var requested by remember(url) { mutableStateOf(false) }
+    var finished by remember(url) { mutableStateOf(false) }
     var preview by remember(url) { mutableStateOf<LinkPreview?>(null) }
-    LaunchedEffect(url) { preview = fetchLinkPreview(url) }
-    val card = preview ?: return
-    val context = LocalContext.current
+    var cover by remember(url) { mutableStateOf<Bitmap?>(null) }
+    if (requested) LaunchedEffect(url) {
+        val bytes = previewBytes(page, false)
+        val card = bytes?.let {
+            withContext(Dispatchers.Default) {
+                runCatching { parseLinkPreview(url, String(it, Charsets.UTF_8), "text/html") }.getOrNull()
+            }
+        }
+        preview = card
+        finished = true
+        if (card != null && provider != null) cover = fetchCover(page, card)
+    }
     val colors = CloverTheme.colors
     val shape = RoundedCornerShape(12.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp)
-            .clip(shape)
-            .background(colors.surfaceAlt)
-            .border(1.dp, colors.border, shape)
-            .clickable(onClick = onOpen),
-    ) {
-        card.image?.let { image ->
-            AsyncImage(
-                model = ImageRequest.Builder(context).data(image).crossfade(true).build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp),
-            )
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(shape)
+        .background(colors.surfaceAlt).border(1.dp, colors.border, shape)) {
+        cover?.let {
+            Image(it.asImageBitmap(), null, Modifier.fillMaxWidth().heightIn(max = 164.dp), contentScale = ContentScale.Crop)
         }
-        Column(Modifier.padding(10.dp)) {
-            if (card.site.isNotBlank()) {
-                Text(
-                    card.site,
-                    color = colors.textTertiary,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Text(listOfNotNull(provider, page.host).joinToString(" · "), color = colors.textSecondary,
+                style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            preview?.let {
+                Text(it.title, color = colors.text, style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (it.description.isNotBlank()) Text(it.description, color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Text(card.title, color = colors.text, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (card.description.isNotBlank()) {
-                Text(card.description, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (requested && preview == null) Text(if (finished) "暂无预览" else "正在读取预览",
+                color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth()) {
+                if (!requested) TextButton(onClick = { requested = true }, modifier = Modifier.weight(1f)) {
+                    Text(if (provider != null) "加载封面" else "加载预览", color = colors.accent)
+                }
+                TextButton(onClick = onOpen, modifier = Modifier.weight(1f)) {
+                    Text(if (provider == null) "打开网页" else "前往播放", color = colors.accent)
+                }
             }
         }
     }
 }
 
-internal suspend fun fetchLinkPreview(url: String): LinkPreview? = withContext(Dispatchers.IO) {
-    val page = inAppBrowserUrl(url) ?: return@withContext null
-    runCatching {
-        val request = Request.Builder().url(page).header("User-Agent", "LuckyAgent-Android").build()
-        linkPreviewClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
-            val type = response.header("Content-Type")
-            val body = response.body ?: return@use null
-            val bytes = ByteArray(linkPreviewLimit)
-            val read = body.byteStream().read(bytes)
-            if (read <= 0) return@use null
-            parseLinkPreview(page, String(bytes, 0, read, Charsets.UTF_8), type)
+@Composable
+internal fun MessageLinkCards(markdown: ParsedMarkdown) {
+    val pages = remember(markdown) {
+        val nodes = markdown.blocks.flatMap { block ->
+            when (block) {
+                is MdBlock.Paragraph -> markdown.richNodes[block.text].orEmpty()
+                is MdBlock.ListItem -> markdown.richNodes[block.text].orEmpty()
+                is MdBlock.Heading -> markdown.richNodes[block.text].orEmpty()
+                else -> emptyList()
+            }
         }
-    }.getOrNull()
+        linkCandidates(nodes)
+    }
+    var open by remember(markdown) { mutableStateOf<String?>(null) }
+    open?.let { InAppBrowser(it) { open = null } }
+    key(markdown) {
+        pages.forEach { url ->
+            key(url) { LinkPreviewCard(url) { open = url } }
+        }
+    }
 }

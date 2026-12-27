@@ -1,7 +1,6 @@
 package com.luckyagent.android.ui.components
 
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -951,7 +950,6 @@ private fun handleSandboxUrlOverride(
         external?.let { page ->
             val allowed = inAppBrowserUrl(page)
             if (allowed != null) chatLinkOpener?.invoke(allowed)
-            else runCatching { view.context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page))) }
         }
     }
     return true
