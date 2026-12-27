@@ -82,6 +82,7 @@ class Message {
   Message.fromJson(Json value, this.position)
       : stableId = text(value['id']),
         requestId = text(value['client_message_id']),
+        runId = text(value['run_id']),
         role = text(value['role']) ?? '',
         body = text(value['content']) ?? '',
         preview =
@@ -90,6 +91,7 @@ class Message {
   final int position;
   final String? stableId;
   final String? requestId;
+  final String? runId;
   final String role;
   final String body;
   final bool preview;

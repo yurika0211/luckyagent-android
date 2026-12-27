@@ -12,6 +12,7 @@ import 'support/isolated_service.dart';
 class _Computers implements ComputerStore {
   List<Computer> saved = const [];
   String? active;
+  Future<void> Function()? beforeWrite;
 
   @override
   Future<({List<Computer> computers, String? activeId})> read() async =>
@@ -19,6 +20,7 @@ class _Computers implements ComputerStore {
 
   @override
   Future<void> write(List<Computer> computers, String? activeId) async {
+    await beforeWrite?.call();
     saved = List.of(computers);
     active = activeId;
   }
@@ -199,6 +201,7 @@ void main() {
     await conversation.stop();
     await until(() => conversation.pending.isEmpty);
     expect(service.stops, [session.id]);
+    expect(service.cancelTargets, ['run-1']);
     expect(service.chatIds, hasLength(1));
     conversation.disable();
 
@@ -206,5 +209,159 @@ void main() {
     await until(() => restored?.link == LinkState.online);
     expect(restored.pending, isEmpty);
     expect(service.chatIds, hasLength(1));
+  });
+
+  test('a newer failed pairing leaves the committed computer visible',
+      () async {
+    final firstComputer = await IsolatedService.open();
+    final secondComputer = await IsolatedService.open();
+    final credentials = _Computers();
+    final client = Client(credentials, MemoryConversations());
+    final writing = Completer<void>();
+    final finishWrite = Completer<void>();
+    credentials.beforeWrite = () {
+      writing.complete();
+      return finishWrite.future;
+    };
+    addTearDown(() async {
+      if (!finishWrite.isCompleted) finishWrite.complete();
+      client.dispose();
+      await firstComputer.close();
+      await secondComputer.close();
+    });
+
+    await client.restore();
+    final first = client.pair(
+        firstComputer.address.toString(), firstComputer.key,
+        bearer: false);
+    await writing.future;
+    expect(
+        await client.pair(secondComputer.address.toString(), 'rejected',
+            bearer: true),
+        isFalse);
+    finishWrite.complete();
+    expect(await first, isFalse);
+    expect(client.current?.gateway.computer.address, firstComputer.address);
+    expect(client.current?.gateway.computer.id, credentials.active);
+    expect(client.computers.single.address, firstComputer.address);
+  });
+
+  for (final accepted in [false, true]) {
+    test(
+        'retries once with the original ID after disconnect (accepted: $accepted)',
+        () async {
+      final service = await IsolatedService.open();
+      final api = gateway(service, 'retry');
+      final session = await api.createSession('断线');
+      final conversation = Conversation(api, MemoryConversations(), session.id)
+        ..enable();
+      addTearDown(() async {
+        conversation.dispose();
+        api.close();
+        await service.close();
+      });
+
+      await until(() => conversation.link == LinkState.online);
+      service.dropBeforeAccept = !accepted;
+      service.disconnectNext = accepted;
+      service.skipReplay = accepted;
+      await conversation.enqueue('只执行一遍');
+      await until(() =>
+          service.chatAttempts.length == 2 &&
+          conversation.pending.isEmpty &&
+          conversation.history.any((item) => item.role == 'assistant'));
+
+      expect(service.chatAttempts,
+          [service.chatIds.single, service.chatIds.single]);
+      expect(service.messages[session.id]!.map((item) => item['content']),
+          ['只执行一遍', '收到 只执行一遍']);
+    });
+  }
+
+  test('restoring a stop cannot cancel another run on the same session',
+      () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'retry-stop');
+    final session = await api.createSession('共享会话');
+    service.seedRunning(session.id, 'other-request', 'other-run');
+    final store = MemoryConversations();
+    await store.update(
+        api.computer.id,
+        session.id,
+        (_) => const ConversationRecord(
+            outbox: [Outbound('old-request', '旧请求', SendState.stopping)]));
+    final conversation = Conversation(api, store, session.id)..enable();
+    addTearDown(() async {
+      conversation.dispose();
+      api.close();
+      await service.close();
+    });
+
+    await until(
+        () => service.cancelTargets.isNotEmpty && conversation.pending.isEmpty);
+    expect(service.cancelTargets, ['old-request']);
+    expect(service.chatAttempts, isEmpty);
+    expect((await api.activity(session.id)).single['run_id'], 'other-run');
+    expect((await store.read(api.computer.id, session.id)).outbox.single.state,
+        SendState.cancelled);
+  });
+
+  test('a stale activity snapshot cannot stall the next send', () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'activity');
+    final session = await api.createSession('活动');
+    final conversation = Conversation(api, MemoryConversations(), session.id)
+      ..enable();
+    final stale = Completer<void>();
+    addTearDown(() async {
+      if (!stale.isCompleted) stale.complete();
+      conversation.dispose();
+      api.close();
+      await service.close();
+    });
+
+    service.requireApproval = true;
+    await conversation.enqueue('先审批');
+    await until(() => conversation.approvals.isNotEmpty);
+    service.delayActivity = stale;
+    final refresh = conversation.refresh();
+    await until(() => service.delayActivity == null);
+    await conversation.enqueue('下一条');
+    await conversation.resolve(
+        conversation.approvals.single.token, 'allow', '');
+    await until(() =>
+        conversation.pending.length == 1 &&
+        conversation.pending.single.state == SendState.queued);
+    stale.complete();
+    await refresh;
+    await until(
+        () => conversation.history.any((item) => item.body == '收到 下一条'));
+    expect(service.chatIds, hasLength(2));
+  });
+
+  test('a late approval belongs to the workspace that requested it', () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'approvals');
+    final session = await api.createSession('审批');
+    final conversation = Conversation(api, MemoryConversations(), session.id)
+      ..enable();
+    final stale = Completer<void>();
+    addTearDown(() async {
+      if (!stale.isCompleted) stale.complete();
+      conversation.dispose();
+      api.close();
+      await service.close();
+    });
+
+    service.requireApproval = true;
+    await conversation.enqueue('等审批');
+    await until(() => conversation.approvals.isNotEmpty);
+    service.delayApprovals = stale;
+    final request = conversation.refreshApprovals();
+    await until(() => service.delayApprovals == null);
+    conversation.disable();
+    stale.complete();
+    await request;
+    expect(conversation.approvals, isEmpty);
   });
 }

@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 import 'models.dart';
 
@@ -40,23 +42,39 @@ class SecureComputerStore implements ComputerStore {
           }));
 }
 
-enum SendState { queued, dispatched, stopping, cancelled }
+enum SendState { queued, dispatched, stopping, cancelled, failed }
 
 class Outbound {
-  const Outbound(this.id, this.message, this.state);
+  const Outbound(this.id, this.message, this.state, {this.runId});
 
   Outbound.fromJson(Json value)
-      : id = text(value['id']) ?? (throw const FormatException()),
-        message = text(value['message']) ?? (throw const FormatException()),
-        state = SendState.values.byName(value['state'] as String);
+      : id = requiredString(value, 'id'),
+        message = requiredString(value, 'message'),
+        state = SendState.values.byName(value['state'] as String),
+        runId = text(value['run_id']);
 
   final String id;
   final String message;
   final SendState state;
+  final String? runId;
 
-  Outbound withState(SendState state) => Outbound(id, message, state);
+  // LuckyAgent uses the client request ID as the chat run ID.
+  String get targetRun => runId ?? id;
 
-  Json toJson() => {'id': id, 'message': message, 'state': state.name};
+  bool get inFlight =>
+      state == SendState.dispatched || state == SendState.stopping;
+
+  Outbound withState(SendState state) =>
+      Outbound(id, message, state, runId: runId);
+
+  Outbound withRun(String runId) => Outbound(id, message, state, runId: runId);
+
+  Json toJson() => {
+        'id': id,
+        'message': message,
+        'state': state.name,
+        if (runId != null) 'run_id': runId,
+      };
 }
 
 class ConversationRecord {
@@ -76,35 +94,71 @@ class ConversationRecord {
 
 abstract interface class ConversationStore {
   Future<ConversationRecord> read(String computer, String session);
-  Future<void> write(String computer, String session, ConversationRecord value);
+
+  /// Applies a change to the latest committed record for this endpoint/session.
+  Future<ConversationRecord> update(String computer, String session,
+      ConversationRecord Function(ConversationRecord) change);
 }
 
 class FileConversationStore implements ConversationStore {
-  const FileConversationStore();
+  const FileConversationStore(
+      {Future<Directory> Function() directory = getApplicationSupportDirectory})
+      : _directory = directory;
+
+  final Future<Directory> Function() _directory;
+  static final _writers = <String, Future<void>>{};
 
   Future<File> _file(String computer, String session) async {
-    final root = await getApplicationSupportDirectory();
+    final root = await _directory();
     final name = base64Url.encode(utf8.encode(jsonEncode([computer, session])));
-    return File('${root.path}/conversations/$name.json');
+    return File('${root.absolute.path}/conversations/$name.json');
   }
 
-  @override
-  Future<ConversationRecord> read(String computer, String session) async {
-    final file = await _file(computer, session);
+  Future<ConversationRecord> _read(File file) async {
     if (!await file.exists()) return const ConversationRecord();
     return ConversationRecord.fromJson(
         object(jsonDecode(await file.readAsString())));
   }
 
   @override
-  Future<void> write(
-      String computer, String session, ConversationRecord value) async {
+  Future<ConversationRecord> read(String computer, String session) async =>
+      _read(await _file(computer, session));
+
+  @override
+  Future<ConversationRecord> update(String computer, String session,
+      ConversationRecord Function(ConversationRecord) change) async {
     final file = await _file(computer, session);
-    await file.parent.create(recursive: true);
-    final temp = File('${file.path}.tmp');
-    await temp.writeAsString(jsonEncode(value.toJson()), flush: true);
-    // The session serializes writers. An interruption leaves either the old
-    // document or the complete replacement at the committed path.
-    await temp.rename(file.path);
+    final predecessor = _writers[file.path];
+    final complete = Completer<void>();
+    _writers[file.path] = complete.future;
+    try {
+      if (predecessor != null) await predecessor;
+      await file.parent.create(recursive: true);
+      // The in-isolate queue also covers multiple store instances. Lock a
+      // separate file so replacing the record does not replace the lock.
+      final lock = await File('${file.path}.lock').open(mode: FileMode.append);
+      try {
+        await lock.lock(FileLock.blockingExclusive);
+        final current = await _read(file);
+        final next = change(current);
+        if (!identical(current, next)) {
+          final temp = File('${file.path}.${const Uuid().v4()}.tmp');
+          try {
+            await temp.writeAsString(jsonEncode(next.toJson()), flush: true);
+            await temp.rename(file.path);
+          } finally {
+            if (await temp.exists()) await temp.delete();
+          }
+        }
+        return next;
+      } finally {
+        await lock.close();
+      }
+    } finally {
+      complete.complete();
+      if (identical(_writers[file.path], complete.future)) {
+        _writers.remove(file.path);
+      }
+    }
   }
 }
