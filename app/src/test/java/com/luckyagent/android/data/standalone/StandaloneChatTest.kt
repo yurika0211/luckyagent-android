@@ -1,5 +1,6 @@
 package com.luckyagent.android.data.standalone
 
+import kotlinx.coroutines.async
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -8,6 +9,76 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StandaloneChatTest {
+    @Test
+    fun writeWhileCompactingQueuesBehindTheNewSummary() = kotlinx.coroutines.runBlocking {
+        val store = StandaloneStore(temporary.root)
+        store.update("s") { it.copy(messages = (1..8).map { n -> StandaloneMessage("user", "old$n") }) }
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val finish = java.util.concurrent.CountDownLatch(1)
+        val compact = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.update("s") {
+                entered.countDown()
+                check(finish.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                compactStandaloneSession(it, keepRecentTokens = 2)
+            }
+        }
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val send = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.addUser("s", "latest", "new") }
+            assertTrue(!send.isCompleted)
+            finish.countDown()
+            val summary = requireNotNull(compact.await()).summary
+            assertTrue(summary.contains("old1"))
+            send.await()
+            val reopened = StandaloneStore(temporary.root).load("s")
+            assertEquals(summary, reopened.summary)
+            assertEquals("latest", reopened.messages.last().turnId)
+        } finally {
+            finish.countDown()
+        }
+    }
+
+    @get:org.junit.Rule
+    val temporary = org.junit.rules.TemporaryFolder()
+
+    @Test
+    fun repliesMergeByTurnAcrossReorderedCompletionAndRestart() = kotlinx.coroutines.runBlocking {
+        val store = StandaloneStore(temporary.root)
+        store.addUser("s", "a", "A")
+        store.addUser("s", "b", "B")
+        assertEquals(listOf("A", "B"), StandaloneStore(temporary.root).load("s").messages.map { it.content })
+        store.addReply("s", "b", null, "reply B")
+        store.addReply("s", "a", "result", "reply A")
+        assertNull(store.addReply("s", "a", null, "duplicate"))
+        val restored = StandaloneStore(temporary.root).load("s")
+        assertEquals(listOf("A", "result", "reply A", "B", "reply B"), restored.messages.map { it.content })
+        assertEquals(listOf("a", "a", "a", "b", "b"), restored.messages.map { it.turnId })
+    }
+
+    @Test
+    fun cancelledTurnKeepsItsUserMessageWithoutOverwritingResend() = kotlinx.coroutines.runBlocking {
+        val store = StandaloneStore(temporary.root)
+        store.addUser("s", "a", "same")
+        store.addUser("s", "b", "same")
+        store.addReply("s", "b", null, "new")
+        assertNull(store.addReply("s", "a", null, "late") { true })
+        assertEquals(listOf("same", "same", "new"), store.load("s").messages.map { it.content })
+    }
+
+    @Test
+    fun corruptSessionAndFailedEditsLeaveOriginalBytesAlone() = kotlinx.coroutines.runBlocking {
+        val store = StandaloneStore(temporary.root)
+        val file = temporary.newFile("s.json")
+        file.writeText("{bad")
+        assertTrue(runCatching { store.addUser("s", "a", "one") }.isFailure)
+        assertEquals("{bad", file.readText())
+        file.writeText("""{"id":"s","messages":[{"role":"user","content":"old"}]}""")
+        val before = file.readBytes()
+        assertTrue(runCatching { store.update("s") { error("write failed") } }.isFailure)
+        assertTrue(before.contentEquals(file.readBytes()))
+        assertEquals("old", store.load("s").messages.single().content)
+    }
+
     @Test
     fun chatUrlAppendsCompletionsOnce() {
         assertEquals(

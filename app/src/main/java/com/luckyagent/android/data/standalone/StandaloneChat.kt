@@ -34,6 +34,7 @@ data class StandaloneMessage(
     val role: String,
     val content: String,
     val kind: String = "chat",
+    val turnId: String? = null,
 )
 
 @Serializable
