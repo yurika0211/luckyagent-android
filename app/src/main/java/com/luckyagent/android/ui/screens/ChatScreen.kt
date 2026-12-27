@@ -103,6 +103,7 @@ import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compress
@@ -1905,6 +1906,12 @@ private fun ChatConversation(
             )
             return@Column
         }
+        // Never restore a call or a pending permission grant into another chat.
+        var callOpen by remember(
+            visible, state.destination, state.taskConnection, searchIdentity, state.settings.wsUrl,
+            state.settings.activeRuntimeEndpointId, isRecordingVoice,
+        ) { mutableStateOf(false) }
+        if (callOpen) VoiceCallDialog(state, vm, onDismiss = { callOpen = false })
         ChatTopBar(
             trial = trial,
             state = state,
@@ -1916,6 +1923,14 @@ private fun ChatConversation(
             onOpenCanvas = { vm.navigate(AppDestination.Background) },
             onConnect = { vm.connectSocket(force = true) },
             onReconnect = { vm.connectSocket(force = true) },
+            onVoiceCall = {
+                if (isRecordingVoice || vm.chatPickerRequests.microphoneOrigin != null) {
+                    vm.showSnackbar("请先结束语音消息录音")
+                } else if (visible && vm.chatCurrent(state)) {
+                    messageSpeaker.release()
+                    callOpen = true
+                }
+            },
             searching = sessionSearchOpen,
             searchQuery = sessionSearchQuery,
             onSearchQuery = {
@@ -2913,6 +2928,7 @@ internal fun ChatTopBar(
     onOpenCanvas: () -> Unit,
     onConnect: () -> Unit,
     onReconnect: () -> Unit = {},
+    onVoiceCall: (() -> Unit)? = null,
     searching: Boolean = false,
     searchQuery: String = "",
     onSearchQuery: (String) -> Unit = {},
@@ -3006,6 +3022,12 @@ internal fun ChatTopBar(
                         ChatMenuItem(if (trial.enabled) "切回原版聊天" else "试用 Flutter 聊天", Icons.Outlined.Apps) {
                             moreExpanded = false
                             trial.switch(!trial.enabled)
+                        }
+                    }
+                    if (state.settings.connectionMode == "runtime" && onVoiceCall != null) {
+                        ChatMenuItem("语音通话", Icons.Outlined.Call) {
+                            moreExpanded = false
+                            onVoiceCall()
                         }
                     }
                     ChatMenuItem("搜索此会话", Icons.Outlined.Search) {
