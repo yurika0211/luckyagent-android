@@ -499,21 +499,13 @@ class LuckyAgentWsClient internal constructor(
         }
     }
 
-    private fun isReplayEnvelope(env: WsEnvelope): Boolean =
-        (env.data as? JsonObject)
-            ?.get("replay")
-            ?.let { (it as? JsonPrimitive)?.booleanOrNull } == true
-
     private fun commitEventCursorInternal(connection: ManagedConnection, env: WsEnvelope) {
-        val cursor = env.eventId?.takeIf { it.isNotBlank() }
-            ?: env.id?.takeIf { it.isNotBlank() }
-            ?: return
-        val replay = isReplayEnvelope(env)
         synchronized(connection) {
             if (connection.userClosed.get() || connections[connection.id] !== connection) return
-            if (replay && connection.hasLiveCursor) return
-            if (!replay) connection.hasLiveCursor = true
-            settingsRepository.saveEventCursor(connection.cursorKey, cursor)
+            env.commitCursor(connection.hasLiveCursor) { cursor, live ->
+                if (live) connection.hasLiveCursor = true
+                settingsRepository.saveEventCursor(connection.cursorKey, cursor)
+            }
         }
     }
 
@@ -934,6 +926,12 @@ private class FrameHeader(private val text: String) {
         }
         return false
     }
+}
+
+internal inline fun WsEnvelope.commitCursor(hasLiveCursor: Boolean, save: (String, Boolean) -> Unit) {
+    val cursor = eventId?.takeIf { it.isNotBlank() } ?: id?.takeIf { it.isNotBlank() } ?: return
+    val replay = ((data as? JsonObject)?.get("replay") as? JsonPrimitive)?.booleanOrNull == true
+    if (!hasLiveCursor || !replay) save(cursor, !replay)
 }
 
 internal fun socketStateForInboundFrame(env: WsEnvelope): SocketState? = when (env.type) {

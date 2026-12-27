@@ -36,6 +36,11 @@ class InboundFrameTest {
         val error = LuckyAgentWsClient.oversizedEnvelope(frame)
         assertEquals("error", error.type)
         assertEquals("outer", error.eventId)
+        val commits = mutableListOf<Pair<String, Boolean>>()
+        error.commitCursor(hasLiveCursor = true) { id, live -> commits += id to live }
+        assertTrue(commits.isEmpty())
+        error.commitCursor(hasLiveCursor = false) { id, live -> commits += id to live }
+        assertEquals(listOf("outer" to false), commits)
         assertEquals(kotlinx.serialization.json.JsonPrimitive(true),
             (error.data as kotlinx.serialization.json.JsonObject)["replay"])
         val fallback = """{"data":{"deeper":{"replay":true,"id":"bad"},"quoted":"\"id\":\"bad\""},"id":"outer"}"""
