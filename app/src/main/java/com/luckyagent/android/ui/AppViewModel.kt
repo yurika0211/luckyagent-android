@@ -1461,7 +1461,7 @@ class AppViewModel(
             if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@launch
             if (stoppedDuringRestore !== stopped) return@launch
             stoppedDuringRestore = null
-            val restoredItems = restored.filterNot { it.status == "Removed" }.map { cached ->
+            val restoredItems = restored.map { cached ->
                 OutboundQueueItem(
                     id = cached.clientMessageId,
                     sessionId = cached.sessionId,
@@ -1559,22 +1559,8 @@ class AppViewModel(
                     clientMessageId = item.id,
                 )
             }
-            if (!removed) {
-                // Persist a non-replayable tombstone if deletion alone failed.
-                val marked = writeOutboxRow {
-                    container.sessionCache.saveOutbound(
-                        settings.apiBase,
-                        CachedOutboundMessage(
-                            sessionId = item.sessionId, clientMessageId = item.id, preview = "", message = "",
-                            attachments = emptyList(), status = "Removed", requestId = null, error = null,
-                            createdAt = item.createdAt, updatedAt = System.currentTimeMillis(),
-                        ),
-                        settings.apiKey,
-                    )
-                }
-                if (!marked && currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) {
-                    _ui.update { it.copy(snackbarMessage = "未能清除本地待发记录，请在重启前核对消息") }
-                }
+            if (!removed && currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) {
+                _ui.update { it.copy(snackbarMessage = "未能清除本地待发记录，请在重启前核对消息") }
             }
         }
     }
@@ -1765,6 +1751,7 @@ class AppViewModel(
                 outboundQueue = outboundChatQueue.items(item.sessionId),
             )
         }
+        dispatchNextOutbound(item.sessionId)
     }
 
     /** Returns one queued/failed message to the composer and removes its row. */
@@ -1782,6 +1769,7 @@ class AppViewModel(
                 activityLine = null,
             )
         }
+        dispatchNextOutbound(item.sessionId)
     }
 
     private fun sessionRuns(sessionId: String): LinkedHashMap<String, ActiveRun> =
@@ -6554,7 +6542,7 @@ class AppViewModel(
                 processNotice = null,
                 outboundQueue = outboundChatQueue.items(sessionId),
                 activityLine = if (wasRunning) {
-                    "消息已排队 · 当前队列 ${outboundChatQueue.items(sessionId).count { item -> item.status == OutboundQueueStatus.Sending || item.status == OutboundQueueStatus.Queued }} 条"
+                    "消息已排队 · 当前队列 ${outboundChatQueue.items(sessionId).count { item -> item.status == OutboundQueueStatus.Sending || item.status == OutboundQueueStatus.Queued || item.status == OutboundQueueStatus.Persisting }} 条"
                 } else {
                     it.activityLine
                 },
