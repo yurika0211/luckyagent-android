@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import 'gateway.dart';
+import 'inbound_frame.dart';
 import 'models.dart';
 import 'open_ui.dart';
 import 'storage.dart';
@@ -62,6 +63,8 @@ class Conversation extends ChangeNotifier {
   int _activityRevision = 0;
   bool _fetchedHistory = false;
   String _liveCursor = '';
+  bool _hasLiveCursor = false;
+  Timer? _cursorTimer;
   String? _liveRun;
   String? _submittedOnSocket;
   (String, String)? _stopIssued;
@@ -119,6 +122,15 @@ class Conversation extends ChangeNotifier {
     _loaded = true;
   }
 
+  Future<void> _updateRecord(
+      ConversationRecord Function(ConversationRecord) change) async {
+    final next = await store.update(computerId, sessionId, change);
+    // Adopt a newer durable checkpoint even for draft recovery. An unchanged
+    // record must not overwrite a pending in-memory checkpoint.
+    if (next.cursor != _record.cursor) _liveCursor = next.cursor;
+    _record = next;
+  }
+
   Future<void> _save({
     List<Outbound> Function(List<Outbound>)? updateOutbox,
     String? cursor,
@@ -127,13 +139,16 @@ class Conversation extends ChangeNotifier {
     List<ChatAttachment> Function(List<ChatAttachment>)? changeAttachments,
   }) async {
     final previousCursor = _record.cursor;
-    _record = await store.update(computerId, sessionId, (current) {
+    final generation = _generation;
+    await _updateRecord((current) {
+      if (cursor != null && !_isCurrent(generation)) return current;
       final items = updateOutbox?.call(current.outbox) ?? current.outbox;
       // The event cursor is opaque. Preserve a checkpoint another writer
       // committed after this instance read its previous checkpoint.
-      final nextCursor = current.cursor == previousCursor
-          ? cursor ?? current.cursor
-          : current.cursor;
+      final nextCursor =
+          current.cursor == previousCursor && _isCurrent(generation)
+              ? cursor ?? _liveCursor
+              : current.cursor;
       final nextDraft =
           draft ?? (clearDrafts.contains(current.draft) ? '' : current.draft);
       final files = changeAttachments?.call(current.draftAttachments) ??
@@ -150,7 +165,27 @@ class Conversation extends ChangeNotifier {
           draft: nextDraft,
           draftAttachments: files);
     });
-    _changed();
+    if (cursor == null || updateOutbox != null) _changed();
+  }
+
+  // A stream can produce many deltas per frame. Coalesce cursor-only saves,
+  // but always include the latest checkpoint in a durable outbox transition.
+  void _scheduleCheckpoint(int generation) {
+    if (_cursorTimer != null || _liveCursor == _record.cursor) return;
+    _cursorTimer = Timer(const Duration(milliseconds: 250), () {
+      unawaited(_serialize(() async {
+        if (!_isCurrent(generation)) return;
+        _cursorTimer = null;
+        if (_liveCursor == _record.cursor) return;
+        try {
+          await _save(cursor: _liveCursor);
+        } on Exception {
+          if (!_isCurrent(generation)) return;
+          error = '无法保存恢复位置，重启后可能回放最近的消息';
+          _changed();
+        }
+      }));
+    });
   }
 
   void enable() {
@@ -175,6 +210,9 @@ class Conversation extends ChangeNotifier {
     }
     _liveUiOwner = null;
     _generation++;
+    _hasLiveCursor = false;
+    _cursorTimer?.cancel();
+    _cursorTimer = null;
     _approvalRevision++;
     _checkingActivity = false;
     _activityReady = false;
@@ -267,7 +305,7 @@ class Conversation extends ChangeNotifier {
   Future<bool> recoverDraft(String proposal) => _serialize(() async {
         await _load();
         var recovered = false;
-        _record = await store.update(computerId, sessionId, (latest) {
+        await _updateRecord((latest) {
           if (proposal.trim().isEmpty ||
               latest.draft.isNotEmpty ||
               latest.draftAttachments.isNotEmpty) {
@@ -612,11 +650,15 @@ class Conversation extends ChangeNotifier {
 
   Future<void> _receive(Object? raw, int generation) async {
     try {
-      if (raw is! String || raw.length > 4 * 1024 * 1024) return;
-      final frame = object(jsonDecode(raw));
-      if (frame['session_id'] != null && frame['session_id'] != sessionId) {
-        return;
-      }
+      if (raw is! String || !_isCurrent(generation)) return;
+      final length = raw.length;
+      final oversized = length > maxInboundChars;
+      final frame =
+          oversized ? const <String, Object?>{} : object(jsonDecode(raw));
+      final header = oversized
+          ? InboundHeader.oversized(raw, sessionId)
+          : InboundHeader.decoded(frame, sessionId);
+      if (header == null) return;
       final data = switch (frame['data']) {
         final Json object => object,
         final String content => <String, Object?>{'content': content},
@@ -624,10 +666,14 @@ class Conversation extends ChangeNotifier {
       };
       await _serialize(() async {
         if (!_isCurrent(generation)) return;
-        final eventId = text(frame['event_id']);
-        if (eventId != null && _seen.contains(eventId)) return;
-        final replay = data['replay'] == true;
-        final cursor = !replay ? eventId ?? _liveCursor : _liveCursor;
+        final eventId = header.eventId;
+        final checkpoint = header.checkpoint(_hasLiveCursor);
+        if (eventId != null && _seen.contains(eventId)) {
+          if (!header.replay) _hasLiveCursor = true;
+          return;
+        }
+        final previous = _record.cursor;
+        final cursor = checkpoint ?? _liveCursor;
         final parent = text(frame['parent_id']) ?? text(data['request_id']);
         final run = text(frame['run_id']);
         final active = _active;
@@ -649,6 +695,7 @@ class Conversation extends ChangeNotifier {
         if (ownsRun && run != null && (progressing || chunk)) {
           if (active.runId != run) {
             await _save(
+                cursor: cursor,
                 updateOutbox: (items) => [
                       for (final item in items)
                         item.id == active.id && item.inFlight
@@ -681,7 +728,7 @@ class Conversation extends ChangeNotifier {
               terminals.observe(active.id, type as String, data);
             }
           case 'ui_delta':
-            if (raw.length <= 256 * 1024) {
+            if (length <= 256 * 1024) {
               if (ownsChoice && data['tree_id'] == choice.tree) {
                 _acceptOpenUi(choice.owner, data);
               } else if (ownsRun && active.state == SendState.dispatched) {
@@ -738,14 +785,25 @@ class Conversation extends ChangeNotifier {
           case 'approval' || 'approval_request' || 'approval_resolved':
             unawaited(refreshApprovals());
         }
+        if (!_isCurrent(generation)) return;
+        // Settlement and run binding write their cursor atomically with the
+        // outbox. Never overwrite a checkpoint observed from a different writer.
+        if (_record.cursor == previous) _liveCursor = cursor;
+        _scheduleCheckpoint(generation);
+        if (checkpoint != null && !header.replay) _hasLiveCursor = true;
         if (eventId != null) {
           _seen.add(eventId);
           if (_seen.length > 2048) _seen.remove(_seen.first);
         }
-        _liveCursor = cursor;
+        if (oversized) {
+          // A discarded body says nothing about whether the run finished.
+          error = '聊天事件过大，正在核对历史和活动状态';
+          unawaited(refresh());
+        }
         _changed();
       });
     } on Exception {
+      if (!_isCurrent(generation)) return;
       error = '聊天事件无法处理，请核对历史后重试';
       _changed();
     }
