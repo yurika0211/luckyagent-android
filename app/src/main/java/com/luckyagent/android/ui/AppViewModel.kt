@@ -8668,9 +8668,11 @@ internal fun createOpenUiHostBackend(
             }
             ?: api.listDeliverables(settings).getOrNull()?.let { resp ->
                 val items = resp.deliverables.ifEmpty { resp.entries }
-                matchedEntry = items.firstOrNull {
-                    it.id == deliverable || it.filePath == deliverable || it.fileName == deliverable
-                }
+                matchedEntry = items.firstOrNull { it.id == deliverable }
+                    ?: items.firstOrNull {
+                        !Regex("[0-9a-f]{16}").matches(deliverable) &&
+                            (it.filePath == deliverable || it.fileName == deliverable)
+                    }
                 matchedEntry?.fileUrl?.takeIf { it.isNotBlank() }
                     ?: matchedEntry?.filePath?.let { artifactDescriptorFor(it, settings.apiBase)?.fileUrl }
             }

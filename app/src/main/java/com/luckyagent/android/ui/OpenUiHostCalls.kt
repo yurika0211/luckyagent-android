@@ -28,6 +28,7 @@ internal fun AppUiState.validCard(bubble: ChatBubble, node: OpenUiNode, write: B
     val live = bubbles.singleOrNull { it.id == bubble.id } ?: return false
     if (live.streaming || live.openUi != tree || tree.state.equals("streaming", ignoreCase = true)) return false
     if (tree.nodes.singleOrNull { it.id == node.id } != node) return false
+    if (live.isFileSendWidget() && live.attachments != bubble.attachments) return false
     if (!write) return true
     return node.canSendSandboxAction() && tree.treeId !in openUiInFlightTreeIds &&
         (socketState == SocketState.Connected || socketState == SocketState.Running) &&
@@ -108,8 +109,11 @@ internal class OpenUiHostCalls {
         }
         if (write && !pendingWrites.add(key)) return Result.failure(IllegalStateException("已有操作正在处理"))
         return try {
-            if (write) {
+            if (write || bubble.isFileSendWidget()) {
                 val params = OpenUiHostRpcDispatcher.parseParamsObject(call.paramsJson).getOrThrow()
+                if (bubble.isFileSendWidget() && !bubble.permitsDeliveryCall(origin.settings.apiBase, op, params)) {
+                    error("文件与交付记录不匹配")
+                }
                 val details = origin.writeDetails(op, params)
                 if (!call.confirm(writeTitle(op), details)) error("操作已取消")
                 if (!valid()) error("卡片已失效")
