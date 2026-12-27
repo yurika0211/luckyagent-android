@@ -2334,7 +2334,7 @@ class AppViewModel(
             ?: extractField(data, "display")
             ?: extractText(data)
             ?: "")
-        val success = when (val raw = (data as? JsonObject)?.get("success")) {
+        val success = if (rejectedToolOutput(output)) false else when (val raw = (data as? JsonObject)?.get("success")) {
             is JsonPrimitive -> when {
                 raw.isString -> raw.contentOrNull?.toBooleanStrictOrNull() ?: true
                 else -> runCatching { raw.content.toBooleanStrict() }.getOrElse {
@@ -2562,6 +2562,11 @@ class AppViewModel(
                         stepId = id.removePrefix("tool-").takeIf { it != id },
                     ),
                 )
+            }
+            if (done && name == "terminal") {
+                list.firstOrNull { it.id == id }?.terminalMonitor()?.let { card ->
+                    if (list.none { it.id == card.id }) list.insertBeforeStreamingAnswer(card)
+                }
             }
             st.copy(bubbles = list)
         }

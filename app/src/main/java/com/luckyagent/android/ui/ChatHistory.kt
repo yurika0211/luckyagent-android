@@ -44,6 +44,7 @@ internal fun projectHistoryBubbles(
                     content = bubble.content,
                     searchText = bubble.searchText,
                     toolOutput = bubble.toolOutput,
+                    toolSuccess = bubble.toolSuccess,
                     attachments = if (bubble.attachments.isNotEmpty()) bubble.attachments else call.attachments,
                     // A call lives on the assistant row; its result owns these
                     // fields, including the ordinal used to expand a preview.
@@ -59,7 +60,13 @@ internal fun projectHistoryBubbles(
         }
     }
     promoteToolMediaToAnswer(bubbles)
-    return bubbles
+    val monitors = mutableSetOf<String>()
+    return buildList {
+        for (row in bubbles) {
+            add(row)
+            row.terminalMonitor()?.let { if (monitors.add(it.id)) add(it) }
+        }
+    }
 }
 
 /**
@@ -185,6 +192,11 @@ internal fun ProviderMessage.toHistoryBubbles(
             content = base,
             toolName = name ?: "tool",
             toolOutput = base.takeIf { it.isNotBlank() },
+            toolSuccess = when {
+                rejectedToolOutput(raw) || status in setOf("error", "timeout", "sandbox", "missing", "sudo") -> false
+                status == "ok" -> true
+                else -> null
+            },
             toolDone = true,
             stepId = toolCallId,
             attachments = messageAttachments,

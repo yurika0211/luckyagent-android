@@ -1644,6 +1644,10 @@ class LuckyAgentApi(
         }
     }
 
+    // Bound to the card's native origin. Ignore session IDs from HTML/JS.
+    private fun terminalScope(origin: ClientSettings) =
+        mapOf("session_id" to origin.sessionId.ifBlank { "android-main" })
+
     suspend fun listTerminalTasks(
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<TerminalTasksResponse> = withManagementConnection(origin) { connection ->
@@ -1651,6 +1655,7 @@ class LuckyAgentApi(
             managementGetJson(
                 connection = connection,
                 path = "/api/v1/terminal/tasks",
+                query = terminalScope(origin),
                 label = "terminal tasks",
             )
         }
@@ -1665,9 +1670,9 @@ class LuckyAgentApi(
         runCatching {
             val id = taskId.trim()
             require(id.isNotEmpty()) { "terminal task id required" }
-            val query = mapOf(
+            val query = terminalScope(origin) + mapOf(
                 "offset" to offset.coerceAtLeast(0L).toString(),
-                "limit" to limit.coerceIn(1, 262_144).toString(),
+                "limit" to limit.coerceIn(1, 32_768).toString(),
             )
             val request = connection.managementSegmentsQueryRequest(
                 "/api/v1/terminal/tasks",
@@ -1699,6 +1704,7 @@ class LuckyAgentApi(
                 id,
                 "input",
                 payload = payload,
+                query = terminalScope(origin),
                 label = "terminal input",
             )
         }
@@ -1718,6 +1724,7 @@ class LuckyAgentApi(
                 id,
                 "kill",
                 payload = "{}",
+                query = terminalScope(origin),
                 label = "terminal kill",
             )
         }

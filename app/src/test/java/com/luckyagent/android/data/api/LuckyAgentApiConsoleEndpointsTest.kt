@@ -81,6 +81,7 @@ class LuckyAgentApiConsoleEndpointsTest {
 
     @Test
     fun terminalEndpointsSendAuthAndDecodePayloads() = runBlocking {
+        origin = origin.copy(sessionId = "local/test & 1")
         server.enqueue(
             MockResponse().setBody(
                 """{"tasks":[{"task_id":"shell-1","command":"npm test","workdir":"/ws","state":"running","started_at":"2026-12-25T10:00:00Z","total_bytes":512,"retained_start_offset":0}],"count":1}""",
@@ -99,6 +100,7 @@ class LuckyAgentApiConsoleEndpointsTest {
         assertEquals("shell-1", tasks.tasks.single().taskId)
         assertEquals("running", tasks.tasks.single().state)
         val r1 = server.takeRequest()
+        assertEquals(origin.sessionId, r1.requestUrl?.queryParameter("session_id"))
         assertEquals("GET", r1.method)
         assertEquals("/api/v1/terminal/tasks", r1.requestUrl?.encodedPath)
         assertEquals("Bearer secret-token", r1.getHeader("Authorization"))
@@ -108,6 +110,7 @@ class LuckyAgentApiConsoleEndpointsTest {
         assertEquals(105L, output.nextOffset)
         assertEquals(0, output.exitCode)
         val r2 = server.takeRequest()
+        assertEquals(origin.sessionId, r2.requestUrl?.queryParameter("session_id"))
         assertEquals("GET", r2.method)
         assertEquals("/api/v1/terminal/tasks/shell-1/output", r2.requestUrl?.encodedPath)
         assertEquals("100", r2.requestUrl?.queryParameter("offset"))
@@ -115,6 +118,7 @@ class LuckyAgentApiConsoleEndpointsTest {
 
         api.sendTerminalInput("shell-1", "y\n", eof = true, origin = origin).getOrThrow()
         val r3 = server.takeRequest()
+        assertEquals(origin.sessionId, r3.requestUrl?.queryParameter("session_id"))
         assertEquals("POST", r3.method)
         assertEquals("/api/v1/terminal/tasks/shell-1/input", r3.requestUrl?.encodedPath)
         val r3Body = r3.body.readUtf8()
@@ -123,6 +127,7 @@ class LuckyAgentApiConsoleEndpointsTest {
 
         api.killTerminalTask("shell-1", origin).getOrThrow()
         val r4 = server.takeRequest()
+        assertEquals(origin.sessionId, r4.requestUrl?.queryParameter("session_id"))
         assertEquals("POST", r4.method)
         assertEquals("/api/v1/terminal/tasks/shell-1/kill", r4.requestUrl?.encodedPath)
     }
