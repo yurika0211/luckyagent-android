@@ -128,6 +128,8 @@ class Message {
         toolCalls = objects(value['tool_calls']),
         attachments = ChatAttachment.list(value['attachments']),
         toolName = text(value['name']),
+        toolCallId = text(value['tool_call_id']),
+        status = text(value['status']),
         preview = value['content_truncated'] == true ||
             value['blob_hash'] != null ||
             _truncation.hasMatch(text(value['content']) ?? '');
@@ -140,6 +142,8 @@ class Message {
   final String body;
   final String? blobHash;
   final String? toolName;
+  final String? toolCallId;
+  final String? status;
   final List<Json> toolCalls;
   final List<ChatAttachment> attachments;
   final bool preview;

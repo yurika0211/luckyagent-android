@@ -28,6 +28,7 @@ import 'reading_screen.dart';
 import 'server_management_screen.dart';
 import 'storage.dart' show SendState;
 import 'tasks_screen.dart';
+import 'terminal_screen.dart';
 
 Future<void> _attempt(
     BuildContext context, Future<void> Function() action) async {
@@ -656,6 +657,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ],
       };
 
+  Json _terminalRow(String task) =>
+      _historyRow('terminal-monitor-$task', 'assistant', '后台终端 · 已启动',
+          openUi: conversation.terminals.cursor(task) == 0 ? '查看进度' : '继续查看');
+
   String _historyId(Message message) =>
       'history-${message.stableId ?? message.position}';
 
@@ -670,6 +675,21 @@ class _ConversationScreenState extends State<ConversationScreen> {
         final message = documents[id];
         if (message != null) _readMessage(message);
       case 'historyMedia':
+        const prefix = 'terminal-monitor-';
+        if (id.startsWith(prefix)) {
+          final task = id.substring(prefix.length);
+          final origin = conversation;
+          if (origin.terminals.contains(task)) {
+            unawaited(Navigator.of(context)
+                .push<void>(MaterialPageRoute(
+              builder: (_) => TerminalScreen(conversation: origin, task: task),
+            ))
+                .then((_) {
+              if (mounted) setState(() {});
+            }));
+          }
+          return;
+        }
         final message = documents[id];
         final preview = previews[message] ?? transientPreviews[id];
         if (preview?.label != null) {
@@ -1017,7 +1037,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
               };
               final rows = <Json>[
                 for (final MapEntry(key: id, value: message)
-                    in documents.entries)
+                    in documents.entries) ...[
                   if (message.role == 'tool' ||
                       (message.body.isEmpty && message.toolCalls.isNotEmpty))
                     _historyRow(
@@ -1036,6 +1056,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         openUi: previews[message]?.label,
                         attachments: previews[message]?.attachments ??
                             message.attachments),
+                  if (conversation.terminals.history[message]
+                      case final String task)
+                    _terminalRow(task),
+                ],
                 for (final turn in conversation.finished) ...[
                   if (!conversation.hasRecordedUserMessage(turn.request,
                       baseline: turn.baseline))
@@ -1062,6 +1086,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         SendState.cancelled => null,
                       },
                     ),
+                for (final task in conversation.terminals.live)
+                  _terminalRow(task),
                 if (conversation.partial.isNotEmpty ||
                     transientPreviews['stream']?.label != null)
                   _historyRow('stream', 'assistant', conversation.partial,

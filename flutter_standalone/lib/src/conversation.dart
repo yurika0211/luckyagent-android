@@ -9,6 +9,7 @@ import 'gateway.dart';
 import 'models.dart';
 import 'open_ui.dart';
 import 'storage.dart';
+import 'terminal_monitor.dart';
 
 enum LinkState { offline, connecting, online }
 
@@ -32,6 +33,7 @@ class Conversation extends ChangeNotifier {
   final Gateway gateway;
   final ConversationStore store;
   final String sessionId;
+  final terminals = TerminalMonitors();
 
   ConversationRecord _record = const ConversationRecord();
   final _seen = <String>{};
@@ -613,6 +615,15 @@ class Conversation extends ChangeNotifier {
           case 'status' when progressing:
             if (run != null) _updateActivity(run, state);
             if (ownsRun) _sendStop();
+          case 'tool_call' || 'tool' || 'tool_result':
+            if (ownsRun &&
+                active.state == SendState.dispatched &&
+                (parent == null || parent == active.id) &&
+                (run == null || active.runId == null || run == active.runId) &&
+                (data['session_id'] == null ||
+                    data['session_id'] == sessionId)) {
+              terminals.observe(active.id, type as String, data);
+            }
           case 'ui_delta':
             if (raw.length <= 256 * 1024) {
               if (ownsChoice && data['tree_id'] == choice.tree) {
@@ -785,6 +796,7 @@ class Conversation extends ChangeNotifier {
         final id = item.stableId;
         return id == null || ids.add(id);
       }).toList(growable: false);
+      terminals.projectHistory(history);
       _nextOffset = keepOlder && history.isNotEmpty
           ? page.total! - history.first.position
           : page.nextOffset;
@@ -808,6 +820,18 @@ class Conversation extends ChangeNotifier {
         _changed();
       }
     }
+  }
+
+  Future<TerminalOutput> readTerminal(String task, int offset) async {
+    final generation = _generation;
+    bool current() =>
+        _isCurrent(generation) &&
+        link == LinkState.online &&
+        terminals.contains(task);
+    if (!current()) throw const GatewayException('请在原会话重新连接后读取');
+    final result = await gateway.terminalOutput(sessionId, task, offset);
+    if (!current()) throw const GatewayException('连接已变化，请重试');
+    return result;
   }
 
   Future<Message> readFullMessage(Message target) async {

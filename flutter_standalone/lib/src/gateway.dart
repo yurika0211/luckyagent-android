@@ -8,6 +8,7 @@ import 'package:http/http.dart' show MultipartFile, MultipartRequest;
 import 'models.dart';
 import 'runtime_config.dart';
 import 'server_task.dart';
+import 'terminal_monitor.dart';
 
 class Gateway {
   Gateway(this.computer);
@@ -35,6 +36,7 @@ class Gateway {
     Json? body,
     MultipartRequest? multipart,
     Duration timeout = _timeout,
+    int? maxResponseBytes,
     void Function(HttpHeaders)? onHeaders,
   }) async {
     if (_closed) throw const GatewayException('电脑连接已关闭');
@@ -66,7 +68,19 @@ class Gateway {
         });
       }
       onHeaders?.call(response.headers);
-      final payload = await utf8.decoder.bind(response).join().timeout(timeout);
+      Stream<List<int>> bytes = response;
+      if (maxResponseBytes != null) {
+        var received = 0;
+        bytes = response.map((chunk) {
+          received += chunk.length;
+          if (received > maxResponseBytes) {
+            request?.abort();
+            throw const GatewayException('响应超过读取上限');
+          }
+          return chunk;
+        });
+      }
+      final payload = await utf8.decoder.bind(bytes).join().timeout(timeout);
       if (payload.trim().isEmpty) return const {};
       return object(jsonDecode(payload));
     } on TimeoutException {
@@ -254,6 +268,24 @@ class Gateway {
       'decision': decision,
       'input': input,
     });
+  }
+
+  Future<TerminalOutput> terminalOutput(
+      String session, String task, int offset) async {
+    if (session.trim().isEmpty ||
+        !validTerminalTask(task) ||
+        !validTerminalOffset(offset)) {
+      throw const GatewayException('终端任务或读取位置无效');
+    }
+    final value = await _request('GET', ['terminal', 'tasks', task, 'output'],
+        query: {
+          'session_id': session,
+          'offset': '$offset',
+          'limit': '$terminalPageSize',
+        },
+        // Allow JSON escaping of every byte while bounding the decoded body.
+        maxResponseBytes: 64 * 1024);
+    return TerminalOutput.parse(value, session, task, offset);
   }
 
   Future<List<ServerTask>> tasks() async => objects(
