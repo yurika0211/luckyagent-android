@@ -507,6 +507,44 @@ class HtmlPreviewTest {
         assertFalse(shim.contains("bottom+8"))
     }
 
+    @Test fun expiredActionCannotRunWhenMainResumesOrDuplicateARetry() {
+        val jobs = ArrayDeque<Runnable>()
+        var actions = 0
+        var main = false
+        val raw = """{"operation":"step"}"""
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+            canSendActionCheck = { true }, onAction = { actions++; true },
+            isMainThread = { main }, postToMain = { jobs.addLast(it); true },
+            actionTimeoutMs = 0,
+        )
+        assertFalse(bridge.sendAction(raw))
+        assertEquals(1, jobs.size)
+        main = true
+        assertTrue(bridge.sendAction(raw))
+        jobs.removeFirst().run()
+        assertEquals(1, actions)
+    }
+
+    @Test fun queuedActionRechecksPermissionAndDocumentBeforeDispatch() {
+        var calls = 0
+        lateinit var bridge: LuckyOpenUiBridge
+        for (retire in listOf(false, true)) {
+            var allowed = true
+            bridge = LuckyOpenUiBridge(
+                treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+                canSendActionCheck = { allowed }, onAction = { calls++; true },
+                isMainThread = { false }, postToMain = { task ->
+                    if (retire) bridge.invalidateDocument() else allowed = false
+                    task.run()
+                    true
+                },
+            )
+            assertFalse(bridge.sendAction("""{"operation":"step"}"""))
+        }
+        assertEquals(0, calls)
+    }
+
     @Test fun luckyOpenUiBridgeSyncsSendActionResultEnforcesUtf8CapAndReportsBlockReason() {
         val notices = mutableListOf<String>()
         var stored: String? = null

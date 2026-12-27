@@ -605,6 +605,7 @@ internal class LuckyOpenUiBridge(
     private val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
     private val resolveInvoke: (callId: String, result: Result<String>) -> Unit = { _, _ -> },
     private val onInFlightCountChanged: (Int) -> Unit = {},
+    private val actionTimeoutMs: Long = 1_500,
 ) {
     private val dispatching = AtomicBoolean(false)
     private val inFlightInvokes = AtomicInteger(0)
@@ -736,20 +737,34 @@ internal class LuckyOpenUiBridge(
         }
         val latch = CountDownLatch(1)
         val result = AtomicBoolean(false)
-        val posted = postToMain {
+        // Exactly one side owns dispatching: a cancelled post or the main-thread handler.
+        val pending = AtomicBoolean(true)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(actionTimeoutMs)
+        val posted = postToMain dispatch@{
+            if (!pending.get()) return@dispatch
+            val allowed = canSendAction() && System.nanoTime() < deadline
+            if (!pending.compareAndSet(true, false)) return@dispatch
             try {
-                result.set(canSendAction() && onAction(action))
+                result.set(allowed && onAction(action))
             } finally {
                 dispatching.set(false)
                 latch.countDown()
             }
         }
-        if (!posted) {
+        val completed = posted && try {
+            latch.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (completed) return result.get()
+        if (pending.compareAndSet(true, false)) {
             dispatching.set(false)
             return false
         }
-        val completed = runCatching { latch.await(1500, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-        return completed && result.get()
+        // A handler already executing cannot be recalled. Report acceptance
+        // instead of inviting a second submission while its result is pending.
+        return latch.count != 0L || result.get()
     }
 }
 
