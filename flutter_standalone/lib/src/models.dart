@@ -130,6 +130,10 @@ class Message {
         toolName = text(value['name']),
         toolCallId = text(value['tool_call_id']),
         status = text(value['status']),
+        deliveryComplete = value['streaming'] != true &&
+            value['interrupted'] != true &&
+            value['success'] != false &&
+            value['tool_success'] != false,
         preview = value['content_truncated'] == true ||
             value['blob_hash'] != null ||
             _truncation.hasMatch(text(value['content']) ?? '');
@@ -144,6 +148,7 @@ class Message {
   final String? toolName;
   final String? toolCallId;
   final String? status;
+  final bool deliveryComplete;
   final List<Json> toolCalls;
   final List<ChatAttachment> attachments;
   final bool preview;

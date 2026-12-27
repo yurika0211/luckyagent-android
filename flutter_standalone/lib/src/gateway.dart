@@ -10,6 +10,8 @@ import 'runtime_config.dart';
 import 'server_task.dart';
 import 'terminal_monitor.dart';
 
+part 'delivery_reader.dart';
+
 class Gateway {
   Gateway(this.computer);
 
@@ -19,6 +21,7 @@ class Gateway {
   static const _maxFileBytes = 31 * 1024 * 1024;
 
   final Computer computer;
+  final _deliveryReaders = <DeliveryReader>{};
   bool _closed = false;
   final _http = HttpClient()..connectionTimeout = _timeout;
 
@@ -218,7 +221,40 @@ class Gateway {
           : null;
     } on GatewayException {
       return null;
+    } on FormatException {
+      return null;
     }
+  }
+
+  DeliveryMedia? bindDelivery(ChatAttachment item, Json initial) {
+    if (_closed || initial.containsKey('file_url')) return null;
+    final id = deliverableId(item);
+    final mime = _normalMime(text(initial['mime_type']));
+    final size = initial['file_size'];
+    if (id == null ||
+        id != initial['deliverable_id'] ||
+        size is! int ||
+        size <= 0 ||
+        item.size != size ||
+        _normalMime(item.mime) != mime ||
+        initial['preview_kind'] != mime.split('/').first ||
+        (mime.startsWith('image/') && size > 12 * 1024 * 1024)) {
+      return null;
+    }
+    final uri = _artifactUri(item);
+    final extension =
+        uri.queryParameters['path']!.split('.').last.toLowerCase();
+    if (_formats[mime]?.contains(extension) != true) return null;
+    return DeliveryMedia._(this, item, uri, mime, size);
+  }
+
+  DeliveryReader openDelivery(DeliveryMedia media) {
+    if (_closed || !identical(media._owner, this)) {
+      throw const GatewayException('交付文件不属于当前连接');
+    }
+    final reader = DeliveryReader._(media);
+    _deliveryReaders.add(reader);
+    return reader;
   }
 
   Future<Uint8List> readAttachment(ChatAttachment item) async {
@@ -429,6 +465,9 @@ class Gateway {
 
   void close() {
     _closed = true;
+    for (final reader in _deliveryReaders.toList()) {
+      reader.close();
+    }
     _http.close(force: true);
   }
 }

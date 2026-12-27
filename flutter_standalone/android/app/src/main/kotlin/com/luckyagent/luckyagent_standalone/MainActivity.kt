@@ -16,10 +16,12 @@ class MainActivity : FlutterActivity() {
     private var legacy: MethodChannel? = null
     private var pairing: MethodChannel? = null
     private var export: AttachmentExport? = null
+    private var delivery: DeliveryPlayer? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        delivery = DeliveryPlayer(applicationContext, flutterEngine)
         legacy = MethodChannel(messenger, "luckyagent.standalone/legacy",
             StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
         legacy?.setMethodCallHandler { call, result ->
@@ -104,7 +106,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onStop() {
+        delivery?.stop()
+        super.onStop()
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        delivery?.dispose()
+        delivery = null
         legacy?.setMethodCallHandler(null)
         legacy = null
         pairing?.setMethodCallHandler(null)

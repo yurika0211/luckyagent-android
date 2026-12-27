@@ -17,6 +17,7 @@ import 'attachment_screen.dart';
 import 'client.dart';
 import 'conversation.dart';
 import 'conversation_pet.dart';
+import 'delivery_media.dart';
 import 'gateway.dart';
 import 'legacy_recovery.dart';
 import 'legacy_screen.dart';
@@ -722,14 +723,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _showOpenUi(String original, OpenUiPreview preview) {
-    final gateway = conversation.gateway;
+    final owner = conversation;
+    final gateway = owner.gateway;
     final files = preview.attachments;
     return showDialog<void>(
       context: context,
       builder: (dialogContext) => ListenableBuilder(
-        listenable: conversation,
+        listenable: owner,
         builder: (context, _) {
-          final shown = conversation.currentOpenUi(preview);
+          final shown = owner.currentOpenUi(preview);
+          final media = shown.media;
+          final canPlay = media != null &&
+              owner.link == LinkState.online &&
+              DeliveryMediaScreen.supports(media);
           return ChatRichPreviewDialog(
             document: {
               'nodes': conversation.actionNodes(shown),
@@ -738,14 +744,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   {
                     'index': index,
                     'name': file.name,
-                    'kind': file.type == 'image' ? 'image' : 'file',
+                    'kind': canPlay && identical(media.file, file)
+                        ? media.kind
+                        : file.type == 'image' && !shown.isDelivery
+                            ? 'image'
+                            : 'file',
                     'downloadLabel': '查看附件',
                   },
               ],
               'extra': shown.tree != null,
             },
             action: (action, [String value = '']) {
-              if (!mounted || !identical(conversation.gateway, gateway)) return;
+              if (!mounted ||
+                  !identical(conversation, owner) ||
+                  !identical(conversation.gateway, gateway)) {
+                return;
+              }
               switch (action) {
                 case 'richChoice':
                   final parts = value.split(':');
@@ -760,7 +774,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   if (index == null || index < 0 || index >= files.length) {
                     return;
                   }
-                  unawaited(_openAttachments([files[index]]));
+                  if (action == 'richAttachment' &&
+                      canPlay &&
+                      identical(media.file, files[index])) {
+                    if (owner.link != LinkState.online) return;
+                    Navigator.of(dialogContext).push<void>(MaterialPageRoute(
+                      builder: (_) => DeliveryMediaScreen(
+                        owner: owner,
+                        media: media,
+                      ),
+                    ));
+                  } else {
+                    unawaited(_openAttachments([files[index]]));
+                  }
                 case 'richOriginal':
                   Navigator.of(dialogContext).push<void>(MaterialPageRoute(
                     builder: (_) => ReadingScreen(

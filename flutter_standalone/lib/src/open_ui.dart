@@ -9,6 +9,7 @@ class OpenUiPreview {
     required this.nodes,
     required this.tree,
     required this.isDelivery,
+    this.media,
     this.liveOwner,
   });
 
@@ -16,6 +17,7 @@ class OpenUiPreview {
   final List<Json> nodes;
   final Json? tree;
   final bool isDelivery;
+  final DeliveryMedia? media;
   final String? liveOwner;
 
   String? get label => isDelivery
@@ -63,7 +65,9 @@ Json? mergeOpenUiDelta(Json? current, Json update) {
 }
 
 OpenUiPreview previewOpenUi(Json? tree, Gateway gateway,
-    {List<ChatAttachment> attachments = const [], String? liveOwner}) {
+    {List<ChatAttachment> attachments = const [],
+    Iterable<ChatAttachment> deliveryFiles = const [],
+    String? liveOwner}) {
   final input = _visibleStates.contains(tree?['state'])
       ? objects(tree?['nodes'])
       : const <Json>[];
@@ -71,13 +75,24 @@ OpenUiPreview previewOpenUi(Json? tree, Gateway gateway,
     for (final (index, node) in input.take(24).indexed)
       if (_documentNode(node, index) case final Json view) view,
   ];
+  final initial =
+      tree?['state'] == 'complete' ? _deliveryState(tree, input) : null;
+  final isDelivery = initial != null &&
+      attachments.any(
+          (item) => gateway.deliverableId(item) == initial['deliverable_id']);
   return OpenUiPreview(
     attachments: attachments,
     liveOwner: liveOwner,
     nodes: nodes,
     tree: nodes.isEmpty ? null : tree,
-    isDelivery: tree?['state'] == 'complete' &&
-        _matchesDelivery(tree, input, attachments, gateway),
+    isDelivery: isDelivery,
+    media: isDelivery
+        ? deliveryFiles
+            .where(attachments.contains)
+            .map((item) => gateway.bindDelivery(item, initial))
+            .whereType<DeliveryMedia>()
+            .firstOrNull
+        : null,
   );
 }
 
@@ -87,6 +102,8 @@ Map<Message, OpenUiPreview> projectOpenUi(
     {Map<String, Json> updates = const {}}) {
   final previews = <Message, OpenUiPreview>{};
   final delivered = <String, ChatAttachment>{};
+  final fileSend = <String, ChatAttachment>{};
+  final calls = <String, String?>{};
   Json? tree;
   Json? live;
   String? liveOwner;
@@ -97,12 +114,27 @@ Map<Message, OpenUiPreview> projectOpenUi(
         liveOwner = message.requestId;
         live = updates[liveOwner];
         delivered.clear();
+        fileSend.clear();
+        calls.clear();
       case 'tool':
+        final source = _successfulFileSend(message, calls);
         for (final item in message.attachments) {
           delivered[item.key] = item;
+          if (source) {
+            fileSend[item.key] = item;
+          } else {
+            fileSend.remove(item.key);
+          }
         }
       case 'assistant':
+        calls.clear();
         for (final call in message.toolCalls) {
+          final id = text(call['id']);
+          final fields =
+              call['function'] is Json ? object(call['function']) : call;
+          if (id != null) {
+            calls[id] = calls.containsKey(id) ? null : text(fields['name']);
+          }
           tree = _presentedTree(call) ?? tree;
         }
         if (message.toolCalls.isNotEmpty) continue;
@@ -112,17 +144,47 @@ Map<Message, OpenUiPreview> projectOpenUi(
         }.values.toList(growable: false);
         final liveVisible = _visibleStates.contains(live?['state']);
         final preview = previewOpenUi(liveVisible ? live : tree, gateway,
-            attachments: files, liveOwner: liveVisible ? liveOwner : null);
+            // Some runtimes also persist the attachment on the answer.
+            // Match that copy by its storage fields, never by name alone.
+            deliveryFiles: message.deliveryComplete
+                ? files.where((file) => _sameDelivery(fileSend[file.key], file))
+                : const [],
+            attachments: files,
+            liveOwner: liveVisible ? liveOwner : null);
         if (delivered.isNotEmpty || preview.label != null) {
           previews[message] = preview;
         }
         tree = null;
         live = null;
         delivered.clear();
+        fileSend.clear();
     }
   }
   return previews;
 }
+
+bool _successfulFileSend(Message row, Map<String, String?> calls) {
+  final id = row.toolCallId;
+  final name = id == null ? row.toolName : calls.remove(id);
+  if (name != 'file_send' ||
+      (row.toolName != null && row.toolName != name) ||
+      !row.deliveryComplete ||
+      (row.status != null && row.status != 'ok')) {
+    return false;
+  }
+  final result = row.body.trim();
+  return !result.startsWith('Error:') &&
+      result !=
+          'Tool not loaded in this request. Use capability_find and the appropriate loader first.';
+}
+
+bool _sameDelivery(ChatAttachment? result, ChatAttachment file) =>
+    result != null &&
+    result.url == file.url &&
+    result.filePath == file.filePath &&
+    result.fileId == file.fileId &&
+    result.size == file.size &&
+    result.mime == file.mime;
 
 Json? _presentedTree(Json call) {
   final function = call['function'] is Json ? object(call['function']) : call;
@@ -259,21 +321,30 @@ String _clipped(String value, int length) => value.length <= length
     ? value
     : String.fromCharCodes(value.runes.take(length));
 
-bool _matchesDelivery(
-    Json? tree, List<Json> nodes, List<ChatAttachment> files, Gateway gateway) {
-  if (nodes.length != 1) return false;
+Json? _deliveryState(Json? tree, List<Json> nodes) {
+  if (nodes.length != 1 || tree?['patch'] == true) return null;
   final node = nodes.single;
   if (node['id'] != 'file-send-card' || node['type'] != 'WebWidget') {
-    return false;
+    return null;
   }
-  final props = object(node['props']);
+  final props = node['props'];
+  if (props is! Json ||
+      const {'readonly', 'read_only', 'static', 'none', 'disabled'}
+          .contains(text(node['policy'])?.trim().toLowerCase()) ||
+      (props['allow_actions'] ?? props['allowActions'] ?? true) != true ||
+      !const ['html', 'markup', 'source', 'content']
+          .any((key) => text(props[key])?.trim().isNotEmpty == true)) {
+    return null;
+  }
   final initial =
-      object(props['initial_state'] ?? props['initialState'] ?? props['state']);
+      props['initial_state'] ?? props['initialState'] ?? props['state'];
+  if (initial is! Json) return null;
   final id = text(initial['deliverable_id']);
   if (id == null ||
+      !RegExp(r'^[0-9a-f]{16}$').hasMatch(id) ||
       initial.containsKey('file_url') ||
       tree?['tree_id'] != 'file-send-$id') {
-    return false;
+    return null;
   }
-  return files.any((item) => gateway.deliverableId(item) == id);
+  return initial;
 }
