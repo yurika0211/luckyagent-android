@@ -1,5 +1,6 @@
 package com.luckyagent.android.data.standalone
 
+import kotlinx.coroutines.async
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -8,6 +9,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StandaloneChatTest {
+    @Test
+    fun writeWhileCompactingQueuesBehindTheNewSummary() = kotlinx.coroutines.runBlocking {
+        val store = StandaloneStore(temporary.root)
+        store.update("s") { it.copy(messages = (1..8).map { n -> StandaloneMessage("user", "old$n") }) }
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val finish = java.util.concurrent.CountDownLatch(1)
+        val compact = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.update("s") {
+                entered.countDown()
+                check(finish.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                compactStandaloneSession(it, keepRecentTokens = 2)
+            }
+        }
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val send = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.addUser("s", "latest", "new") }
+            assertTrue(!send.isCompleted)
+            finish.countDown()
+            val summary = requireNotNull(compact.await()).summary
+            assertTrue(summary.contains("old1"))
+            send.await()
+            val reopened = StandaloneStore(temporary.root).load("s")
+            assertEquals(summary, reopened.summary)
+            assertEquals("latest", reopened.messages.last().turnId)
+        } finally {
+            finish.countDown()
+        }
+    }
+
     @get:org.junit.Rule
     val temporary = org.junit.rules.TemporaryFolder()
 

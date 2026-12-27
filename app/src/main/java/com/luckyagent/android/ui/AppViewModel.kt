@@ -113,7 +113,6 @@ import com.luckyagent.android.ui.screens.ComputerLink
 import com.luckyagent.android.ui.screens.connectionFailureMessage
 import com.luckyagent.android.ui.screens.connectionHostLabel
 import com.luckyagent.android.ui.screens.manualConnection
-import com.luckyagent.android.data.standalone.StandaloneMessage
 import com.luckyagent.android.data.standalone.StandaloneSession
 import com.luckyagent.android.data.standalone.StandaloneSettings
 import com.luckyagent.android.data.standalone.buildStandaloneMessages
@@ -6315,6 +6314,7 @@ class AppViewModel(
                 }
                 if (render != standaloneRender || !isStandaloneRequestCurrent(settings)) return@launch
                 if (compacted != null) renderStandaloneSession(compacted, render)
+                if (render != standaloneRender || !isStandaloneRequestCurrent(settings)) return@launch
                 _ui.update { it.copy(standaloneNotice = if (compacted == null) "还没有足够的旧消息可以压缩" else "已压缩更早的对话，最近几条还在") }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -6401,8 +6401,11 @@ class AppViewModel(
                 standaloneRequests.withLock {
                     if (stopped() || !isStandaloneRequestCurrent(settings)) return@launch
                     val history = store.load(sessionId)
-                    val index = history.messages.indexOfFirst { it.turnId == turnId }
-                    if (index < 0 || stopped()) return@launch
+                    val prior = withContext(Dispatchers.Default) {
+                        val index = history.messages.indexOfFirst { it.turnId == turnId }
+                        if (index < 0) null else history.copy(messages = history.messages.take(index))
+                    } ?: return@launch
+                    if (stopped()) return@launch
                     val search = searchQuery?.let { query ->
                         withContext(Dispatchers.IO) {
                             container.standalone.search(query).getOrElse { "这次没有拿到外部结果：${it.message ?: "搜索失败"}" }
@@ -6410,7 +6413,6 @@ class AppViewModel(
                     }
                     if (stopped() || !isStandaloneRequestCurrent(settings)) return@launch
                     val result = withContext(Dispatchers.IO) {
-                        val prior = history.copy(messages = history.messages.take(index))
                         val question = if (search != null) "请结合这次搜索结果回答：\n$search\n\n用户问题：$text" else text
                         container.standalone.complete(settings, buildStandaloneMessages(prior, question))
                     }
