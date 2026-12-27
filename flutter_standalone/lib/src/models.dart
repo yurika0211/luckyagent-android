@@ -78,6 +78,41 @@ class Session {
   final String title;
 }
 
+class ChatAttachment {
+  ChatAttachment.fromJson(Json value)
+      : type = text(value['type']) ?? 'file',
+        name = text(value['file_name']) ?? '附件',
+        fileId = text(value['file_id']),
+        filePath = text(value['file_path']),
+        url = text(value['file_url']),
+        mime = text(value['mime_type']),
+        size = value['file_size'] is int ? value['file_size'] as int : null;
+
+  final String type, name;
+  final String? fileId, filePath, url, mime;
+  final int? size;
+
+  String get key => fileId ?? filePath ?? url ?? name;
+  bool get canSend => fileId != null || filePath != null;
+
+  static List<ChatAttachment> list(Object? value) => value is List
+      ? value
+          .whereType<Json>()
+          .map(ChatAttachment.fromJson)
+          .toList(growable: false)
+      : const [];
+
+  Json toJson() => {
+        'type': type,
+        'file_name': name,
+        if (fileId != null) 'file_id': fileId,
+        if (filePath != null) 'file_path': filePath,
+        if (url != null) 'file_url': url,
+        if (mime != null) 'mime_type': mime,
+        if (size != null) 'file_size': size,
+      };
+}
+
 class Message {
   Message.fromJson(Json value, this.position)
       : stableId = text(value['id']),
@@ -87,6 +122,7 @@ class Message {
         body = text(value['content']) ?? '',
         blobHash = text(value['blob_hash']),
         toolCalls = objects(value['tool_calls']),
+        attachments = ChatAttachment.list(value['attachments']),
         toolName = text(value['name']),
         preview = value['content_truncated'] == true ||
             value['blob_hash'] != null ||
@@ -101,6 +137,7 @@ class Message {
   final String? blobHash;
   final String? toolName;
   final List<Json> toolCalls;
+  final List<ChatAttachment> attachments;
   final bool preview;
 
   static final _truncation = RegExp(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luckyagent_standalone/src/client.dart';
@@ -573,6 +574,78 @@ void main() {
         api.changePlugin('install', {'source': 'synthetic-fixture'}),
         throwsA(isA<GatewayException>()));
     expect(service.calls, contains('POST /api/v1/plugins'));
+    expect(other.calls, isEmpty);
+  });
+
+  test('restores and safely retries an attachment-only chat', () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'attachment-owner');
+    final store = MemoryConversations();
+    service.seed('files', '附件会话');
+    final first = Conversation(api, store, 'files');
+    final reopened = Conversation(api, store, 'files');
+    addTearDown(() async {
+      first.dispose();
+      reopened.dispose();
+      api.close();
+      await service.close();
+    });
+    final bytes = utf8.encode(IsolatedService.attachmentBytes);
+    final file =
+        await api.uploadFile('fixture.txt', bytes.length, Stream.value(bytes));
+    expect(service.uploadForm, contains('filename="fixture.txt"'));
+    expect(await api.readAttachment(file), bytes);
+    await first.addDraftAttachment(file);
+    await reopened.readDraft();
+    expect(reopened.draftAttachments.single.key, file.key);
+    expect((await store.read('another-computer', 'files')).draftAttachments,
+        isEmpty);
+
+    await reopened.enqueue('', attachments: reopened.draftAttachments);
+    final record = ConversationRecord.fromJson(
+        (await store.read('attachment-owner', 'files')).toJson());
+    expect(record.draftAttachments, isEmpty);
+    expect(record.outbox.single.attachments.single.key, file.key);
+    expect(record.outbox.single.message, isEmpty);
+
+    service.dropBeforeAccept = true;
+    reopened.enable();
+    await until(() =>
+        service.chatAttempts.length == 2 &&
+        reopened.pending.isEmpty &&
+        reopened.history.any((item) => item.role == 'user'));
+    expect(service.chatIds, [record.outbox.single.id]);
+    expect(service.chatAttempts,
+        [record.outbox.single.id, record.outbox.single.id]);
+    final user = reopened.history.where((item) => item.role == 'user').single;
+    expect(user.attachments.single.toJson(), file.toJson());
+  });
+
+  test('attachment reads stay on the configured artifact endpoint', () async {
+    final service = await IsolatedService.open();
+    final other = await IsolatedService.open();
+    final api = gateway(service, 'attachment-origin');
+    addTearDown(() async {
+      api.close();
+      await service.close();
+      await other.close();
+    });
+    const route = '/api/v1/artifacts?path=uploads%2Ffixture.txt';
+    ChatAttachment attachment(String url) =>
+        ChatAttachment.fromJson({'file_url': url});
+    await expectLater(
+        api.readAttachment(attachment(other.address.resolve(route).toString())),
+        throwsA(isA<GatewayException>()));
+    await expectLater(
+        api.readAttachment(
+            attachment('/api/v1/config?path=uploads%2Ffixture.txt')),
+        throwsA(isA<GatewayException>()));
+    expect(service.calls, isEmpty);
+
+    service.attachmentRedirect = other.address.resolve(route);
+    await expectLater(api.readAttachment(attachment(route)),
+        throwsA(isA<GatewayException>()));
+    expect(service.calls, ['GET /api/v1/artifacts']);
     expect(other.calls, isEmpty);
   });
 

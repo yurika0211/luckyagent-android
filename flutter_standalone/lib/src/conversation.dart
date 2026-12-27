@@ -76,6 +76,8 @@ class Conversation extends ChangeNotifier {
 
   String get computerId => gateway.computer.id;
   String get draft => _record.draft;
+  List<ChatAttachment> get draftAttachments =>
+      List.unmodifiable(_record.draftAttachments);
 
   Outbound? get _active =>
       _record.outbox.where((item) => item.inFlight).firstOrNull;
@@ -102,6 +104,7 @@ class Conversation extends ChangeNotifier {
     String? cursor,
     String? draft,
     List<String> clearDrafts = const [],
+    List<ChatAttachment> Function(List<ChatAttachment>)? changeAttachments,
   }) async {
     final previousCursor = _record.cursor;
     _record = await store.update(computerId, sessionId, (current) {
@@ -113,13 +116,19 @@ class Conversation extends ChangeNotifier {
           : current.cursor;
       final nextDraft =
           draft ?? (clearDrafts.contains(current.draft) ? '' : current.draft);
+      final files = changeAttachments?.call(current.draftAttachments) ??
+          current.draftAttachments;
       if (identical(items, current.outbox) &&
+          identical(files, current.draftAttachments) &&
           nextCursor == current.cursor &&
           nextDraft == current.draft) {
         return current;
       }
       return ConversationRecord(
-          cursor: nextCursor, outbox: items, draft: nextDraft);
+          cursor: nextCursor,
+          outbox: items,
+          draft: nextDraft,
+          draftAttachments: files);
     });
     _changed();
   }
@@ -226,17 +235,40 @@ class Conversation extends ChangeNotifier {
         await _save(draft: value);
       });
 
-  Future<void> enqueue(String message, {String? clearDraftIf}) async {
+  Future<void> addDraftAttachment(ChatAttachment item) => _serialize(() async {
+        await _load();
+        await _save(changeAttachments: (items) => [...items, item]);
+      });
+
+  Future<void> removeDraftAttachment(String key) => _serialize(() async {
+        await _load();
+        await _save(
+            changeAttachments: (items) =>
+                items.where((item) => item.key != key).toList(growable: false));
+      });
+
+  Future<void> enqueue(String message,
+      {String? clearDraftIf,
+      List<ChatAttachment> attachments = const []}) async {
     final trimmed = message.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty && attachments.isEmpty) return;
+    if (attachments.any((item) => !item.canSend)) {
+      throw const GatewayException('附件尚未完成上传');
+    }
     await _serialize(() async {
       await _load();
-      final queued = Outbound(const Uuid().v4(), trimmed, SendState.queued);
+      final queued = Outbound(const Uuid().v4(), trimmed, SendState.queued,
+          attachments: List.unmodifiable(attachments));
+      final keys = attachments.map((item) => item.key).toSet();
       await _save(
         updateOutbox: (items) => [...items, queued],
         clearDrafts: [
           if (clearDraftIf != null) ...[clearDraftIf, message]
         ],
+        changeAttachments: keys.isEmpty
+            ? null
+            : (items) =>
+                items.where((item) => !keys.contains(item.key)).toList(),
       );
     });
     unawaited(_drain());
@@ -246,7 +278,14 @@ class Conversation extends ChangeNotifier {
     _sendFrame(
       socket,
       'chat',
-      {'message': request.message, 'stream': true, 'max_iterations': 0},
+      {
+        'message': request.message,
+        'stream': true,
+        'max_iterations': 0,
+        if (request.attachments.isNotEmpty)
+          'attachments':
+              request.attachments.map((item) => item.toJson()).toList(),
+      },
       id: request.id,
     );
     _submittedOnSocket = request.id;
@@ -617,7 +656,9 @@ class Conversation extends ChangeNotifier {
               message.runId == null &&
               baseline != null &&
               message.position >= baseline &&
-              message.body == request.message));
+              message.body == request.message &&
+              listEquals(message.attachments.map((item) => item.key).toList(),
+                  request.attachments.map((item) => item.key).toList())));
 
   bool _historyShows(Outbound request, {String? answer, int? baseline}) {
     for (var i = 0; i < history.length; i++) {

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' show MultipartFile, MultipartRequest;
 
 import 'models.dart';
 import 'runtime_config.dart';
@@ -11,6 +14,8 @@ class Gateway {
 
   static const _api = ['api', 'v1'];
   static const _timeout = Duration(seconds: 12);
+  static const _fileTimeout = Duration(seconds: 90);
+  static const _maxFileBytes = 31 * 1024 * 1024;
 
   final Computer computer;
   bool _closed = false;
@@ -28,6 +33,7 @@ class Gateway {
     List<String> path, {
     Map<String, String>? query,
     Json? body,
+    MultipartRequest? multipart,
     Duration timeout = _timeout,
     void Function(HttpHeaders)? onHeaders,
   }) async {
@@ -39,7 +45,12 @@ class Gateway {
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       _headers.forEach(request.headers.set);
-      if (body != null) {
+      if (multipart != null) {
+        final content = multipart.finalize();
+        multipart.headers.forEach(request.headers.set);
+        request.contentLength = multipart.contentLength;
+        await request.addStream(content).timeout(timeout);
+      } else if (body != null) {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
@@ -122,6 +133,82 @@ class Gateway {
       },
     );
     return HistoryPage.fromJson(value, offset: offset, limit: limit);
+  }
+
+  Future<ChatAttachment> uploadFile(
+      String fileName, int size, Stream<List<int>> content) async {
+    if (size < 0 || size > _maxFileBytes) {
+      throw const GatewayException('文件不能超过 31 MB');
+    }
+    final name = fileName
+        .split(RegExp(r'[/\\]'))
+        .last
+        .replaceAll(RegExp(r'[\x00-\x1f]'), '_');
+    final form =
+        MultipartRequest('POST', computer.endpoint([..._api, 'uploads']));
+    form.files.add(MultipartFile('file', content, size,
+        filename: name.isEmpty ? '附件' : name));
+    final result = await _request('POST', ['uploads'],
+        multipart: form, timeout: _fileTimeout);
+    final item = ChatAttachment.list(result['attachments']).firstOrNull;
+    if (item == null || !item.canSend) {
+      throw const GatewayException('电脑未返回可发送的附件');
+    }
+    return item;
+  }
+
+  Uri _artifactUri(ChatAttachment item) {
+    final target = computer.endpoint([..._api, 'artifacts']);
+    final source = Uri.tryParse(item.url ?? '');
+    if (source == null ||
+        source.hasFragment ||
+        source.userInfo.isNotEmpty ||
+        ((source.hasScheme || source.hasAuthority) &&
+            (!source.hasAuthority ||
+                !const {'https', 'http'}.contains(source.scheme) ||
+                source.origin != target.origin))) {
+      throw const GatewayException('附件不属于当前电脑');
+    }
+    final relativeRoute = !source.hasAuthority &&
+        const {'/api/v1/artifacts', 'api/v1/artifacts'}.contains(source.path);
+    final query = source.queryParametersAll;
+    if ((source.path != target.path && !relativeRoute) ||
+        query.length != 1 ||
+        query['path']?.length != 1 ||
+        query['path']!.single.isEmpty) {
+      throw const GatewayException('电脑返回的附件地址无效');
+    }
+    return target.replace(queryParameters: {'path': query['path']!.single});
+  }
+
+  Future<Uint8List> readAttachment(ChatAttachment item) async {
+    if (_closed) throw const GatewayException('电脑连接已关闭');
+    final uri = _artifactUri(item);
+    HttpClientRequest? request;
+    try {
+      request = await _http.getUrl(uri).timeout(_timeout);
+      request.followRedirects = false;
+      _headers.forEach(request.headers.set);
+      final response = await request.close().timeout(_timeout);
+      if (response.statusCode != HttpStatus.ok) {
+        request.abort();
+        throw GatewayException('无法读取附件（HTTP ${response.statusCode}）');
+      }
+      if (response.contentLength > _maxFileBytes) {
+        throw const GatewayException('文件不能超过 31 MB');
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(_timeout)) {
+        if (bytes.length + chunk.length > _maxFileBytes) {
+          throw const GatewayException('文件不能超过 31 MB');
+        }
+        bytes.add(chunk);
+      }
+      return bytes.takeBytes();
+    } on Exception {
+      request?.abort();
+      rethrow;
+    }
   }
 
   Future<List<Json>> activity(String session) async => objects(

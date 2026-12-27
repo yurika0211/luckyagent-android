@@ -47,6 +47,10 @@ class IsolatedService {
   int configurationVersion = 1;
   String? configurationEtag;
   Uri? managementRedirect;
+  Uri? attachmentRedirect;
+  String? uploadForm;
+  static const attachmentBytes = 'isolated-attachment-bytes';
+  static const attachmentPath = 'uploads/fixture.txt';
   final fullHistoryOffsets = <int>[];
   final calls = <String>[];
   final chatIds = <String>[];
@@ -121,6 +125,38 @@ class IsolatedService {
       return;
     }
     switch (path.first) {
+      case 'uploads' when path.length == 1 && request.method == 'POST':
+        uploadForm = await latin1.decoder.bind(request).join();
+        if (request.headers.contentType?.mimeType != 'multipart/form-data' ||
+            !uploadForm!.contains('name="file"') ||
+            !uploadForm!.contains(attachmentBytes)) {
+          await _json(request, {'error': 'invalid fixture upload'}, 400);
+          return;
+        }
+        await _json(request, {
+          'attachments': [
+            {
+              'type': 'file',
+              'file_name': 'fixture.txt',
+              'file_path': attachmentPath,
+              'file_url': Uri(path: '/api/v1/artifacts', queryParameters: {
+                'path': attachmentPath,
+              }).toString(),
+              'mime_type': 'text/plain',
+              'file_size': attachmentBytes.length,
+            }
+          ],
+        });
+      case 'artifacts' when path.length == 1 && request.method == 'GET':
+        if (attachmentRedirect case final Uri redirect) {
+          await request.response.redirect(redirect);
+        } else if (request.uri.queryParameters['path'] == attachmentPath) {
+          request.response.headers.contentType = ContentType.text;
+          request.response.write(attachmentBytes);
+          await request.response.close();
+        } else {
+          await _json(request, {}, HttpStatus.notFound);
+        }
       case 'ws':
         if (redirectUpgrade case final String redirect) {
           await request.response.redirect(Uri.parse(redirect));
@@ -397,6 +433,8 @@ class IsolatedService {
         messages[session]!.add({
           'role': 'user',
           'content': data['message'],
+          if (data.containsKey('attachments'))
+            'attachments': data['attachments'],
           if (sendClientMessageIds) 'client_message_id': request,
         });
         _event(session, run, 'status', {'state': 'running'});

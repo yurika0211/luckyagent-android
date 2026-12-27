@@ -45,11 +45,13 @@ class SecureComputerStore implements ComputerStore {
 enum SendState { queued, dispatched, stopping, cancelled, failed }
 
 class Outbound {
-  const Outbound(this.id, this.message, this.state, {this.runId});
+  const Outbound(this.id, this.message, this.state,
+      {this.runId, this.attachments = const []});
 
   Outbound.fromJson(Json value)
       : id = requiredString(value, 'id'),
-        message = requiredString(value, 'message'),
+        message = value['message'] as String,
+        attachments = ChatAttachment.list(value['attachments']),
         state = SendState.values.byName(value['state'] as String),
         runId = text(value['run_id']);
 
@@ -57,6 +59,7 @@ class Outbound {
   final String message;
   final SendState state;
   final String? runId;
+  final List<ChatAttachment> attachments;
 
   // LuckyAgent uses the client request ID as the chat run ID.
   String get targetRun => runId ?? id;
@@ -65,15 +68,18 @@ class Outbound {
       state == SendState.dispatched || state == SendState.stopping;
 
   Outbound withState(SendState state) =>
-      Outbound(id, message, state, runId: runId);
+      Outbound(id, message, state, runId: runId, attachments: attachments);
 
-  Outbound withRun(String runId) => Outbound(id, message, state, runId: runId);
+  Outbound withRun(String runId) =>
+      Outbound(id, message, state, runId: runId, attachments: attachments);
 
   Json toJson() => {
         'id': id,
         'message': message,
         'state': state.name,
         if (runId != null) 'run_id': runId,
+        if (attachments.isNotEmpty)
+          'attachments': attachments.map((item) => item.toJson()).toList(),
       };
 }
 
@@ -82,21 +88,27 @@ class ConversationRecord {
     this.cursor = '',
     this.outbox = const [],
     this.draft = '',
+    this.draftAttachments = const [],
   });
   factory ConversationRecord.fromJson(Json value) => ConversationRecord(
         cursor: text(value['cursor']) ?? '',
         outbox: objects(value['outbox']).map(Outbound.fromJson).toList(),
         draft: text(value['draft']) ?? '',
+        draftAttachments: ChatAttachment.list(value['draft_attachments']),
       );
 
   final String cursor;
   final List<Outbound> outbox;
   final String draft;
+  final List<ChatAttachment> draftAttachments;
 
   Json toJson() => {
         'cursor': cursor,
         'outbox': outbox.map((item) => item.toJson()).toList(),
         if (draft.isNotEmpty) 'draft': draft,
+        if (draftAttachments.isNotEmpty)
+          'draft_attachments':
+              draftAttachments.map((item) => item.toJson()).toList(),
       };
 }
 

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_selector/file_selector.dart';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +12,7 @@ import 'package:task_detail/chat_history.dart';
 import 'package:task_detail/clover_mark.dart';
 import 'package:task_detail/task_detail.dart';
 
+import 'attachment_screen.dart';
 import 'client.dart';
 import 'conversation.dart';
 import 'gateway.dart';
@@ -334,7 +337,13 @@ class ConversationScreen extends StatefulWidget {
 class _ConversationScreenState extends State<ConversationScreen> {
   final composer = TextEditingController();
   bool saving = false;
+  bool pickingAttachment = false;
   int edits = 0;
+  bool get _canSend =>
+      !saving &&
+      !pickingAttachment &&
+      (composer.text.trim().isNotEmpty ||
+          conversation.draftAttachments.isNotEmpty);
   String? pendingDraft;
   Timer? draftTimer;
   late final AppLifecycleListener lifecycle;
@@ -351,11 +360,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   Future<void> _restoreDraft() => _attempt(context, () async {
         final value = await conversation.readDraft();
-        if (!mounted || edits != 0) return;
-        composer.value = TextEditingValue(
-          text: value,
-          selection: TextSelection.collapsed(offset: value.length),
-        );
+        if (!mounted) return;
+        setState(() {
+          if (edits != 0) return;
+          composer.value = TextEditingValue(
+            text: value,
+            selection: TextSelection.collapsed(offset: value.length),
+          );
+        });
       });
 
   void _draftChanged(String value) {
@@ -389,17 +401,37 @@ class _ConversationScreenState extends State<ConversationScreen> {
     super.dispose();
   }
 
+  Future<void> _pickAttachment() async {
+    if (pickingAttachment || saving) return;
+    final target = conversation;
+    setState(() => pickingAttachment = true);
+    await _attempt(context, () async {
+      final file = await openFile();
+      if (file == null || !mounted || !identical(conversation, target)) return;
+      final size = await file.length();
+      if (!mounted || !identical(conversation, target)) return;
+      final item =
+          await target.gateway.uploadFile(file.name, size, file.openRead());
+      if (mounted && identical(conversation, target)) {
+        await target.addDraftAttachment(item);
+      }
+    });
+    if (mounted) setState(() => pickingAttachment = false);
+  }
+
   Future<void> _send() async {
-    if (saving || composer.text.trim().isEmpty) return;
+    if (!_canSend) return;
     setState(() => saving = true);
     final original = composer.text;
+    final files = conversation.draftAttachments;
     final sentEdit = edits;
     final savedDraft = conversation.draft;
     draftTimer?.cancel();
     pendingDraft = null;
     var submitted = false;
     await _attempt(context, () async {
-      await conversation.enqueue(original, clearDraftIf: savedDraft);
+      await conversation.enqueue(original,
+          clearDraftIf: savedDraft, attachments: files);
       submitted = true;
       if (mounted && edits == sentEdit) composer.clear();
     });
@@ -427,7 +459,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Json _historyRow(String id, String role, String body,
-          {bool live = false, bool full = false, String? delivery}) =>
+          {bool live = false,
+          bool full = false,
+          String? delivery,
+          List<ChatAttachment> attachments = const []}) =>
       {
         'key': id,
         'id': id,
@@ -437,6 +472,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
         'live': live,
         'full': full,
         if (delivery != null) 'delivery': delivery,
+        if (attachments.isNotEmpty)
+          'media': [
+            for (final item in attachments)
+              {'name': item.name, 'kind': item.type},
+          ],
       };
 
   String _historyId(Message message) =>
@@ -452,12 +492,54 @@ class _ConversationScreenState extends State<ConversationScreen> {
       case 'historyFull' || 'historyProcess':
         final message = documents[id];
         if (message != null) _readMessage(message);
+      case 'historyMedia':
+        final files = documents[id]?.attachments ??
+            conversation.pending
+                .where((item) => 'pending-${item.id}' == id)
+                .firstOrNull
+                ?.attachments ??
+            conversation.finished
+                .where((turn) => 'sent-${turn.request.id}' == id)
+                .firstOrNull
+                ?.request
+                .attachments;
+        if (files != null && files.isNotEmpty) {
+          unawaited(_openAttachments(files));
+        }
       case 'historyCopy':
         final value = rows.where((row) => row['id'] == id).firstOrNull?['body'];
         if (value is String) {
           unawaited(Clipboard.setData(ClipboardData(text: value)));
         }
     }
+  }
+
+  Future<void> _openAttachments(List<ChatAttachment> files) async {
+    final gateway = conversation.gateway;
+    final item = files.length == 1
+        ? files.single
+        : await showModalBottomSheet<ChatAttachment>(
+            context: context,
+            builder: (context) => SafeArea(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final file in files)
+                    ListTile(
+                      leading: const Icon(Icons.description_outlined),
+                      title: Text(file.name),
+                      onTap: () => Navigator.of(context).pop(file),
+                    ),
+                ],
+              ),
+            ),
+          );
+    if (!mounted || item == null || !identical(gateway, conversation.gateway)) {
+      return;
+    }
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => AttachmentScreen(attachment: item, gateway: gateway),
+    ));
   }
 
   void _refresh() {
@@ -535,52 +617,92 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   Widget _compose(BuildContext context) {
     final palette = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: palette.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(CloverRadii.composerPill),
-          border: Border.all(
-              color: palette.outlineVariant, width: CloverRadii.hairline),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: composer,
-                  onChanged: _draftChanged,
-                  decoration: const InputDecoration(
-                    hintText: '消息',
-                    border: InputBorder.none,
-                    filled: false,
+    final files = conversation.draftAttachments;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (files.isNotEmpty)
+          SizedBox(
+            height: 44,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              scrollDirection: Axis.horizontal,
+              itemCount: files.length,
+              separatorBuilder: (context, index) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final file = files[index];
+                return InputChip(
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 140),
+                    child: Text(file.name, overflow: TextOverflow.ellipsis),
                   ),
-                  minLines: 1,
-                  maxLines: 5,
-                ),
+                  onDeleted: saving
+                      ? null
+                      : () => _attempt(
+                            context,
+                            () => conversation.removeDraftAttachment(file.key),
+                          ),
+                );
+              },
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: palette.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(CloverRadii.composerPill),
+              border: Border.all(
+                  color: palette.outlineVariant, width: CloverRadii.hairline),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    tooltip: pickingAttachment ? '正在添加附件' : '添加附件',
+                    onPressed:
+                        pickingAttachment || saving ? null : _pickAttachment,
+                    icon: pickingAttachment
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.attach_file),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: composer,
+                      onChanged: _draftChanged,
+                      decoration: const InputDecoration(
+                        hintText: '消息',
+                        border: InputBorder.none,
+                        filled: false,
+                      ),
+                      minLines: 1,
+                      maxLines: 5,
+                    ),
+                  ),
+                  if (conversation.canStop)
+                    IconButton(
+                      tooltip: '停止',
+                      onPressed: () => _attempt(context, conversation.stop),
+                      icon: const Icon(Icons.stop_circle_outlined),
+                    ),
+                  ListenableBuilder(
+                    listenable: composer,
+                    builder: (context, _) => IconButton.filled(
+                      tooltip: '发送',
+                      onPressed: _canSend ? _send : null,
+                      icon: const Icon(Icons.arrow_upward),
+                    ),
+                  ),
+                ],
               ),
-              if (conversation.canStop)
-                IconButton(
-                  tooltip: '停止',
-                  onPressed: () => _attempt(context, conversation.stop),
-                  icon: const Icon(Icons.stop_circle_outlined),
-                ),
-              ListenableBuilder(
-                listenable: composer,
-                builder: (context, _) => IconButton.filled(
-                  tooltip: '发送',
-                  onPressed:
-                      saving || composer.text.trim().isEmpty ? null : _send,
-                  icon: const Icon(Icons.arrow_upward),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
-      ),
+      ],
     );
   }
 
@@ -617,15 +739,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       message.toolName ??
                           (message.role == 'tool' ? '工具结果' : '工具参数'),
                       full: true,
+                      attachments: message.attachments,
                     )
-                  else if (message.body.isNotEmpty)
+                  else if (message.body.isNotEmpty ||
+                      message.attachments.isNotEmpty)
                     _historyRow(id, message.role, _bodyPreview(message.body),
-                        full: message.opensReader),
+                        full: message.opensReader,
+                        attachments: message.attachments),
                 for (final turn in conversation.finished) ...[
                   if (!conversation.hasRecordedUserMessage(turn.request,
                       baseline: turn.baseline))
-                    _historyRow('sent-${turn.request.id}', 'user',
-                        turn.request.message),
+                    _historyRow(
+                        'sent-${turn.request.id}', 'user', turn.request.message,
+                        attachments: turn.request.attachments),
                   _historyRow(
                       'answer-${turn.request.id}', 'assistant', turn.answer),
                 ],
@@ -635,6 +761,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       'pending-${item.id}',
                       'user',
                       item.message,
+                      attachments: item.attachments,
                       delivery: switch (item.state) {
                         SendState.queued => '待发送',
                         SendState.dispatched => '等待电脑确认',

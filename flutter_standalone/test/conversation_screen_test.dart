@@ -44,12 +44,17 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pump();
     expect((await store.read('fixture', 'chat')).draft, '保留这一份草稿');
+    await first.addDraftAttachment(ChatAttachment.fromJson({
+      'file_name': 'restored-note.txt',
+      'file_path': 'uploads/restored-note.txt',
+    }));
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(open(restored));
     await tester.pump();
     expect(tester.widget<TextField>(find.byType(TextField)).controller?.text,
         '保留这一份草稿');
+    expect(find.widgetWithText(InputChip, 'restored-note.txt'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
