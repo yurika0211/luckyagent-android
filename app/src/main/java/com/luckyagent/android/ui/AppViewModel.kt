@@ -108,6 +108,7 @@ import com.luckyagent.android.data.api.toTaskSummary
 import com.luckyagent.android.data.api.WsChatHandle
 import com.luckyagent.android.data.api.WsEvent
 import com.luckyagent.android.data.settings.ClientSettings
+import com.luckyagent.android.data.settings.sessionDraftStorageKey
 import com.luckyagent.android.data.settings.RuntimeEndpoint
 import com.luckyagent.android.ui.screens.ComputerLink
 import com.luckyagent.android.ui.screens.connectionFailureMessage
@@ -350,11 +351,15 @@ data class PendingMedia(
 data class LuckyPendingSegment(
     val id: String,
     val sessionId: String,
+    internal val owner: String,
     val preview: String,
     val message: String,
     val attachments: List<MediaAttachment> = emptyList(),
     val error: String? = null,
-)
+) {
+    internal fun belongsTo(connection: ClientSettings, target: String = connection.sessionId): Boolean =
+        sessionId == target && owner == sessionDraftStorageKey(connection)
+}
 
 data class AttachmentNotice(
     val text: String,
@@ -818,7 +823,7 @@ class AppViewModel(
                     connectSocket()
                 }
             }
-            if (BuildConfig.FLUTTER_TASK_DETAIL) restoreComposerDraft(currentSessionId())
+            restoreComposerDraft(currentSessionId())
             _ui.update { it.copy(settingsReady = true) }
             if (appInForeground) setAppForeground(true)
             var previousSettings = initial
@@ -830,6 +835,7 @@ class AppViewModel(
                 val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
                     before.settings.standaloneApiBase != s.standaloneApiBase ||
                     before.settings.standaloneApiKey != s.standaloneApiKey
+                val draftChanged = changedScope || before.settings.draftSessionId() != s.draftSessionId()
                 val expansionScopeChanged = !before.settings.sameComposerExpansionScope(s)
                 if (expansionScopeChanged) composerExpansionRevision++
                 if (changedScope || before.settings.sessionId != s.sessionId) {
@@ -841,7 +847,14 @@ class AppViewModel(
                     attachmentDownloadJob?.cancel()
                     attachmentNoticeJob?.cancel()
                 }
-                if (BuildConfig.FLUTTER_TASK_DETAIL && changedScope) persistComposerDraft()
+                if (changedScope || before.settings.standaloneSessionId != s.standaloneSessionId) persistComposerDraft()
+                if (changedScope) {
+                    luckyPending.replaceAll { _, segment ->
+                        if (segment.error == null && segment.belongsTo(before.settings, segment.sessionId)) {
+                            segment.copy(error = "连接已切换，请核对后重试")
+                        } else segment
+                    }
+                }
                 _ui.update { current ->
                     endpointChanged = current.settings.apiBase != s.apiBase ||
                         current.settings.apiKey != s.apiKey ||
@@ -866,7 +879,13 @@ class AppViewModel(
                         trajectoryError = if (sessionChanged) null else next.trajectoryError,
                         trajectoryJson = if (sessionChanged) null else next.trajectoryJson,
                         computerLink = if (endpointChanged) ComputerLink.Unknown else current.computerLink,
-                        pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
+                        composer = if (changedScope) "" else current.composer,
+                        pendingMedia = if (changedScope) emptyList() else current.pendingMedia,
+                        pendingQuote = if (changedScope || sessionChanged) null else current.pendingQuote,
+                        luckyPending = if (changedScope || sessionChanged) visibleLuckyPending(s) else current.luckyPending,
+                        luckyActive = !changedScope && current.luckyActive,
+                        luckySegments = if (changedScope) 0 else current.luckySegments,
+                        luckyAttachments = if (changedScope) 0 else current.luckyAttachments,
                         models = if (modelConnectionChanged) emptyList() else current.models,
                         activeModels = if (modelConnectionChanged) emptyMap() else current.activeModels,
                         modelsLoaded = !modelConnectionChanged && current.modelsLoaded,
@@ -880,7 +899,7 @@ class AppViewModel(
                     )
                 }
                 if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
-                if (BuildConfig.FLUTTER_TASK_DETAIL && (changedScope || before.settings.sessionId != s.sessionId)) {
+                if (draftChanged) {
                     if (changedScope) _ui.update { it.copy(draftSessionIds = emptySet(), draftPreviews = emptyMap()) }
                     restoreComposerDraft(s.sessionId)
                 }
@@ -948,7 +967,7 @@ class AppViewModel(
                 luckyActive = false,
                 luckySegments = 0,
                 luckyAttachments = 0,
-                luckyPending = luckyPending.values.filter { segment -> segment.sessionId == target },
+                luckyPending = visibleLuckyPending(settings, target),
                 progressSteps = emptyList(),
                 liveSummary = null,
                 processNotice = null,
@@ -1622,11 +1641,14 @@ class AppViewModel(
     }
 
     private fun trySendOutbound(item: OutboundQueueItem): Boolean {
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin) || origin.settings.wsUrl != container.settingsRepository.snapshot().wsUrl) return false
         val sessionId = item.sessionId
         val handle = container.wsClient.sendChat(
             item.message,
             attachments = item.attachments,
             sessionId = sessionId,
+            origin = origin.settings,
             requestId = item.id,
         )
         if (handle != null) {
@@ -1717,6 +1739,7 @@ class AppViewModel(
     }
 
     fun retryOutboundMessage(itemId: String) {
+        if (!composerConnectionCurrent(_ui.value)) return
         val item = outboundChatQueue.items(currentSessionId()).firstOrNull { it.id == itemId }
             ?: return
         if (item.status != OutboundQueueStatus.Failed) return
@@ -2956,7 +2979,7 @@ class AppViewModel(
     }
 
     fun navigate(dest: AppDestination) {
-        if (BuildConfig.FLUTTER_TASK_DETAIL && _ui.value.destination == AppDestination.Chat &&
+        if (_ui.value.destination == AppDestination.Chat &&
             dest != AppDestination.Chat
         ) persistComposerDraft()
         _ui.update {
@@ -3015,7 +3038,7 @@ class AppViewModel(
     fun setAppForeground(value: Boolean) {
         appInForeground = value
         if (!_ui.value.settingsReady) return
-        if (!value && BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
+        if (!value) persistComposerDraft()
         if (value) {
             ensureRuntimeWatch()
             startApprovalPolling()
@@ -4494,7 +4517,7 @@ class AppViewModel(
 
     fun updateSettings(transform: (com.luckyagent.android.data.settings.ClientSettings) -> com.luckyagent.android.data.settings.ClientSettings) {
         val prev = container.settingsRepository.snapshot()
-        if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
+        persistComposerDraft()
         container.settingsRepository.update(transform)
         val next = container.settingsRepository.snapshot()
         if (!prev.sameComposerExpansionScope(next)) invalidateComposerExpansion()
@@ -4530,7 +4553,7 @@ class AppViewModel(
                     luckyActive = false,
                     luckySegments = 0,
                     luckyAttachments = 0,
-                    luckyPending = luckyPending.values.filter { segment -> segment.sessionId == next.sessionId },
+                    luckyPending = visibleLuckyPending(next),
                 )
             }
         }
@@ -4924,7 +4947,7 @@ class AppViewModel(
                 luckyActive = false,
                 luckySegments = 0,
                 luckyAttachments = 0,
-                luckyPending = luckyPending.values.filter { it.sessionId == target },
+                luckyPending = visibleLuckyPending(connection, target),
                 activityLine = "正在读取这轮对话",
             ))
         }
@@ -6142,7 +6165,8 @@ class AppViewModel(
 
     fun persistComposerDraft() {
         val state = _ui.value
-        val sessionId = state.settings.sessionId
+        if (!state.settingsReady) return
+        val sessionId = state.settings.draftSessionId()
         if (sessionId.isBlank()) return
         val media = state.pendingMedia.map { item ->
             com.luckyagent.android.ui.util.draftMediaFrom(item.uri, item.fileName, item.mimeType, item.descriptor, item.sendOriginal)
@@ -6166,8 +6190,13 @@ class AppViewModel(
         }
     }
 
-    private fun restoreComposerDraft(sessionId: String) {
-        val draft = container.settingsRepository.sessionDraft(sessionId)
+    private fun ClientSettings.draftSessionId() = if (connectionMode == "standalone") standaloneSessionId else sessionId
+
+    private fun restoreComposerDraft(target: String) {
+        val owner = _ui.value.settings
+        val sessionId = if (owner.connectionMode == "standalone") owner.standaloneSessionId else target
+        if (sessionDraftStorageKey(owner) != sessionDraftStorageKey(container.settingsRepository.snapshot())) return
+        val draft = container.settingsRepository.sessionDraft(sessionId, owner)
         val quote = draft?.takeIf { it.quoteMessageId.isNotBlank() }?.let {
             MessageQuote(it.quoteMessageId, it.quoteRole, it.quoteContent)
         }
@@ -6181,7 +6210,7 @@ class AppViewModel(
                 error = if (item.fileUrl == null) "附件尚未上传，请重试" else null,
                 descriptor = item.fileUrl?.let {
                     com.luckyagent.android.data.api.MediaAttachment(
-                        type = "document",
+                        type = item.type,
                         fileId = item.fileId,
                         fileUrl = item.fileUrl,
                         filePath = item.filePath,
@@ -6220,7 +6249,15 @@ class AppViewModel(
         }
     }
 
+    private fun composerConnectionCurrent(origin: AppUiState): Boolean {
+        val stored = container.settingsRepository.snapshot()
+        return taskConnectionMatches(origin) && stored.wsUrl == origin.settings.wsUrl &&
+            stored.sessionId == origin.settings.sessionId && stored.standaloneApiBase == origin.settings.standaloneApiBase &&
+            stored.standaloneApiKey == origin.settings.standaloneApiKey
+    }
+
     fun sendComposer() {
+        if (!composerConnectionCurrent(_ui.value)) return
         if (_ui.value.settings.connectionMode == "standalone") {
             if (_ui.value.composer.trim().equals("/stop", ignoreCase = true)) {
                 _ui.update { it.copy(composer = "") }
@@ -6609,6 +6646,7 @@ class AppViewModel(
         val segment = LuckyPendingSegment(
             id = id,
             sessionId = sessionId,
+            owner = sessionDraftStorageKey(_ui.value.settings),
             preview = displayText.ifBlank { "附件" }.take(80),
             message = message,
             attachments = descriptors,
@@ -6637,19 +6675,29 @@ class AppViewModel(
     }
 
     private fun deliverLuckySegment(segment: LuckyPendingSegment) {
+        val origin = _ui.value
+        fun current() = composerConnectionCurrent(origin) && segment.belongsTo(origin.settings) && luckyPending[segment.id] === segment
+        if (!current()) return
         val handle = container.wsClient.sendChat(
             segment.message,
             attachments = segment.attachments,
             sessionId = segment.sessionId,
             trackLease = false,
             requestId = segment.id,
+            origin = origin.settings,
         )
         if (handle != null) {
             inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
             return
         }
         viewModelScope.launch {
-            if (!container.wsClient.awaitConnected(segment.sessionId)) {
+            if (!current()) return@launch
+            val connected = container.wsClient.awaitConnected(segment.sessionId)
+            if (!current()) {
+                if (luckyPending[segment.id] === segment) markLuckySegmentFailed(segment.id, "会话已切换，请核对后重试")
+                return@launch
+            }
+            if (!connected) {
                 markLuckySegmentFailed(segment.id, container.wsClient.lastError.value ?: "连接超时，没有送进收集，点重试")
                 return@launch
             }
@@ -6659,6 +6707,7 @@ class AppViewModel(
                 sessionId = segment.sessionId,
                 trackLease = false,
                 requestId = segment.id,
+                origin = origin.settings,
             )
             if (retry == null) markLuckySegmentFailed(segment.id, "没有送进收集，点重试")
             else inboundEventGate.reopenRun(retry.sessionId, retry.requestId)
@@ -6673,7 +6722,7 @@ class AppViewModel(
     private fun markLuckySegmentFailed(id: String, error: String) {
         val current = luckyPending[id] ?: return
         luckyPending[id] = current.copy(error = error)
-        publishLuckyPending(error)
+        if (current.belongsTo(_ui.value.settings)) publishLuckyPending(error)
     }
 
     private fun publishLuckyPending(activity: String? = null) {
@@ -6686,12 +6735,19 @@ class AppViewModel(
         }
     }
 
-    private fun visibleLuckyPending(): List<LuckyPendingSegment> =
-        luckyPending.values.filter { it.sessionId == currentSessionId() }
+    private fun visibleLuckyPending(
+        settings: ClientSettings = _ui.value.settings,
+        target: String = settings.sessionId,
+    ): List<LuckyPendingSegment> {
+        if (luckyPending.isEmpty()) return emptyList()
+        val owner = sessionDraftStorageKey(settings)
+        return luckyPending.values.filter { it.sessionId == target && it.owner == owner }
+    }
 
     fun retryLuckySegment(id: String) {
         val segment = luckyPending[id] ?: return
-        if (segment.sessionId != currentSessionId()) return
+        val origin = _ui.value
+        if (segment.error == null || !composerConnectionCurrent(origin) || !segment.belongsTo(origin.settings)) return
         container.wsClient.connect(segment.sessionId, force = true)
         luckyPending[id] = segment.copy(error = null)
         publishLuckyPending("正在重新送进 Lucky 收集")
@@ -6713,7 +6769,7 @@ class AppViewModel(
             return
         }
         if (action == "cancel") {
-            luckyPending.entries.removeIf { it.value.sessionId == sessionId }
+            luckyPending.entries.removeIf { it.value.belongsTo(_ui.value.settings, sessionId) }
         }
         when (action) {
             "on" -> _ui.update { it.copy(luckyActive = true, activityLine = "Lucky 已开启，接下来的消息会先收集") }
@@ -7724,7 +7780,7 @@ class AppViewModel(
                 historyCountConfirmed = true
                 autoTitleBlocked.remove(session.id)
                 if (isPlaceholderSessionTitle(session.title ?: title)) autoTitleCandidates += session.id
-                if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
+                persistComposerDraft()
                 if (!setSelectedSession(origin, session.id)) return@launch
                 foregroundRequestIds.remove(session.id)
                 resetAssistantStream()

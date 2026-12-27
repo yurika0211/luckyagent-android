@@ -547,8 +547,9 @@ class LuckyAgentWsClient internal constructor(
         sessionId: String? = null,
         trackLease: Boolean = true,
         requestId: String? = null,
+        origin: ClientSettings = settingsRepository.snapshot(),
     ): WsChatHandle? {
-        val connection = connectionFor(sessionId) ?: return null
+        val connection = connectionFor(sessionId, origin) ?: return null
         val outboundId = requestId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         val payload = json.encodeToString(
             ChatOutbound.serializer(),
