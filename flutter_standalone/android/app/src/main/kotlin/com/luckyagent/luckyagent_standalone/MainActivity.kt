@@ -2,6 +2,7 @@ package com.luckyagent.luckyagent_standalone
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -15,6 +16,7 @@ class MainActivity : FlutterActivity() {
     private var files: MethodChannel? = null
     private var legacy: MethodChannel? = null
     private var pairing: MethodChannel? = null
+    private var links: MethodChannel? = null
     private var export: AttachmentExport? = null
     private var delivery: DeliveryPlayer? = null
 
@@ -45,6 +47,24 @@ class MainActivity : FlutterActivity() {
             }
             val bytes = call.arguments as? ByteArray
             result.success(bytes?.let { runCatching { PairingQrImage.decode(it) }.getOrNull() })
+        }
+        links = MethodChannel(messenger, "luckyagent.standalone/links")
+        links?.setMethodCallHandler { call, result ->
+            if (call.method != "openBrowser") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val url = (call.arguments as? String)?.let(Uri::parse)
+            if (url == null || url.scheme != "https" || url.host.isNullOrBlank() ||
+                url.encodedUserInfo != null || url.port !in setOf(-1, 443)
+            ) {
+                result.success(false)
+                return@setMethodCallHandler
+            }
+            val opened = runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
+            }.isSuccess
+            result.success(opened)
         }
         files = MethodChannel(messenger, "luckyagent.standalone/files")
         files?.setMethodCallHandler { call, result ->
@@ -118,6 +138,8 @@ class MainActivity : FlutterActivity() {
         legacy = null
         pairing?.setMethodCallHandler(null)
         pairing = null
+        links?.setMethodCallHandler(null)
+        links = null
         files?.setMethodCallHandler(null)
         files = null
         export?.result?.success(false)

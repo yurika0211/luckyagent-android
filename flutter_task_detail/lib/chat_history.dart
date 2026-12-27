@@ -15,11 +15,13 @@ class ChatHistory extends StatefulWidget {
     required this.data,
     required this.action,
     this.thumbnails = const {},
+    this.messageFooter,
   });
 
   final Map data;
   final PageAction action;
   final Map thumbnails;
+  final Widget? Function(String body)? messageFooter;
 
   @override
   State<ChatHistory> createState() => _ChatHistoryState();
@@ -543,6 +545,9 @@ class _ChatHistoryState extends State<ChatHistory> {
                     ChatMarkdown(body, style: prose)
                   else if (body.isNotEmpty)
                     Text(body, style: prose),
+                  if (!live && body.isNotEmpty)
+                    if (widget.messageFooter?.call(body) case final footer?)
+                      footer,
                   if (media.isNotEmpty ||
                       formattedPreview ||
                       row['openUi'] != null)

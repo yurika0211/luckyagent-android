@@ -14,6 +14,7 @@ import 'package:task_detail/clover_mark.dart';
 import 'package:task_detail/task_detail.dart';
 
 import 'attachment_screen.dart';
+import 'chat_link_cards.dart';
 import 'client.dart';
 import 'conversation.dart';
 import 'conversation_pet.dart';
@@ -1191,6 +1192,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       fit: StackFit.expand,
                       children: [
                         ChatHistory(
+                          messageFooter: ChatLinkCards.new,
                           data: {
                             'window': conversation.sessionId,
                             'rows': rows,

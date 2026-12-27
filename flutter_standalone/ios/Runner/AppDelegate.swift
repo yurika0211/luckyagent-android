@@ -6,6 +6,7 @@ import Vision
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var pairing: FlutterMethodChannel?
+  private var links: FlutterMethodChannel?
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -15,6 +16,27 @@ import Vision
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let browser = engineBridge.pluginRegistry.registrar(forPlugin: "LuckyAgentLinks") {
+      let channel = FlutterMethodChannel(
+        name: "luckyagent.standalone/links", binaryMessenger: browser.messenger())
+      links = channel
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "openBrowser" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        guard let raw = call.arguments as? String,
+          let page = URLComponents(string: raw),
+          page.scheme == "https", page.host?.isEmpty == false,
+          page.user == nil, page.password == nil, (page.port ?? 443) == 443,
+          let url = page.url
+        else {
+          result(false)
+          return
+        }
+        UIApplication.shared.open(url, options: [:]) { result($0) }
+      }
+    }
     guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "LuckyAgentPairingImage")
     else { return }
     let channel = FlutterMethodChannel(
