@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
@@ -122,6 +121,7 @@ fun MarkdownText(
                 )
             }
         }
+        if (active) MessageLinkCards(parsedMarkdown)
     }
 }
 
@@ -721,12 +721,11 @@ internal fun LinkedText(
     if (links.isEmpty()) {
         Text(text, style = style, color = color, modifier = modifier, softWrap = softWrap, overflow = overflow)
     } else {
-        val handler = LocalUriHandler.current
         var browserUrl by remember { mutableStateOf<String?>(null) }
         browserUrl?.let { InAppBrowser(it) { browserUrl = null } }
         val openLink by rememberUpdatedState { url: String ->
             val page = inAppBrowserUrl(url)
-            if (page != null) browserUrl = page else runCatching { handler.openUri(url) }
+            if (page != null) browserUrl = page
         }
         val annotatedWithLinks = remember(text) {
             buildAnnotatedString {
@@ -744,29 +743,13 @@ internal fun LinkedText(
                 }
             }
         }
-        val previewPage = remember(text, links) {
-            val page = text.text.trim()
-            page.takeIf { inAppBrowserUrl(it) != null && links.any { link -> link.item == it } }
-        }
-        if (previewPage != null) {
-            Column(modifier) {
-                LinkPreviewCard(previewPage) { browserUrl = previewPage }
-                Text(
-                    text = annotatedWithLinks,
-                    style = style.copy(color = color),
-                    softWrap = softWrap,
-                    overflow = overflow,
-                )
-            }
-        } else {
-            Text(
-                text = annotatedWithLinks,
-                style = style.copy(color = color),
-                softWrap = softWrap,
-                overflow = overflow,
-                modifier = modifier,
-            )
-        }
+        Text(
+            text = annotatedWithLinks,
+            style = style.copy(color = color),
+            softWrap = softWrap,
+            overflow = overflow,
+            modifier = modifier,
+        )
     }
 }
 

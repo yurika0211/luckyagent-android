@@ -38,7 +38,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -83,12 +82,11 @@ internal fun InlineMathText(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val uriHandler = LocalUriHandler.current
     var browserUrl by remember { mutableStateOf<String?>(null) }
     browserUrl?.let { InAppBrowser(it) { browserUrl = null } }
     val openUrl by rememberUpdatedState { url: String ->
         val page = inAppBrowserUrl(url)
-        if (page != null) browserUrl = page else runCatching { uriHandler.openUri(url) }
+        if (page != null) browserUrl = page
     }
     val colorArgb = color.toArgb()
     val linkColorArgb = CloverTheme.colors.accent.toArgb()
