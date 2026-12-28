@@ -661,6 +661,8 @@ class OpenUiSandboxE2ETest {
     }
 
     private fun assertSingleSandbox(title: String) {
+        // The inline document is prepared off main. Check the mounted card, not the spacer.
+        compose.waitUntil(15_000) { compose.onNodeWithContentDescription("全屏查看").isDisplayed() }
         // HTML widgets own their content. The surrounding Compose card must not repeat the title.
         compose.onNodeWithText(title).assertDoesNotExist()
         compose.onNodeWithContentDescription("全屏查看").assertIsDisplayed()
