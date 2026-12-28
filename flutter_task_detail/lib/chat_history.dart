@@ -15,11 +15,13 @@ class ChatHistory extends StatefulWidget {
     required this.data,
     required this.action,
     this.thumbnails = const {},
+    this.messageFooter,
   });
 
   final Map data;
   final PageAction action;
   final Map thumbnails;
+  final Widget? Function(String body)? messageFooter;
 
   @override
   State<ChatHistory> createState() => _ChatHistoryState();
@@ -438,9 +440,10 @@ class _ChatHistoryState extends State<ChatHistory> {
         overlay.globalToLocal(position) & Size.zero,
         Offset.zero & overlay.size,
       ),
-      items: const [
-        PopupMenuItem(value: 'historyCopy', child: Text('复制')),
-        PopupMenuItem(value: 'historyQuote', child: Text('引用')),
+      items: [
+        const PopupMenuItem(value: 'historyCopy', child: Text('复制')),
+        if (widget.data['canQuote'] != false)
+          const PopupMenuItem(value: 'historyQuote', child: Text('引用')),
       ],
     );
     if (mounted && action != null) widget.action(action, row['id']);
@@ -461,6 +464,8 @@ class _ChatHistoryState extends State<ChatHistory> {
     final media = (row['media'] as List? ?? const []).cast<Map>();
     final actionable = !live && (body.isNotEmpty || media.isNotEmpty);
     final full = row['full'] == true || row['native'] == true;
+    final formattedPreview =
+        row['markdown'] == true && widget.data['formattedPreview'] != false;
     final summary = row['summary'] as String? ?? '';
     final expandedActions = row['actions'] == true;
     Widget button(
@@ -540,15 +545,18 @@ class _ChatHistoryState extends State<ChatHistory> {
                     ChatMarkdown(body, style: prose)
                   else if (body.isNotEmpty)
                     Text(body, style: prose),
+                  if (!live && body.isNotEmpty)
+                    if (widget.messageFooter?.call(body) case final footer?)
+                      footer,
                   if (media.isNotEmpty ||
-                      row['markdown'] == true ||
+                      formattedPreview ||
                       row['openUi'] != null)
                     ChatMessageMedia(
                       items: media,
                       openUi: row['openUi'] as String?,
                       thumbnails: widget.thumbnails,
                       count: row['mediaCount'] as int? ?? media.length,
-                      markdown: row['markdown'] == true,
+                      markdown: formattedPreview,
                       onPreview: () => widget.action('historyMedia', row['id']),
                     ),
                   if (row['delivery'] != null)
@@ -579,7 +587,8 @@ class _ChatHistoryState extends State<ChatHistory> {
                       if (row['retry'] != false)
                         button('重试', 'historyRetry', Icons.replay_outlined),
                     ],
-                    button('引用消息', 'historyQuote', Icons.reply_outlined),
+                    if (widget.data['canQuote'] != false)
+                      button('引用消息', 'historyQuote', Icons.reply_outlined),
                     if (expandedActions) ...[
                       button('信息', 'historyInfo', Icons.info_outline),
                       button(
