@@ -269,8 +269,6 @@ import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.DeliveryPreview
 import com.luckyagent.android.ui.components.DeliveryMedia
 import com.luckyagent.android.ui.fileSendPresentation
-import com.luckyagent.android.ui.boundDeliveryId
-import com.luckyagent.android.ui.withoutPresentedFiles
 import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.ReplacedBubbleList
 import com.luckyagent.android.ui.OutboundQueueItem
@@ -2269,12 +2267,6 @@ private fun ChatConversation(
                 val sessionId = state.settings.sessionId
                 val wsConnected = state.socketState == SocketState.Connected || state.socketState == SocketState.Running
                 val canDeliver = wsConnected && !state.showingOfflineCache && state.settings.connectionMode != "standalone"
-                val presentedFiles = remember(layoutBubbles, canDeliver, state.settings.apiBase) {
-                    if (!canDeliver) emptySet() else layoutBubbles.asReversed().asSequence()
-                        .takeWhile { it.role != "user" }
-                        .filter { it.id !in historicalOpenUiIds }
-                        .mapNotNull { it.boundDeliveryId(state.settings.apiBase) }.toSet()
-                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -2383,13 +2375,8 @@ private fun ChatConversation(
                                 val collabLabel = remember(turnTasks, state.isResponding) {
                                     collabFoldLabel(turnTasks, state.isResponding)
                                 }
-                                val displaySteps = remember(item.steps, presentedFiles, state.settings.apiBase) {
-                                    if (presentedFiles.isEmpty()) item.steps else item.steps.map {
-                                        it.withoutPresentedFiles(state.settings.apiBase, presentedFiles)
-                                    }
-                                }
                                 ProcessTimeline(
-                                    steps = displaySteps,
+                                    steps = item.steps,
                                     highlighted = item.key == activeHitId,
                                     isResponding = state.isResponding && ownsTurn,
                                     showCurrentRound = state.isResponding && ownsTurn,
@@ -2411,7 +2398,7 @@ private fun ChatConversation(
                                     onExpand = vm::expandTruncatedMessage,
                                     expandingHistoryIndex = state.expandingHistoryIndex,
                                     onOpenThinking = {
-                                        selectedThinkingSteps = displaySteps.filterNot(::isTurnStatusPlaceholder)
+                                        selectedThinkingSteps = item.steps.filterNot(::isTurnStatusPlaceholder)
                                         showThinkingSheet = true
                                     },
                                     collabLabel = collabLabel,
@@ -2602,9 +2589,7 @@ private fun ChatConversation(
         if (showThinkingSheet) {
             // Resolve the selected fold by its stable first step so a live sheet
             // also receives newly created subagents while the turn is running.
-            val thinkingSteps = timeline.filterIsInstance<ChatTimelineItem.Process>()
-                .firstOrNull { it.steps.firstOrNull()?.id == selectedThinkingSteps.firstOrNull()?.id }
-                ?.steps ?: selectedThinkingSteps
+            val thinkingSteps = thinkingSheetSteps(timeline, selectedThinkingSteps, state.settings.apiBase)
             val turnTasks = rememberCollabTasks(thinkingSteps, state.tasks, state.settings.sessionId)
             ThinkingSheet(
                 steps = thinkingSteps,

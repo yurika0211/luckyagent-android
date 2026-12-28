@@ -32,12 +32,13 @@ class FileSendPresentationTest {
     }
 
     @Test fun processFoldDoesNotRepeatAnAlreadyPresentedFile() {
+        val presented = setOf(checkNotNull(file.presentedFileKey(base)))
         val tool = row.copy(role = "tool", toolName = "file_send", toolOutput = "{}", openUi = null)
-        assertEquals(listOf(other), tool.withoutPresentedFiles(base, setOf(id)).attachments)
-        assertNull(tool.withoutPresentedFiles(base, setOf(id)).toolOutput)
+        assertEquals(listOf(other), tool.withoutPresentedFiles(base, presented).attachments)
+        assertNull(tool.withoutPresentedFiles(base, presented).toolOutput)
         assertSame(tool, tool.withoutPresentedFiles(base, emptySet()))
         val failed = tool.copy(toolSuccess = false)
-        assertSame(failed, failed.withoutPresentedFiles(base, setOf(id)))
+        assertSame(failed, failed.withoutPresentedFiles(base, presented))
     }
 
     @Test fun rejectsOtherTargetsAndOperations() {
