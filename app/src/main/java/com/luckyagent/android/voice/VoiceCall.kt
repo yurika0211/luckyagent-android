@@ -68,7 +68,7 @@ internal fun voiceRequest(settings: ClientSettings): Request {
 
 private val voiceClient = OkHttpClient.Builder()
     .followRedirects(false).followSslRedirects(false)
-    .retryOnConnectionFailure(false).pingInterval(5, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(false).pingInterval(10, TimeUnit.SECONDS)
     .connectTimeout(8, TimeUnit.SECONDS)
     .build()
 
