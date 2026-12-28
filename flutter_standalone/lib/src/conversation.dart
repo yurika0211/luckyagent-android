@@ -459,19 +459,26 @@ class Conversation extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    // Pin the row the user saw. A completion can advance the queue while
+    // this operation waits behind a storage write.
+    final target = _active ??
+        pending.where((item) => item.state == SendState.queued).firstOrNull;
+    if (target == null) return;
     await _serialize(() async {
-      await _load();
-      if (!canStopLocal) return;
       await _save(
           updateOutbox: (items) => [
                 for (final item in items)
-                  switch (item.state) {
-                    SendState.queued => item.withState(SendState.cancelled),
-                    SendState.dispatched => item.withState(SendState.stopping),
-                    _ => item,
-                  },
+                  if (item.id != target.id)
+                    item
+                  else
+                    switch (item.state) {
+                      SendState.queued => item.withState(SendState.cancelled),
+                      SendState.dispatched =>
+                        item.withState(SendState.stopping),
+                      _ => item,
+                    },
               ]);
-      _sendStop();
+      if (_active?.id == target.id) _sendStop();
     });
   }
 
@@ -534,7 +541,14 @@ class Conversation extends ChangeNotifier {
 
   bool _sendCancel(String id, String run) {
     final socket = _socket;
-    if (!_enabled || socket == null || link != LinkState.online) return false;
+    if (!_enabled ||
+        socket == null ||
+        socket.readyState != WebSocket.open ||
+        link != LinkState.online ||
+        run.trim().isEmpty ||
+        run != run.trim()) {
+      return false;
+    }
     _sendFrame(socket, 'cancel', {'session_id': sessionId}, id: id, runId: run);
     return true;
   }
@@ -542,6 +556,17 @@ class Conversation extends ChangeNotifier {
   void _sendStop() {
     final active = _active;
     if (active == null || active.state != SendState.stopping) return;
+    // Fresh chat requests use their ID as the initial run ID. After a
+    // reconnect, require fresh evidence before targeting a restored row.
+    if (_liveRun != active.targetRun && _submittedOnSocket != active.id) {
+      if (!_activityReady) return;
+      final row = activity
+          .where((item) => item['run_id'] == active.targetRun)
+          .singleOrNull;
+      if (row == null || !const {'running', 'queued'}.contains(row['state'])) {
+        return;
+      }
+    }
     final id = 'cancel-${active.id}';
     final target = (id, active.targetRun);
     if (_stopIssued != target && _sendCancel(id, active.targetRun)) {
@@ -694,25 +719,35 @@ class Conversation extends ChangeNotifier {
         }
         final previous = _record.cursor;
         final cursor = checkpoint ?? _liveCursor;
-        final parent = text(frame['parent_id']) ?? text(data['request_id']);
+        final wireParent = text(frame['parent_id']);
+        final parent = wireParent ?? text(data['request_id']);
         final run = text(frame['run_id']);
-        final active = _active;
-        final ownsRun = active != null &&
-            (parent == active.id || (run != null && run == active.targetRun));
-        final choice = _choiceFlight;
-        final ownsChoice =
-            choice != null && (parent == choice.id || run == choice.id);
-        final state = data['state'];
-        final type = frame['type'];
-        // Conflicting scope fields cannot safely settle or rebind a run.
-        if (data['session_id'] != null && data['session_id'] != sessionId) {
+        if (frame['run_id'] != null &&
+            (run == null || run.trim().isEmpty || run.trim() != run)) {
           return;
         }
-        if (ownsRun &&
-            ((active.runId != null && run != null && run != active.runId) ||
-                (parent != null &&
-                    parent != active.id &&
-                    parent != 'cancel-${active.id}'))) {
+        final state = text(data['state'])?.toLowerCase();
+        final type = frame['type'];
+        final cancellation = type == 'cancel' ||
+            type == 'cancelled' ||
+            ((type == 'status' || type == 'info') &&
+                (state == 'cancelled' || state == 'canceled'));
+        // A cancellation can refer to a different parent (the cancel
+        // command itself). With a wire run, never fall back to the parent.
+        final active = _active;
+        final ownsRun = active != null &&
+            (cancellation
+                ? (run == null
+                    ? wireParent == active.id
+                    : run == active.targetRun)
+                : (parent == active.id || run == active.targetRun));
+        final choice = _choiceFlight;
+        final ownsChoice = choice != null &&
+            (cancellation
+                ? (run ?? wireParent) == choice.id
+                : (parent == choice.id || run == choice.id));
+        // Conflicting scope fields cannot safely settle or rebind a run.
+        if (data['session_id'] != null && data['session_id'] != sessionId) {
           return;
         }
         final progressing =
@@ -723,6 +758,14 @@ class Conversation extends ChangeNotifier {
           'delta',
           'chunk'
         }.contains(type);
+        if (ownsRun &&
+            !cancellation &&
+            ((parent != null && parent != active.id) ||
+                (run != null &&
+                    run != active.targetRun &&
+                    (active.runId != null || !(progressing || chunk))))) {
+          return;
+        }
         if (ownsRun && run != null && (progressing || chunk)) {
           if (active.runId != run) {
             await _save(
@@ -757,9 +800,10 @@ class Conversation extends ChangeNotifier {
                 !ownsChoice &&
                 !header.replay &&
                 link == LinkState.online) {
-              _liveResult = cancelled || current?.state == SendState.stopping
-                  ? null
-                  : (runId: task, eventId: eventId ?? task, failed: failed);
+              _liveResult =
+                  cancelled || (failed && current?.state == SendState.stopping)
+                      ? null
+                      : (runId: task, eventId: eventId ?? task, failed: failed);
             }
           }
           unawaited(refresh());
@@ -790,13 +834,14 @@ class Conversation extends ChangeNotifier {
             if (length <= 256 * 1024) {
               if (ownsChoice && data['tree_id'] == choice.tree) {
                 _acceptOpenUi(choice.owner, data);
-              } else if (ownsRun && active.state == SendState.dispatched) {
+              } else if (ownsRun) {
                 _acceptOpenUi(active.id, data);
               }
             }
           case 'stream_chunk' || 'assistant_delta' || 'delta' || 'chunk':
-            if (ownsRun && active.state == SendState.dispatched) {
+            if (ownsRun) {
               partial += text(data['content']) ?? text(data['text']) ?? '';
+              if (active.state == SendState.stopping) _sendStop();
             }
           case 'stream_end' ||
                 'assistant_message' ||
@@ -809,15 +854,25 @@ class Conversation extends ChangeNotifier {
                     text(data['content']) ??
                     text(data['text']) ??
                     partial);
-          case 'cancel' || 'cancelled':
-          case 'status' when state == 'cancelled' || state == 'canceled':
+          case _ when cancellation:
             if (ownsChoice) _settleChoice(false);
             await finish(cancelled: true);
-          case 'status'
-              when const {'completed', 'failed', 'error'}.contains(state):
-            if (ownsChoice) _settleChoice(state == 'completed');
-            await finish(failed: state != 'completed');
+          case 'status' || 'info' when state == 'idle' || state == 'completed':
+            if (ownsChoice) _settleChoice(true);
+            await finish(answer: text(data['full_response']) ?? partial);
+          case 'status' when state == 'failed' || state == 'error':
+            if (ownsChoice) _settleChoice(false);
+            await finish(failed: true);
           case 'error':
+            if (!ownsRun &&
+                !ownsChoice &&
+                _record.outbox.any((item) =>
+                    item.state == SendState.cancelled &&
+                    (run == null
+                        ? item.id == wireParent
+                        : item.targetRun == run))) {
+              break;
+            }
             if (ownsChoice) _settleChoice(false);
             error = data['code'] == 'RECOVERY_FAILED'
                 ? '事件回放失败，正在通过活动状态和历史核对'
@@ -869,7 +924,7 @@ class Conversation extends ChangeNotifier {
             for (final item in items)
               if (item.id != current.id)
                 item
-              else if (cancelled || current.state == SendState.stopping)
+              else if (cancelled)
                 item.withState(SendState.cancelled)
               else if (failed)
                 item.withState(SendState.failed),
@@ -877,7 +932,7 @@ class Conversation extends ChangeNotifier {
         });
     final current = settled;
     if (current != null &&
-        (cancelled || failed || current.state == SendState.stopping) &&
+        (cancelled || failed) &&
         _openUiUpdates.containsKey(current.id)) {
       _openUiUpdates =
           Map.unmodifiable(Map.of(_openUiUpdates)..remove(current.id));
@@ -885,7 +940,6 @@ class Conversation extends ChangeNotifier {
     if (current != null &&
         !cancelled &&
         !failed &&
-        current.state != SendState.stopping &&
         answer != null &&
         (answer.isNotEmpty ||
             previewOpenUi(_openUiUpdates[current.id], gateway).label != null)) {

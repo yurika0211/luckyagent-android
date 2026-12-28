@@ -58,7 +58,7 @@ Future<(_Watch, IsolatedService)> _isolated() async {
 
 // Keep the production Gateway and Conversation on real HTTP/WS sockets.
 // This peer lets the test control only the incoming frame sequence.
-Future<(_Watch, void Function(Json))> _running() async {
+Future<(_Watch, void Function(Json))> _running({bool bind = true}) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final watch = _Watch(Uri.parse('http://127.0.0.1:${server.port}'), 'test');
   WebSocket? socket;
@@ -94,10 +94,12 @@ Future<(_Watch, void Function(Json))> _running() async {
       }));
   await watch.chat.enqueue('go');
   await _until(() => requestId != null);
-  send({
-    'data': {'state': 'running'}
-  });
-  await _until(() => watch.pet.taskId == 'live');
+  if (bind) {
+    send({
+      'data': {'state': 'running'}
+    });
+    await _until(() => watch.pet.taskId == 'live');
+  }
   return (watch, send);
 }
 
@@ -179,7 +181,8 @@ void main() {
     expect(watch.feedback, isEmpty);
   });
 
-  test('a failure racing a stop stays cancelled, even after a late completion',
+  test(
+      'a real failure before stop acknowledgement stays failed without pet feedback',
       () async {
     final (watch, send) = await _running();
     await watch.chat.stop();
@@ -194,11 +197,118 @@ void main() {
     await _until(() async =>
         (await watch.store.read('test-peer', 'chat')).cursor == 'late');
     final record = await watch.store.read('test-peer', 'chat');
-    expect(record.outbox.single.state, SendState.cancelled);
+    expect(record.outbox.single.state, SendState.failed);
     expect(watch.pet.phase, 'idle');
     expect(watch.feedback, isEmpty);
     expect(watch.phases, isNot(contains('failed')));
     expect(watch.phases, isNot(contains('done')));
+  });
+
+  for (final terminal in ['stream_end', 'status', 'info']) {
+    test(
+        'a successful $terminal beats an unconfirmed stop and survives stale history',
+        () async {
+      final (watch, send) = await _running();
+      final chat = watch.chat;
+      await chat.stop();
+      send({
+        'type': 'stream_chunk',
+        'data': {'content': 'answer'}
+      });
+      send({
+        'type': terminal,
+        'data': terminal == 'stream_end'
+            ? {'full_response': 'answer'}
+            : {'state': terminal == 'status' ? 'completed' : 'idle'},
+      });
+      send({
+        'event_id': 'late-cancel',
+        'data': {'state': 'cancelled'}
+      });
+      await _until(() async =>
+          (await watch.store.read('test-peer', 'chat')).cursor ==
+          'late-cancel');
+      await chat.refresh();
+      expect(chat.finished.single.answer, 'answer');
+      expect(chat.pending, isEmpty);
+      expect((await watch.store.read('test-peer', 'chat')).outbox, isEmpty);
+      expect(watch.pet.phase, 'done');
+    });
+  }
+
+  test(
+      'a mismatched run cannot settle an unbound stop or release the next send',
+      () async {
+    final (watch, send) = await _running(bind: false);
+    final chat = watch.chat;
+    final id = chat.activeRequestId!;
+    await chat.enqueue('queued');
+    await chat.stop();
+    for (final run in ['unrelated', '  ']) {
+      send({
+        'run_id': run,
+        'data': {'state': 'cancelled'}
+      });
+      send({
+        'run_id': run,
+        'type': 'stream_end',
+        'data': {'content': 'wrong'}
+      });
+    }
+    send({
+      'run_id': null,
+      'parent_id': null,
+      'data': {'state': 'cancelled', 'request_id': id}
+    });
+    send({
+      'run_id': id,
+      'parent_id': 'cancel-$id',
+      'type': 'error',
+      'data': {'code': 'CANCEL_REFUSED'}
+    });
+    send({
+      'event_id': 'barrier',
+      'type': 'noop',
+      'run_id': null,
+      'parent_id': null
+    });
+    await _until(() async =>
+        (await watch.store.read('test-peer', 'chat')).cursor == 'barrier');
+    expect(chat.activeRequestId, id);
+    expect(chat.pending.map((item) => item.state),
+        [SendState.stopping, SendState.queued]);
+    expect(chat.finished, isEmpty);
+    send({'type': 'cancelled', 'run_id': null, 'parent_id': id});
+    await _until(() => chat.pending.length == 1);
+    expect(chat.pending.single.message, 'queued');
+  });
+
+  test(
+      'named info cancellation ignores another parent and wins over late terminals',
+      () async {
+    final (watch, send) = await _running();
+    await watch.chat.stop();
+    send({
+      'type': 'info',
+      'parent_id': 'another-request',
+      'data': {'state': 'CaNcElLeD'}
+    });
+    send({
+      'type': 'error',
+      'data': {'code': 'TOO_LATE'}
+    });
+    send({
+      'type': 'stream_end',
+      'event_id': 'late-end',
+      'data': {'content': 'late'}
+    });
+    await _until(() async =>
+        (await watch.store.read('test-peer', 'chat')).cursor == 'late-end');
+    final saved = await watch.store.read('test-peer', 'chat');
+    expect(saved.outbox.single.state, SendState.cancelled);
+    expect(watch.chat.finished, isEmpty);
+    expect(watch.feedback, isEmpty);
+    expect(watch.pet.phase, 'idle');
   });
 
   test('stopping a live chat never rewards or blames the user', () async {

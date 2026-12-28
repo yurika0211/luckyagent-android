@@ -181,7 +181,8 @@ void main() {
     expect(conversation.finished, isEmpty);
   });
 
-  test('drops queued work on stop and keeps cancellation after restoring',
+  test(
+      'stop targets one active request and preserves queued work across restore',
       () async {
     final service = await IsolatedService.open();
     final api = gateway(service, 'stop-peer');
@@ -199,18 +200,55 @@ void main() {
     service.requireApproval = true;
     await conversation.enqueue('阻塞运行');
     await until(() => conversation.approvals.isNotEmpty);
-    await conversation.enqueue('不应提交');
+    await conversation.enqueue('下一条');
+    await conversation.enqueue('最后一条');
+    final ids = conversation.pending.map((item) => item.id).toList();
     await conversation.stop();
-    await until(() => conversation.pending.isEmpty);
+    await until(() =>
+        conversation.pending.isEmpty &&
+        conversation.history.any((row) => row.body == '收到 最后一条'));
     expect(service.stops, [session.id]);
     expect(service.cancelTargets, ['run-1']);
-    expect(service.chatIds, hasLength(1));
+    expect(service.chatIds, ids);
+    expect(service.chatAttempts, ids);
+    expect((await store.read(api.computer.id, session.id)).outbox.single.state,
+        SendState.cancelled);
     conversation.disable();
 
     restored = Conversation(api, store, session.id)..enable();
     await until(() => restored?.link == LinkState.online);
     expect(restored.pending, isEmpty);
-    expect(service.chatIds, hasLength(1));
+    expect(service.chatAttempts, ids);
+  });
+
+  test('one offline stop only cancels the first unsent row', () async {
+    final service = await IsolatedService.open();
+    final api = gateway(service, 'local-only');
+    final store = MemoryConversations();
+    final chat = Conversation(api, store, 'offline');
+    addTearDown(() async {
+      chat.dispose();
+      api.close();
+      await service.close();
+    });
+    await store.update(
+        'local-only',
+        'offline',
+        (_) => const ConversationRecord(outbox: [
+              Outbound('failed', 'failed', SendState.failed),
+              Outbound('first', 'queued', SendState.queued),
+              Outbound('last', 'queued', SendState.queued),
+            ]));
+    await chat.readDraft();
+    await Future.wait([chat.stop(), chat.stop()]);
+    expect(chat.pending.map((item) => item.id), ['failed', 'last']);
+    final saved = await store.read('local-only', 'offline');
+    expect(saved.outbox.map((item) => item.state), [
+      SendState.failed,
+      SendState.cancelled,
+      SendState.queued,
+    ]);
+    expect(service.calls, isEmpty);
   });
 
   test('a newer failed pairing leaves the committed computer visible',
@@ -280,7 +318,8 @@ void main() {
     });
   }
 
-  test('restoring a stop cannot cancel another run on the same session',
+  test(
+      'a restored unbound stop waits for a matching handoff, never its neighbour',
       () async {
     final service = await IsolatedService.open();
     final api = gateway(service, 'retry-stop');
@@ -299,11 +338,20 @@ void main() {
       await service.close();
     });
 
-    await until(
-        () => service.cancelTargets.isNotEmpty && conversation.pending.isEmpty);
-    expect(service.cancelTargets, ['old-request']);
+    await until(() =>
+        conversation.link == LinkState.online &&
+        !conversation.historyBusy &&
+        conversation.activity.isNotEmpty);
+    await conversation.refresh();
+    expect(service.cancelTargets, isEmpty);
+    expect(conversation.pending.single.state, SendState.stopping);
     expect(service.chatAttempts, isEmpty);
     expect((await api.activity(session.id)).single['run_id'], 'other-run');
+    service.seedRunning(session.id, 'old-request', 'handoff');
+    await conversation.reconnect();
+    await until(() => conversation.pending.isEmpty);
+    expect(service.cancelTargets, ['handoff']);
+    expect(service.chatAttempts, isEmpty);
     expect((await store.read(api.computer.id, session.id)).outbox.single.state,
         SendState.cancelled);
   });
