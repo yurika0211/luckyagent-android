@@ -5,6 +5,9 @@ import 'package:task_detail/main.dart';
 
 Map<String, Object> snapshot(int version) => {
       'version': version,
+      // These tests assert the exact channel sequence. Font loading has its
+      // own host tests and would otherwise add an Android wenKaiFonts call.
+      'appearance': {'fontFamily': 'sans'},
       'id': 'task-123',
       'title': '任务 $version',
       'mode': '普通',
