@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -90,6 +93,72 @@ class WsConnectionLifecycleTest {
         server.shutdown()
     }
 
+    private suspend fun connectedPeer(): TestPeer {
+        val peer = TestPeer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(peer))
+        assertTrue(client.awaitConnected("s-main", 5_000))
+        assertNotNull(peer.frames.poll(5, TimeUnit.SECONDS)) // reconnect
+        return peer
+    }
+
+    private fun TestPeer.nextFrame() = Json.parseToJsonElement(
+        frames.poll(5, TimeUnit.SECONDS) ?: error("missing frame"),
+    ).jsonObject
+
+    @Test
+    fun cancelOnlyTargetsTheChosenChatInASharedSession() = runBlocking {
+        val peer = connectedPeer()
+        val first = client.sendChat("one", requestId = "run-a")!!
+        val second = client.sendChat("two", requestId = "run-b")!!
+        assertEquals(first.requestId, peer.nextFrame()["id"]?.jsonPrimitive?.content)
+        assertEquals(second.requestId, peer.nextFrame()["id"]?.jsonPrimitive?.content)
+        assertTrue(client.cancel(second))
+        val cancel = peer.nextFrame()
+        assertEquals("cancel", cancel["type"]?.jsonPrimitive?.content)
+        assertEquals("s-main", cancel["session_id"]?.jsonPrimitive?.content)
+        assertEquals("s-main", cancel["data"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content)
+        assertEquals(second.requestId, cancel["run_id"]?.jsonPrimitive?.content)
+        assertTrue(peer.frames.isEmpty())
+    }
+
+    @Test
+    fun replayUsesWireRunNotParentAndFailsClosedIfItIsMissing() = runBlocking {
+        val peer = connectedPeer()
+        val handle = client.sendChat("from this connection")!!
+        peer.nextFrame()
+        val env = WsEnvelope(type = "status", parentId = "task-1", runId = "handoff-task-1")
+        val event = WsEvent(handle.connectionId, handle.sessionId, env, handle.cursorKey)
+        assertTrue(client.cancel(client.replayHandle(event, "task-1")))
+        assertEquals("handoff-task-1", peer.nextFrame()["run_id"]?.jsonPrimitive?.content)
+        listOf(null, "  ").forEach { missing ->
+            val replay = client.replayHandle(event.copy(envelope = env.copy(runId = missing)), "task-1")
+            assertFalse(client.cancel(replay))
+        }
+        assertTrue(peer.frames.isEmpty())
+    }
+
+    @Test
+    fun missingTargetOrWrongSessionCannotSendASessionCancel() = runBlocking {
+        val peer = connectedPeer()
+        val sent = client.sendChat("one")!!
+        peer.nextFrame()
+        assertFalse(client.cancel(WsChatHandle(sent.connectionId, sent.sessionId, "  ")))
+        assertFalse(client.cancel(sent.copy(sessionId = "elsewhere")))
+        assertTrue(peer.frames.isEmpty())
+    }
+
+    @Test
+    fun staleHandleCannotCancelOnAnotherCredentialWithTheSameSession() = runBlocking {
+        val peer = connectedPeer()
+        val sent = client.sendChat("one")!!
+        peer.nextFrame()
+        settings.current = settings.current.copy(apiKey = "different")
+        val other = connectedPeer()
+        assertFalse(client.cancel(sent))
+        assertTrue(peer.frames.isEmpty())
+        assertTrue(other.frames.isEmpty())
+    }
+
     @Test
     fun forcedConnectReplacesSameSessionConnectionAndRejectsSupersededEvents() = runBlocking {
         val peer1 = TestPeer()
@@ -114,7 +183,7 @@ class WsConnectionLifecycleTest {
         // Superseded connection's stale handle still cancels over the live replacement socket.
         assertTrue(client.cancel(handle1))
         val cancelFrame = peer2.frames.poll(5, TimeUnit.SECONDS) ?: error("expected cancel on live socket")
-        assertTrue(cancelFrame.contains("cancel"))
+        assertEquals(handle1.requestId, Json.parseToJsonElement(cancelFrame).jsonObject["run_id"]?.jsonPrimitive?.content)
 
         // If a frame races from old socket, it is blocked / marked superseded, and live socket emits once.
         val collected = CopyOnWriteArrayList<WsEvent>()

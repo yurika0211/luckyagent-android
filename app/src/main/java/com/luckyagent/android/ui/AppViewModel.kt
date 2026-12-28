@@ -683,6 +683,7 @@ class AppViewModel(
     private var turnSendBaseline: Int? = null
     /** Server ordinal of that user message, resolved once history catches up. */
     private var turnUserOrdinal: Int? = null
+    private var completedReply: CompletedReply? = null
     /** In-progress turn for a session that is not on screen. Keyed by session id. */
     private val parkedTurns = mutableMapOf<String, ParkedTurn>()
     private val toolStepIndex = mutableMapOf<String, String>()
@@ -1166,6 +1167,10 @@ class AppViewModel(
                 if (!inboundEventGate.admit(event, container.wsClient::isSupersededConnection)) return@collect
                 try {
                     val env = event.envelope
+                    if (isRunCancellation(event)) {
+                        applyRunCancellation(event)
+                        return@collect
+                    }
                     ensureReplayedRun(event)
                     touchRun(event)
                     markOutboundAccepted(event)
@@ -1217,6 +1222,7 @@ class AppViewModel(
                                     createdAt = extractField(env.data, "created_at") ?: env.timestamp,
                                     usage = extractUsage(env.data),
                                     attachments = attachments,
+                                    completedRequestId = requestId,
                                 )
                                 notifyChatCompleted(event.sessionId, requestId, piece ?: _ui.value.bubbles.lastOrNull { it.role == "assistant" }?.content, true)
                                 _ui.update { it.copy(isResponding = false) }
@@ -1232,36 +1238,6 @@ class AppViewModel(
                         "tool_result" -> if (foreground) handleToolResult(env.data)
                         "approval", "approval_required" -> handleApprovalEvent(event)
                         "approval_resolved" -> handleApprovalResolved(event)
-                        "cancel", "cancelled" -> {
-                            val requestId = terminalRequestId(event)
-                            val visibleTurn = hasVisibleTurn(event.sessionId)
-                            val terminalForeground = isForegroundEvent(event, requestId)
-                            if (isConcurrentOpenUiTerminal(requestId, event.sessionId, terminalForeground, openUiActionRequestIds)) {
-                                completeRun(event, requestId)
-                                settleOpenUiActions(event.sessionId, requestId, failed = true)
-                                return@collect
-                            }
-                            if (!completeRun(event, requestId) && !visibleTurn) return@collect
-                            settleOpenUiActions(event.sessionId, requestId, failed = true)
-                            finishOutboundRequest(event.sessionId, requestId, success = true)
-                            if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
-                                finishAssistant(null)
-                                _ui.update {
-                                    it.copy(
-                                        isResponding = false,
-                                        activityLine = "已取消。可以重新发送这一条。",
-                                        liveSummary = null,
-                                        processNotice = "已取消",
-                                        progressSteps = it.progressSteps.map { step ->
-                                            if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
-                                        },
-                                    )
-                                }
-                                prepareNextForeground(event.sessionId)
-                            } else {
-                                finishBackgroundRun(event.sessionId)
-                            }
-                        }
                         "error" -> {
                             val requestId = terminalRequestId(event)
                             val msg = errorText(env)
@@ -1371,7 +1347,7 @@ class AppViewModel(
                                     finishOutboundRequest(event.sessionId, requestId, success = true)
                                     scheduleAutoSessionTitle(event.sessionId, requestId, null)
                                     if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
-                                        finishAssistant(null)
+                                        finishAssistant(null, completedRequestId = requestId)
                                         notifyChatCompleted(event.sessionId, requestId, _ui.value.bubbles.lastOrNull { it.role == "assistant" }?.content, true)
                                         _ui.update { current ->
                                             current.copy(
@@ -1507,7 +1483,7 @@ class AppViewModel(
             }
             // Stop may have run while listOutbound was reading an older snapshot.
             val (cancelled, pending) = restoredItems.partition {
-                it.sessionId in stopped && outboundChatQueue.findByRequestOrId(it.sessionId, it.id) == null
+                it.id in stopped && outboundChatQueue.findByRequestOrId(it.sessionId, it.id) == null
             }
             cancelled.forEach { removePersistedOutbound(it) }
             val inMemoryItems = outboundChatQueue.sessionIds().flatMap(outboundChatQueue::items)
@@ -1845,13 +1821,7 @@ class AppViewModel(
         return requestId == foregroundRequestIds[event.sessionId]
     }
 
-    private fun isTerminalEvent(event: WsEvent): Boolean = when (event.envelope.type) {
-        "stream_end", "assistant_message", "final", "done", "chat_done", "message",
-        "cancel", "cancelled", "error",
-        -> true
-        "status", "info" -> extractField(event.envelope.data, "state")?.equals("idle", ignoreCase = true) == true
-        else -> false
-    }
+    private fun isTerminalEvent(event: WsEvent): Boolean = isTerminalFrame(event)
 
     private fun terminalRequestId(event: WsEvent): String? {
         if (!isTerminalEvent(event)) return eventRequestId(event)
@@ -2198,7 +2168,7 @@ class AppViewModel(
         // Replay updates records. Only an explicit still-executing mark may
         // light 「生成中」. A historical status or reasoning frame must not.
         if (!replayRegistersLiveRun(event.envelope)) return
-        registerRun(container.wsClient.replayHandle(event.sessionId, requestId, event.connectionId))
+        registerRun(container.wsClient.replayHandle(event, requestId))
     }
 
     private fun errorText(env: com.luckyagent.android.data.api.WsEnvelope): String =
@@ -2881,12 +2851,14 @@ class AppViewModel(
         createdAt: String? = null,
         usage: TokenUsage? = null,
         attachments: List<ChatMedia> = emptyList(),
+        completedRequestId: String? = null,
     ) {
         assistantFlushJob?.cancel()
         assistantFlushJob = null
         val pending = assistantPending.toString()
         assistantPending.setLength(0)
         val id = assistantBufferId
+        val finalId = id ?: "a-${System.currentTimeMillis()}"
         val waitingTree = consumePendingOpenUi()
         _ui.update { st ->
             val updated = finalizeAssistantBubbles(
@@ -2900,7 +2872,7 @@ class AppViewModel(
                 waitingTree = waitingTree,
                 maxChars = MAX_UI_MESSAGE_CHARS,
                 maxAttachments = MAX_UI_ATTACHMENTS,
-                fallbackBubbleId = "a-${System.currentTimeMillis()}",
+                fallbackBubbleId = finalId,
                 isPlaceholder = ::isEmptyTurnStatusPlaceholder,
             )
             st.copy(
@@ -2912,6 +2884,11 @@ class AppViewModel(
         }
         assistantBufferId = null
         assistantBufferIndex = null
+        if (completedRequestId != null && _ui.value.bubbles.lastOrNull()?.id == finalId) {
+            completedReply = CompletedReply(
+                currentSessionId(), completedRequestId, finalId, turnUserOrdinal ?: turnSendBaseline,
+            )
+        }
         // The turn is over, so its anchor no longer applies to the next one.
         turnSendBaseline = null
         turnUserOrdinal = null
@@ -5003,9 +4980,10 @@ class AppViewModel(
             val apiBase = connection.apiBase
             val apiKey = connection.apiKey
             try {
-                if (reset) {
+                // A disk snapshot or cache miss must not erase a newer socket reply.
+                if (reset && !(refreshing && forceSync)) {
                     val painted = paintCachedHistory(apiBase, apiKey, target)
-                    if (!painted && currentSessionId() == target) {
+                    if (!painted && currentSessionId() == target && _ui.value.bubbles.isEmpty()) {
                         historyMessages = emptyList()
                         historyLoadError = null
                         historyBodiesFull = true
@@ -5659,7 +5637,8 @@ class AppViewModel(
             }
             // A stored row and its still-pending outbox copy are one message.
             // Appending the copy put it under its own answer.
-            val stored = (bubbles + live).distinctBy { it.id }
+            val recent = completedReply?.missingRows(sessionId, current.bubbles, bubbles).orEmpty()
+            val stored = (bubbles + recent + live).distinctBy { it.id }
             val hidden = current.hiddenMessageIds
             val visible = stored.filterNot { bubble ->
                 com.luckyagent.android.data.settings.hiddenMessageKey(sessionId, bubble.id) in hidden
@@ -6956,30 +6935,71 @@ class AppViewModel(
         }
     }
 
+    private fun applyRunCancellation(event: WsEvent) {
+        val sessionId = event.sessionId
+        // Never fall back to an unrelated foreground or the first in-flight row.
+        val run = activeRuns[sessionId]?.values?.singleOrNull { it.handle.matchesCancellation(event) } ?: return
+        val requestId = run.handle.requestId
+        val foreground = foregroundRequestIds[sessionId] == requestId
+        if (!completeRun(sessionId, requestId)) return
+        inboundEventGate.markCancelled(sessionId, requestId)
+        settleOpenUiActions(sessionId, requestId, failed = true)
+        val item = outboundChatQueue.findByRequestOrId(sessionId, requestId)
+        if (item != null) {
+            stoppedDuringRestore?.add(item.id)
+            outboundChatQueue.remove(item.id)?.let(::removePersistedOutbound)
+            publishOutboundQueue(sessionId)
+        }
+        if (foreground && sessionId == currentSessionId()) {
+            finishAssistant(null)
+            _ui.update {
+                it.copy(
+                    activityLine = "已取消。可以重新发送这一条。",
+                    isResponding = false,
+                    liveSummary = null,
+                    processNotice = "已取消",
+                    progressSteps = it.progressSteps.map { step ->
+                        if (step.status == ProgressStatus.Active) step.copy(label = "已取消", status = ProgressStatus.Complete) else step
+                    },
+                )
+            }
+            prepareNextForeground(sessionId)
+        }
+        if (item != null) dispatchNextOutbound(sessionId)
+    }
+
     fun cancelRun() {
         val sessionId = currentSessionId()
-        activeRuns[sessionId]?.keys?.forEach { inboundEventGate.markCancelled(sessionId, it) }
-        activeRuns[sessionId]?.values?.firstOrNull()?.let { run ->
-            container.wsClient.cancel(run.handle)
+        val runs = activeRuns[sessionId]
+        if (runs.isNullOrEmpty()) {
+            // No server target. Stop at most one local unsent item, including
+            // a pending disk write. Leave unrelated queued and failed rows intact.
+            val local = outboundChatQueue.items(sessionId).firstOrNull {
+                it.status == OutboundQueueStatus.Persisting || it.status == OutboundQueueStatus.Queued
+            }
+            if (local == null) {
+                _ui.update { it.copy(activityLine = "没有可定位的回复，未发送取消请求") }
+                return
+            }
+            stoppedDuringRestore?.add(local.id)
+            outboundChatQueue.remove(local.id)?.let(::removePersistedOutbound)
+            publishOutboundQueue(sessionId)
+            _ui.update { state ->
+                val pending = state.outboundQueue.any { it.status != OutboundQueueStatus.Failed }
+                state.copy(
+                    activityLine = "已取消本地待发消息",
+                    isResponding = pending,
+                    progressSteps = if (pending) state.progressSteps else emptyList(),
+                )
+            }
+            dispatchNextOutbound(sessionId)
+            return
         }
-        // Stop covers the whole session. Serialize each delete behind previous
-        // saves so a late write cannot replay a cancelled turn on restart.
-        stoppedDuringRestore?.add(sessionId)
-        outboundChatQueue.removeSession(sessionId).forEach { removePersistedOutbound(it) }
-        publishOutboundQueue(sessionId)
-        clearRuns(sessionId)
-        settleOpenUiActions(sessionId, requestId = null, failed = true)
-        finishAssistant(null)
+        val run = foregroundRequestIds[sessionId]?.let { runs[it] } ?: runs.values.singleOrNull()
+        val sent = run != null && container.wsClient.cancel(run.handle)
+        // A successful WebSocket write is not a cancellation acknowledgement.
         _ui.update {
-            it.copy(
-                activityLine = "已取消。可以重新发送这一条。",
-                isResponding = false,
-                liveSummary = null,
-                processNotice = "已取消",
-                progressSteps = it.progressSteps.map { step ->
-                    if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
-                },
-            )
+            it.copy(activityLine = if (sent) "正在等待服务端确认取消" else "取消未送达，请在连接恢复后重试")
         }
     }
 

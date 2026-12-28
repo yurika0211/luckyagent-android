@@ -558,7 +558,10 @@ class LuckyAgentWsClient internal constructor(
             if (trackLease) connection.leases += 1
         }
         if (trackLease && isCurrent(connection)) _state.value = SocketState.Running
-        return WsChatHandle(connection.id, connection.config.sessionId, outboundId, ownsLease = trackLease)
+        return WsChatHandle(
+            connection.id, connection.config.sessionId, outboundId, ownsLease = trackLease,
+            runId = outboundId, cursorKey = connection.cursorKey,
+        )
     }
 
     fun sendApprovalResponse(
@@ -639,7 +642,10 @@ class LuckyAgentWsClient internal constructor(
             if (trackLease) connection.leases += 1
         }
         if (trackLease && isCurrent(connection)) _state.value = SocketState.Running
-        return WsChatHandle(connection.id, connection.config.sessionId, outboundId, ownsLease = trackLease)
+        return WsChatHandle(
+            connection.id, connection.config.sessionId, outboundId, ownsLease = trackLease,
+            runId = outboundId, cursorKey = connection.cursorKey,
+        )
     }
 
     fun sendLucky(sessionId: String, action: String): Boolean {
@@ -677,11 +683,18 @@ class LuckyAgentWsClient internal constructor(
     }
 
     fun cancel(handle: WsChatHandle): Boolean {
-        val connection = connections[handle.connectionId] ?: connectionFor(handle.sessionId) ?: return false
+        // With no top-level run_id the server cancels the entire session.
+        val runId = handle.runId?.trim()?.takeIf(String::isNotEmpty) ?: return false
+        val connection = connectionFor(handle.sessionId) ?: return false
+        // A replacement socket is valid only for the same endpoint, credentials and session.
+        if (connection.config.sessionId != handle.sessionId || connection.cursorKey != handle.cursorKey) return false
+        val session = json.encodeToString(handle.sessionId)
         val payload =
-            """{"type":"cancel","session_id":${json.encodeToString(handle.sessionId)},"data":{"session_id":${json.encodeToString(handle.sessionId)}}}"""
+            """{"type":"cancel","session_id":$session,"run_id":${json.encodeToString(runId)},"data":{"session_id":$session}}"""
         synchronized(connection) {
-            if (connection.readiness.value != SocketState.Connected) return false
+            if (connection.userClosed.get() || activeByCursorKey[handle.cursorKey] != connection.id ||
+                connection.readiness.value != SocketState.Connected
+            ) return false
             val ws = connection.socketRef.get() ?: return false
             val sent = ws.send(payload)
             if (sent) connection.touch()
@@ -720,8 +733,11 @@ class LuckyAgentWsClient internal constructor(
         }
     }
 
-    fun replayHandle(sessionId: String, requestId: String, connectionId: String): WsChatHandle =
-        WsChatHandle(connectionId, sessionId, requestId, ownsLease = false)
+    fun replayHandle(event: WsEvent, requestId: String): WsChatHandle =
+        WsChatHandle(
+            event.connectionId, event.sessionId, requestId, ownsLease = false,
+            runId = event.envelope.runId, cursorKey = event.cursorKey,
+        )
 
     /**
      * Keep a few idle sockets warm so switching back to a recent session does
