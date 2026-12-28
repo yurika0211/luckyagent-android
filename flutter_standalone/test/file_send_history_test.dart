@@ -161,6 +161,23 @@ void main() {
     }
   });
 
+  test('file folding and final text agree on completed history states', () {
+    final gateway = _gateway();
+    final tool = _tool();
+    for (final status in [
+      'COMPLETED',
+      'ok',
+      'pending',
+      'unknown',
+      'cancelled'
+    ]) {
+      final answer = _answer(files: [videoFile], fields: {'status': status});
+      final views = projectOpenUi([tool, answer], gateway);
+      expect(views[tool]?.attachments.isEmpty ?? false,
+          status == 'COMPLETED' || status == 'ok');
+    }
+  });
+
   test('a named orphan result can fold without authorizing playback', () {
     final gateway = _gateway();
     final rows = deliveryTranscript();

@@ -181,9 +181,7 @@ Map<Message, OpenUiPreview> projectOpenUi(
           for (final item in message.attachments)
             (_presentedFileKey(item, gateway) ?? item): item,
         };
-        final completed = message.deliveryComplete &&
-            const {null, 'ok', 'completed', 'complete', 'success', 'done'}
-                .contains(message.status);
+        final completed = message.isFinalAssistant;
         for (final MapEntry(key: step, value: fold) in delivered.entries) {
           if (step.runId != null &&
               message.runId != null &&
