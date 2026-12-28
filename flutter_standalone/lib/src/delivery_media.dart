@@ -40,7 +40,8 @@ class _DeliveryMediaScreenState extends State<DeliveryMediaScreen> {
   double _ratio = 16 / 9;
   int _duration = 0, _position = 0;
   double? _drag;
-  bool _playing = false, _failed = false;
+  bool _playing = false;
+  String? _failure;
 
   @override
   void initState() {
@@ -80,8 +81,14 @@ class _DeliveryMediaScreenState extends State<DeliveryMediaScreen> {
         'size': widget.media.size,
         'video': widget.media.kind == 'video',
       });
-    } on Exception {
-      if (mounted) _fail();
+    } on Exception catch (error) {
+      if (error is PlatformException &&
+          error.code == 'software_video_unsupported' &&
+          widget.media.kind == 'video') {
+        _fail('软件渲染模式无法显示视频。请返回选择“查看附件”，或关闭软件渲染后重启应用。');
+      } else {
+        _fail();
+      }
     }
   }
 
@@ -128,10 +135,10 @@ class _DeliveryMediaScreenState extends State<DeliveryMediaScreen> {
     }
   }
 
-  void _fail() {
-    if (!mounted || _failed) return;
+  void _fail([String message = '无法预览或播放已停止，请返回后重试或下载附件']) {
+    if (!mounted || _failure != null) return;
     _release();
-    setState(() => _failed = true);
+    setState(() => _failure = message);
   }
 
   void _release() {
@@ -159,7 +166,7 @@ class _DeliveryMediaScreenState extends State<DeliveryMediaScreen> {
       appBar: AppBar(
         title: Text(widget.media.file.name, overflow: TextOverflow.ellipsis),
         actions: [
-          if (widget.media.kind != 'image' && !_failed)
+          if (widget.media.kind != 'image' && _failure == null)
             IconButton(
               tooltip: '停止',
               onPressed: () {
@@ -175,8 +182,13 @@ class _DeliveryMediaScreenState extends State<DeliveryMediaScreen> {
   }
 
   Widget _preview() {
-    if (_failed) {
-      return const Center(child: Text('无法预览或播放已停止，请返回后重试或下载附件'));
+    if (_failure case final message?) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(message, textAlign: TextAlign.center),
+        ),
+      );
     }
     if (_image != null) {
       return Center(

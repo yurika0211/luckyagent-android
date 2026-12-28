@@ -14,9 +14,10 @@ import 'support/isolated_service.dart';
 void main() {
   const channel = MethodChannel('luckyagent.standalone/delivery');
 
-  testWidgets(
-      'chat delivery opens a scoped player, seeks, stops and invalidates on disconnect',
-      (tester) async {
+  Future<(Conversation, List<MethodCall>)> openVideo(
+    WidgetTester tester, {
+    PlatformException? error,
+  }) async {
     final gateway = Gateway(Computer(
       id: 'fixture',
       address: Uri.parse('http://127.0.0.1:1'),
@@ -31,6 +32,7 @@ void main() {
     final calls = <MethodCall>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
+      if (call.method == 'open' && error != null) throw error;
       return null;
     });
     addTearDown(() {
@@ -50,6 +52,37 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(DeliveryMediaScreen), findsOneWidget);
+    return (owner, calls);
+  }
+
+  testWidgets('software video rejection returns to the attachment safely',
+      (tester) async {
+    final (_, calls) = await openVideo(
+      tester,
+      error: PlatformException(
+        code: 'software_video_unsupported',
+        message: 'private decoder details',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('软件渲染模式无法显示视频'), findsOneWidget);
+    expect(find.textContaining('private decoder details'), findsNothing);
+    expect(find.byType(Texture), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.byTooltip('停止'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('查看附件'), findsOneWidget);
+    expect(calls.map((call) => call.method), ['open', 'close']);
+    expect(calls.last.arguments['id'], calls.first.arguments['id']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'chat delivery opens a scoped player, seeks, stops and invalidates on disconnect',
+      (tester) async {
+    final (owner, calls) = await openVideo(tester);
+    final messenger = tester.binding.defaultBinaryMessenger;
     final open = calls.single;
     expect(open.method, 'open');
     final id = open.arguments['id'] as String;

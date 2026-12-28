@@ -44,9 +44,16 @@ internal class DeliveryPlayer(private val context: Context, private val engine: 
                         result.error("invalid_size", "Invalid media size", null)
                         return@setMethodCallHandler
                     }
+                    val video = call.argument<Boolean>("video") == true
+                    // Flutter's software renderer returns a texture ID but never registers
+                    // the external texture. Avoid starting invisible playback and range reads.
+                    if (video && engine.renderer.isSoftwareRenderingEnabled) {
+                        result.error("software_video_unsupported", null, null)
+                        return@setMethodCallHandler
+                    }
                     stop()
                     val events = MethodChannel(engine.dartExecutor.binaryMessenger, "$CHANNEL/$id")
-                    val texture = if (call.argument<Boolean>("video") == true) {
+                    val texture = if (video) {
                         engine.renderer.createSurfaceTexture()
                     } else null
                     val playback = Playback(id, context, events, size, texture) { failed ->
