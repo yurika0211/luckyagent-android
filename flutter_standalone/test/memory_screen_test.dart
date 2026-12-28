@@ -30,13 +30,13 @@ class _MemoryGateway extends Gateway {
   Future<List<Session>> sessions() async => const [];
 
   @override
-  Future<int?> memoryTotal() {
+  Future<int?> memoryTotal({ManagementCall? call}) {
     totals.add(Completer<int?>());
     return totals.last.future;
   }
 
   @override
-  Future<List<MemoryEntry>> recallMemory(String query) {
+  Future<List<MemoryEntry>> recallMemory(String query, {ManagementCall? call}) {
     requests.add(query);
     results.add(Completer<List<MemoryEntry>>());
     return results.last.future;

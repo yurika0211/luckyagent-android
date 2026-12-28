@@ -250,6 +250,7 @@ class Workspace extends ChangeNotifier {
 
   void deactivate() {
     _active = false;
+    gateway.cancelManagement();
     for (final conversation in _opened.values) {
       conversation.disable();
     }

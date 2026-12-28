@@ -4,22 +4,19 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:task_detail/workspace_ui.dart';
 
-import 'client.dart';
+import 'gateway.dart';
+import 'management_screen.dart';
 import 'memory.dart';
 import 'models.dart';
 
-class MemoryScreen extends StatefulWidget {
-  const MemoryScreen({super.key, required this.workspace});
-  final Workspace workspace;
+class MemoryScreen extends ManagementScreen {
+  const MemoryScreen({super.key, required super.workspace});
 
   @override
   State<MemoryScreen> createState() => _MemoryScreenState();
 }
 
-class _MemoryScreenState extends State<MemoryScreen> {
-  late final Workspace _owner = widget.workspace;
-  bool _expired = false;
-  int _revision = 0;
+class _MemoryScreenState extends ManagementState<MemoryScreen> {
   String _draft = MemoryEntry.defaultQuery;
   String? _submitted;
   int? _total;
@@ -27,35 +24,22 @@ class _MemoryScreenState extends State<MemoryScreen> {
   String? _statsError, _recallError;
 
   @override
-  void initState() {
-    super.initState();
-    _expired = !_owner.active;
-    _owner.addListener(_checkOwner);
+  void clearData() {
+    _draft = '';
+    onReadCancelled();
   }
 
   @override
-  void dispose() {
-    _owner.removeListener(_checkOwner);
-    super.dispose();
+  void onReadCancelled() {
+    _entries = null;
+    _submitted = _statsError = _recallError = null;
+    _total = null;
   }
 
-  void _checkOwner() {
-    if (_owner.active || _expired) return;
-    setState(() {
-      _expired = true;
-      _entries = null;
-      _submitted = _statsError = _recallError = null;
-      _draft = '';
-      _total = null;
-    });
-  }
-
-  bool get _current =>
-      !_expired && _owner.active && identical(widget.workspace, _owner);
   bool get _loading =>
       _submitted != null && _entries == null && _recallError == null;
 
-  Future<void> _read<T>(int revision, Future<T> Function() fetch,
+  Future<void> _read<T>(ManagementCall call, Future<T> Function() fetch,
       void Function(T? value, String? error) apply) async {
     T? value;
     String? error;
@@ -64,15 +48,15 @@ class _MemoryScreenState extends State<MemoryScreen> {
     } on Exception catch (failure) {
       error = displayError(failure);
     }
-    if (!mounted || !_current || revision != _revision) return;
+    if (!owns(call)) return;
     setState(() => apply(value, error));
   }
 
   void _submit(String input) {
-    if (!_current) return;
+    if (!current) return;
     final query = MemoryEntry.normalizeQuery(input);
     if (_loading && query == _submitted) return;
-    final revision = ++_revision;
+    final call = begin(reading: true);
     setState(() {
       _submitted = query;
       _entries = null;
@@ -81,19 +65,21 @@ class _MemoryScreenState extends State<MemoryScreen> {
     });
 
     // A slow or unsupported stats endpoint must not block readable results.
-    final gateway = _owner.gateway;
-    unawaited(_read<int?>(revision, gateway.memoryTotal, (count, error) {
-      _total = count;
-      _statsError = error;
-    }));
-    unawaited(_read(revision, () => gateway.recallMemory(query), (rows, error) {
-      _entries = rows;
-      _recallError = error;
-    }));
+    final gateway = owner.gateway;
+    unawaited(Future.wait([
+      _read<int?>(call, () => gateway.memoryTotal(call: call), (count, error) {
+        _total = count;
+        _statsError = error;
+      }),
+      _read(call, () => gateway.recallMemory(query, call: call), (rows, error) {
+        _entries = rows;
+        _recallError = error;
+      }),
+    ]).whenComplete(() => finish(call)));
   }
 
   Widget _header(BuildContext context) {
-    final source = _owner.gateway.computer;
+    final source = owner.gateway.computer;
     final entries = _entries;
     final submitted = _submitted;
     return Column(
@@ -147,13 +133,14 @@ class _MemoryScreenState extends State<MemoryScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget buildPage(BuildContext context) {
     final entries = _entries ?? const <MemoryEntry>[];
     return Scaffold(
       appBar: AppBar(
         title: const Text('记忆'),
         actions: [
-          if (_submitted case final query? when _current)
+          if (cancelButton case final button?) button,
+          if (_submitted case final query?)
             IconButton(
               tooltip: '刷新',
               icon: const Icon(Icons.refresh),
@@ -162,17 +149,13 @@ class _MemoryScreenState extends State<MemoryScreen> {
         ],
       ),
       body: SafeArea(
-        child: !_current
-            ? const Center(child: Text('电脑已切换，请返回会话列表'))
-            : ListView.builder(
-                padding: const EdgeInsets.all(16),
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                itemCount: entries.length + 1,
-                itemBuilder: (context, index) => index == 0
-                    ? _header(context)
-                    : _EntryCard(entries[index - 1]),
-              ),
+        child: ListView.builder(
+          padding: const EdgeInsets.all(16),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          itemCount: entries.length + 1,
+          itemBuilder: (context, index) =>
+              index == 0 ? _header(context) : _EntryCard(entries[index - 1]),
+        ),
       ),
     );
   }

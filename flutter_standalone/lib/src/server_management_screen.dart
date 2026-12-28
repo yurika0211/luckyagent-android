@@ -6,27 +6,24 @@ import 'package:flutter/material.dart';
 import 'package:task_detail/config_editor.dart';
 import 'package:task_detail/management_page.dart';
 
-import 'client.dart';
 import 'gateway.dart';
+import 'management_screen.dart';
 import 'models.dart';
 import 'reading_screen.dart';
 import 'runtime_config.dart';
 
-class RuntimeConfigScreen extends StatefulWidget {
-  const RuntimeConfigScreen({super.key, required this.workspace});
-
-  final Workspace workspace;
+class RuntimeConfigScreen extends ManagementScreen {
+  const RuntimeConfigScreen({super.key, required super.workspace});
 
   @override
   State<RuntimeConfigScreen> createState() => _RuntimeConfigScreenState();
 }
 
-class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
+class _RuntimeConfigScreenState extends ManagementState<RuntimeConfigScreen> {
   RuntimeConfig? config;
   String report = '';
   String? error;
   int revision = 0;
-  bool busy = false;
 
   @override
   void initState() {
@@ -34,16 +31,24 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
     unawaited(_act('refresh'));
   }
 
-  bool get _current => mounted && widget.workspace.active;
+  @override
+  void clearData() {
+    config = null;
+    report = '';
+    error = null;
+  }
+
+  @override
+  void onReadCancelled() => report = '已取消读取';
 
   Future<void> _act(String action, [String payload = '']) async {
-    if (!_current || busy || action == 'dirty') return;
-    final gateway = widget.workspace.gateway;
+    if (!current || busy || action == 'dirty') return;
+    final gateway = owner.gateway;
     final snapshot = config;
     if (action == 'inspect') {
       if (snapshot?.fields[payload]?.secret != false) return;
       await Navigator.of(context).push<void>(MaterialPageRoute(
-          builder: (_) => ReadingScreen(
+          builder: (_) => scopedDetail(ReadingScreen(
                 title: payload,
                 load: () async => [
                   ReadingSection(
@@ -51,27 +56,31 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
                       const JsonEncoder.withIndent('  ')
                           .convert(snapshot!.fieldValue(payload))),
                 ],
-              )));
+              ))));
       return;
     }
+    final call = begin(reading: action == 'refresh');
     setState(() {
-      busy = true;
       error = null;
       report = '';
     });
     try {
       switch (action) {
         case 'reload' || 'refresh':
-          if (action == 'reload') await gateway.reloadConfig();
-          final next = await gateway.runtimeConfig();
-          if (!_current) return;
+          if (action == 'reload') {
+            await gateway.reloadConfig(call: call);
+            if (!owns(call)) return;
+          }
+          final next = await gateway.runtimeConfig(call: call);
+          if (!owns(call)) return;
           config = next;
           revision++;
         case 'preview' || 'save' when snapshot != null:
           final preview = action == 'preview';
           final result = await gateway.changeRuntimeConfig(
-              snapshot.patch(object(jsonDecode(payload)), preview: preview));
-          if (!_current) return;
+              snapshot.patch(object(jsonDecode(payload)), preview: preview),
+              call: call);
+          if (!owns(call)) return;
           if (preview) {
             if (result['dry_run'] != true) {
               throw const GatewayException('电脑未确认校验预览');
@@ -90,17 +99,19 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
               : (preview ? '校验通过' : '已保存');
       }
     } on Exception catch (failure) {
-      if (_current) error = displayError(failure);
+      if (owns(call)) error = displayError(failure);
     } finally {
-      if (mounted) setState(() => busy = false);
+      finish(call);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget buildPage(BuildContext context) {
     final snapshot = config;
     return Scaffold(
-      appBar: AppBar(title: const Text('服务器配置')),
+      appBar: AppBar(title: const Text('服务器配置'), actions: [
+        if (cancelButton case final button?) button,
+      ]),
       body: Column(children: [
         if (error case final String message) ListTile(title: Text(message)),
         if (report.isNotEmpty) ListTile(title: Text(report)),
@@ -114,7 +125,7 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
                         .toList() ??
                     const <Json>[],
                 'revision': revision,
-                'ready': _current && snapshot?.version != null,
+                'ready': current && snapshot?.version != null,
                 'loading': busy,
                 'failed': false,
                 'report': '',
@@ -127,18 +138,15 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
   }
 }
 
-class PluginsScreen extends StatefulWidget {
-  const PluginsScreen({super.key, required this.workspace});
-
-  final Workspace workspace;
+class PluginsScreen extends ManagementScreen {
+  const PluginsScreen({super.key, required super.workspace});
 
   @override
   State<PluginsScreen> createState() => _PluginsScreenState();
 }
 
-class _PluginsScreenState extends State<PluginsScreen> {
+class _PluginsScreenState extends ManagementState<PluginsScreen> {
   List<Json> plugins = const [];
-  bool busy = false;
   bool loaded = false;
   String error = '';
   String summary = '';
@@ -149,7 +157,15 @@ class _PluginsScreenState extends State<PluginsScreen> {
     unawaited(_act('refresh'));
   }
 
-  bool get _current => mounted && widget.workspace.active;
+  @override
+  void clearData() {
+    plugins = const [];
+    error = summary = '';
+    loaded = false;
+  }
+
+  @override
+  void onReadCancelled() => summary = '已取消读取';
 
   Json _row(Json plugin) {
     final name = requiredString(plugin, 'name');
@@ -178,8 +194,8 @@ class _PluginsScreenState extends State<PluginsScreen> {
   }
 
   Future<void> _act(String action, [String payload = '']) async {
-    if (!_current || busy) return;
-    final gateway = widget.workspace.gateway;
+    if (!current || busy) return;
+    final gateway = owner.gateway;
     if (action == 'metadata' || action == 'pageDiagnostic') {
       final fields =
           plugins.where((item) => item['name'] == payload).firstOrNull;
@@ -187,14 +203,15 @@ class _PluginsScreenState extends State<PluginsScreen> {
           ? const JsonEncoder.withIndent('  ').convert(fields ?? const {})
           : error;
       await Navigator.of(context).push<void>(MaterialPageRoute(
-          builder: (_) => ReadingScreen(
+          builder: (_) => scopedDetail(ReadingScreen(
                 title: action == 'metadata' ? '安装详情' : '异常详情',
                 load: () async => [ReadingSection('插件', detail)],
-              )));
+              ))));
       return;
     }
+    final call = begin(reading: action == 'refresh');
     setState(() {
-      busy = true;
+      summary = '';
       error = '';
     });
     try {
@@ -215,29 +232,38 @@ class _PluginsScreenState extends State<PluginsScreen> {
           if (action == 'update' && value['target'] != expected) {
             throw const GatewayException('插件状态已变化，请先刷新');
           }
-          await gateway.verifyPluginState(name, expected);
-          if (!_current) return;
+          await gateway.verifyPluginState(name, expected, call: call);
+          if (!owns(call)) return;
         }
-        final result = await gateway.changePlugin(action, value);
+        final result = await gateway.changePlugin(action, value, call: call);
+        if (!owns(call)) return;
         restart = result['runtime_restart_required'] == true;
       }
-      final result = await gateway.plugins();
-      if (!_current) return;
+      final result = await gateway.plugins(call: call);
+      if (!owns(call)) return;
       plugins = objects(result['plugins'])
           .where((row) => text(row['name']) != null)
           .toList(growable: false);
       loaded = true;
       summary = restart ? '配置已写入，重启服务后生效' : '';
     } on Exception catch (failure) {
-      if (_current) error = displayError(failure);
+      if (owns(call)) error = displayError(failure);
     } finally {
-      if (mounted) setState(() => busy = false);
+      finish(call);
     }
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('插件')),
+  Widget buildPage(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('插件'), actions: [
+          if (cancelButton case final button?) button,
+          if (!busy)
+            IconButton(
+              tooltip: '刷新',
+              onPressed: () => unawaited(_act('refresh')),
+              icon: const Icon(Icons.refresh),
+            ),
+        ]),
         body: ManagementPage(
             data: {
               'kind': 'Plugins',

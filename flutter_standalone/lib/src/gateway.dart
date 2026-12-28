@@ -13,6 +13,32 @@ import 'terminal_monitor.dart';
 
 part 'delivery_reader.dart';
 
+/// One management action, including any parallel reads it owns. Dart's
+/// request.abort() no longer aborts the response after its headers arrive.
+/// Give this action its own connections so closing a stalled response cannot
+/// interrupt the workspace socket, pairing, or another management page.
+final class ManagementCall {
+  ManagementCall._(this._owner);
+
+  final Gateway _owner;
+  final _http = HttpClient()..connectionTimeout = Gateway._timeout;
+  bool _closed = false;
+
+  HttpClient _clientFor(Gateway gateway) {
+    if (_closed || !identical(gateway, _owner)) {
+      throw const GatewayException('管理请求已失效');
+    }
+    return _http;
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _owner._management.remove(this);
+    _http.close(force: true);
+  }
+}
+
 class Gateway {
   Gateway(this.computer);
 
@@ -23,8 +49,22 @@ class Gateway {
 
   final Computer computer;
   final _deliveryReaders = <DeliveryReader>{};
+  final _management = <ManagementCall>{};
   bool _closed = false;
   final _http = HttpClient()..connectionTimeout = _timeout;
+
+  ManagementCall startManagement() {
+    if (_closed) throw const GatewayException('电脑连接已关闭');
+    final call = ManagementCall._(this);
+    _management.add(call);
+    return call;
+  }
+
+  void cancelManagement() {
+    for (final call in _management.toList()) {
+      call.close();
+    }
+  }
 
   Map<String, String> get _headers => {
         if (computer.bearer)
@@ -42,12 +82,15 @@ class Gateway {
     Duration timeout = _timeout,
     int? maxResponseBytes,
     void Function(HttpHeaders)? onHeaders,
+    ManagementCall? call,
   }) async {
     if (_closed) throw const GatewayException('电脑连接已关闭');
     final uri = computer.endpoint([..._api, ...path], query);
     HttpClientRequest? request;
     try {
-      request = await _http.openUrl(method, uri).timeout(_timeout);
+      final http = call?._clientFor(this) ?? _http;
+      request = await http.openUrl(method, uri).timeout(_timeout);
+      call?._clientFor(this);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       _headers.forEach(request.headers.set);
@@ -61,6 +104,7 @@ class Gateway {
         request.write(jsonEncode(body));
       }
       final response = await request.close().timeout(timeout);
+      call?._clientFor(this);
       final status = response.statusCode;
       if (status < 200 || status >= 300) {
         request.abort();
@@ -85,6 +129,7 @@ class Gateway {
         });
       }
       final payload = await utf8.decoder.bind(bytes).join().timeout(timeout);
+      call?._clientFor(this);
       if (payload.trim().isEmpty) return const {};
       return object(jsonDecode(payload));
     } on TimeoutException {
@@ -356,30 +401,31 @@ class Gateway {
         body: {'reason': 'cancelled by user'});
   }
 
-  Future<RuntimeConfig> runtimeConfig() async {
+  Future<RuntimeConfig> runtimeConfig({ManagementCall? call}) async {
     String? version;
     final responses = await Future.wait([
-      _request('GET', ['config', 'schema']),
+      _request('GET', ['config', 'schema'], call: call),
       _request('GET', ['config'],
+          call: call,
           onHeaders: (headers) =>
               version = headers.value(HttpHeaders.etagHeader)),
-    ]);
+    ], eagerError: true);
     return RuntimeConfig(responses[0], responses[1], version);
   }
 
-  Future<Json> changeRuntimeConfig(Json patch) {
+  Future<Json> changeRuntimeConfig(Json patch, {ManagementCall? call}) {
     if (RuntimeConfig.strongVersion(patch['if_match']) == null) {
       throw const GatewayException('配置版本无效，请刷新后重新编辑');
     }
-    return _request('PATCH', ['config'], body: patch);
+    return _request('PATCH', ['config'], body: patch, call: call);
   }
 
-  Future<void> reloadConfig() async {
-    await _request('POST', ['config', 'reload'], body: const {});
+  Future<void> reloadConfig({ManagementCall? call}) async {
+    await _request('POST', ['config', 'reload'], body: const {}, call: call);
   }
 
-  Future<int?> memoryTotal() async {
-    final response = await _request('GET', ['memory']);
+  Future<int?> memoryTotal({ManagementCall? call}) async {
+    final response = await _request('GET', ['memory'], call: call);
     final stats = response['stats'];
     if (stats == null) return null;
     final total = object(stats)['total'];
@@ -388,18 +434,19 @@ class Gateway {
     throw const GatewayException('无法读取记忆统计');
   }
 
-  Future<List<MemoryEntry>> recallMemory(String query) async {
-    final result = await _request('GET', [
-      'memory',
-      'recall'
-    ], query: {
-      'q': MemoryEntry.normalizeQuery(query),
-      'limit': '50',
-    });
+  Future<List<MemoryEntry>> recallMemory(String query,
+      {ManagementCall? call}) async {
+    final result = await _request('GET', ['memory', 'recall'],
+        call: call,
+        query: {
+          'q': MemoryEntry.normalizeQuery(query),
+          'limit': '50',
+        });
     return MemoryEntry.fromResponse(result);
   }
 
-  Future<Json> plugins() => _request('GET', ['plugins']);
+  Future<Json> plugins({ManagementCall? call}) =>
+      _request('GET', ['plugins'], call: call);
 
   static String pluginState(Json plugin) => jsonEncode([
         for (final field in [
@@ -418,8 +465,9 @@ class Gateway {
           plugin[field],
       ]);
 
-  Future<void> verifyPluginState(String name, String expected) async {
-    final matches = objects((await plugins())['plugins'])
+  Future<void> verifyPluginState(String name, String expected,
+      {ManagementCall? call}) async {
+    final matches = objects((await plugins(call: call))['plugins'])
         .where((plugin) => plugin['name'] == name)
         .toList(growable: false);
     if (matches.length != 1 || pluginState(matches.single) != expected) {
@@ -427,13 +475,14 @@ class Gateway {
     }
   }
 
-  Future<Json> changePlugin(String action, Json value) {
+  Future<Json> changePlugin(String action, Json value, {ManagementCall? call}) {
     const timeout = Duration(seconds: 110);
     final trusted = value['trust'] == true;
     if (action == 'install') {
       final source = requiredString(value, 'source').trim();
       if (source.isEmpty) throw const GatewayException('请输入插件来源');
       return _request('POST', ['plugins'],
+          call: call,
           timeout: timeout,
           body: {
             'source': source,
@@ -450,10 +499,11 @@ class Gateway {
     }
     return switch (action) {
       'enable' || 'disable' => _request('POST', ['plugins', name, action],
-          timeout: timeout, body: const {}),
+          call: call, timeout: timeout, body: const {}),
       'update' => _request('POST', ['plugins', name, 'update'],
-          timeout: timeout, body: {'trust': trusted}),
-      'remove' => _request('DELETE', ['plugins', name], timeout: timeout),
+          call: call, timeout: timeout, body: {'trust': trusted}),
+      'remove' =>
+        _request('DELETE', ['plugins', name], call: call, timeout: timeout),
       _ => throw const GatewayException('未知插件操作'),
     };
   }
@@ -499,6 +549,7 @@ class Gateway {
 
   void close() {
     _closed = true;
+    cancelManagement();
     for (final reader in _deliveryReaders.toList()) {
       reader.close();
     }
