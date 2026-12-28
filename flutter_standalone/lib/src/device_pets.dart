@@ -11,14 +11,12 @@ import 'package:task_detail/pet/pet_manager.dart';
 import 'package:task_detail/pet/pet_pack.dart';
 import 'package:task_detail/pet/pet_settings.dart';
 
-/// Some system pickers do not know the MIME type. Validate the name here
-/// and bound the stream independently of the reported length.
+/// Android document providers can rename a cached .luckypet to .bin.
+/// Bound the stream independently of the reported length. The shared loader
+/// validates the complete ZIP, manifest and images before preview or install.
 Future<Uint8List?> pickPetPack({Future<XFile?> Function()? pick}) async {
   final file = await (pick == null ? openFile() : pick());
   if (file == null) return null;
-  if (!file.name.toLowerCase().endsWith('.luckypet')) {
-    throw const FormatException('请选择 .luckypet 角色包');
-  }
   const tooLarge = FormatException('角色包超过 8 MiB');
   if (await file.length() > PetPackLoader.maxBytes) throw tooLarge;
   final data = BytesBuilder(copy: false);
@@ -26,7 +24,12 @@ Future<Uint8List?> pickPetPack({Future<XFile?> Function()? pick}) async {
     if (bytes.length > PetPackLoader.maxBytes - data.length) throw tooLarge;
     data.add(bytes);
   }
-  return data.takeBytes();
+  final bytes = data.takeBytes();
+  if (bytes.length < 4 ||
+      ByteData.sublistView(bytes).getUint32(0) != 0x504b0304) {
+    throw const FormatException('请选择有效的 .luckypet 角色包');
+  }
+  return bytes;
 }
 
 /// No conversation data is stored with local art or given to the picker.

@@ -12,11 +12,12 @@ import '../../flutter_task_detail/test/pet_fixture.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('cancel, wrong extension and oversized imports never open a preview',
+  test('cancel, invalid content and oversized imports never open a preview',
       () async {
     expect(await pickPetPack(pick: () async => null), isNull);
     for (final file in [
-      XFile.fromData(fixturePack(), path: 'art.png'),
+      XFile.fromData(Uint8List.fromList([137, 80, 78, 71]),
+          path: 'art.luckypet'),
       XFile.fromData(Uint8List(PetPackLoader.maxBytes + 1),
           path: 'art.luckypet'),
       XFile.fromData(Uint8List(PetPackLoader.maxBytes + 1),
@@ -36,7 +37,8 @@ void main() {
     final store = DevicePetStore(
         dir,
         () => pickPetPack(
-            pick: () async => XFile.fromData(bytes, path: 'ART.LUCKYPET')));
+            pick: () async =>
+                XFile.fromData(bytes, path: 'provider-cache.bin')));
     expect((await store.read()).enabled, isFalse);
     final candidate = await PetPackLoader().load((await store.pick())!);
     addTearDown(candidate.dispose);
