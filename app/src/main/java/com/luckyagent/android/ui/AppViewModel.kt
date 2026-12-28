@@ -683,6 +683,7 @@ class AppViewModel(
     private var turnSendBaseline: Int? = null
     /** Server ordinal of that user message, resolved once history catches up. */
     private var turnUserOrdinal: Int? = null
+    private var completedReply: CompletedReply? = null
     /** In-progress turn for a session that is not on screen. Keyed by session id. */
     private val parkedTurns = mutableMapOf<String, ParkedTurn>()
     private val toolStepIndex = mutableMapOf<String, String>()
@@ -1221,6 +1222,7 @@ class AppViewModel(
                                     createdAt = extractField(env.data, "created_at") ?: env.timestamp,
                                     usage = extractUsage(env.data),
                                     attachments = attachments,
+                                    completedRequestId = requestId,
                                 )
                                 notifyChatCompleted(event.sessionId, requestId, piece ?: _ui.value.bubbles.lastOrNull { it.role == "assistant" }?.content, true)
                                 _ui.update { it.copy(isResponding = false) }
@@ -1345,7 +1347,7 @@ class AppViewModel(
                                     finishOutboundRequest(event.sessionId, requestId, success = true)
                                     scheduleAutoSessionTitle(event.sessionId, requestId, null)
                                     if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
-                                        finishAssistant(null)
+                                        finishAssistant(null, completedRequestId = requestId)
                                         notifyChatCompleted(event.sessionId, requestId, _ui.value.bubbles.lastOrNull { it.role == "assistant" }?.content, true)
                                         _ui.update { current ->
                                             current.copy(
@@ -2849,12 +2851,14 @@ class AppViewModel(
         createdAt: String? = null,
         usage: TokenUsage? = null,
         attachments: List<ChatMedia> = emptyList(),
+        completedRequestId: String? = null,
     ) {
         assistantFlushJob?.cancel()
         assistantFlushJob = null
         val pending = assistantPending.toString()
         assistantPending.setLength(0)
         val id = assistantBufferId
+        val finalId = id ?: "a-${System.currentTimeMillis()}"
         val waitingTree = consumePendingOpenUi()
         _ui.update { st ->
             val updated = finalizeAssistantBubbles(
@@ -2868,7 +2872,7 @@ class AppViewModel(
                 waitingTree = waitingTree,
                 maxChars = MAX_UI_MESSAGE_CHARS,
                 maxAttachments = MAX_UI_ATTACHMENTS,
-                fallbackBubbleId = "a-${System.currentTimeMillis()}",
+                fallbackBubbleId = finalId,
                 isPlaceholder = ::isEmptyTurnStatusPlaceholder,
             )
             st.copy(
@@ -2880,6 +2884,11 @@ class AppViewModel(
         }
         assistantBufferId = null
         assistantBufferIndex = null
+        if (completedRequestId != null && _ui.value.bubbles.lastOrNull()?.id == finalId) {
+            completedReply = CompletedReply(
+                currentSessionId(), completedRequestId, finalId, turnUserOrdinal ?: turnSendBaseline,
+            )
+        }
         // The turn is over, so its anchor no longer applies to the next one.
         turnSendBaseline = null
         turnUserOrdinal = null
@@ -4971,9 +4980,10 @@ class AppViewModel(
             val apiBase = connection.apiBase
             val apiKey = connection.apiKey
             try {
-                if (reset) {
+                // A disk snapshot or cache miss must not erase a newer socket reply.
+                if (reset && !(refreshing && forceSync)) {
                     val painted = paintCachedHistory(apiBase, apiKey, target)
-                    if (!painted && currentSessionId() == target) {
+                    if (!painted && currentSessionId() == target && _ui.value.bubbles.isEmpty()) {
                         historyMessages = emptyList()
                         historyLoadError = null
                         historyBodiesFull = true
@@ -5627,7 +5637,8 @@ class AppViewModel(
             }
             // A stored row and its still-pending outbox copy are one message.
             // Appending the copy put it under its own answer.
-            val stored = (bubbles + live).distinctBy { it.id }
+            val recent = completedReply?.missingRows(sessionId, current.bubbles, bubbles).orEmpty()
+            val stored = (bubbles + recent + live).distinctBy { it.id }
             val hidden = current.hiddenMessageIds
             val visible = stored.filterNot { bubble ->
                 com.luckyagent.android.data.settings.hiddenMessageKey(sessionId, bubble.id) in hidden
