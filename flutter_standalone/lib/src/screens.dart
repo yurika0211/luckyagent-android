@@ -19,6 +19,8 @@ import 'client.dart';
 import 'conversation.dart';
 import 'conversation_pet.dart';
 import 'delivery_media.dart';
+import 'device_pets.dart';
+import 'pet_activity.dart';
 import 'gateway.dart';
 import 'legacy_recovery.dart';
 import 'legacy_screen.dart';
@@ -323,18 +325,26 @@ class SessionsScreen extends StatelessWidget {
             ),
             PopupMenuButton<String>(
               tooltip: '管理电脑',
-              onSelected: (value) => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                    builder: (_) => switch (value) {
-                          'memory' => MemoryScreen(workspace: workspace),
-                          'config' => RuntimeConfigScreen(workspace: workspace),
-                          _ => PluginsScreen(workspace: workspace),
-                        }),
-              ),
+              onSelected: (value) {
+                if (value == 'pets') {
+                  unawaited(PetScope.of(context)?.manage(context));
+                  return;
+                }
+                Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                      builder: (_) => switch (value) {
+                            'memory' => MemoryScreen(workspace: workspace),
+                            'config' =>
+                              RuntimeConfigScreen(workspace: workspace),
+                            _ => PluginsScreen(workspace: workspace),
+                          }),
+                );
+              },
               itemBuilder: (_) => const [
                 PopupMenuItem(value: 'config', child: Text('服务器配置')),
                 PopupMenuItem(value: 'plugins', child: Text('插件')),
                 PopupMenuItem(value: 'memory', child: Text('记忆')),
+                PopupMenuItem(value: 'pets', child: Text('桌宠管理')),
               ],
             ),
             if (onLegacy != null)
@@ -415,7 +425,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final composer = TextEditingController();
   bool saving = false;
   bool pickingAttachment = false;
-  bool showPet = false;
   int edits = 0;
   bool get _canSend =>
       !saving &&
@@ -1081,11 +1090,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
         appBar: AppBar(
           title: Text(widget.title),
           actions: [
-            IconButton(
-              tooltip: showPet ? '隐藏桌宠' : '显示桌宠',
-              icon: const CloverMark(size: 24, animate: false),
-              onPressed: () => setState(() => showPet = !showPet),
-            ),
+            if (PetScope.of(context) case final pets?)
+              IconButton(
+                tooltip: pets.settings.enabled ? '隐藏桌宠' : '显示桌宠',
+                icon: const CloverMark(size: 24, animate: false),
+                onPressed: () =>
+                    pets.change(context, enabled: !pets.settings.enabled),
+                onLongPress: () => pets.manage(context),
+              ),
             IconButton(
               tooltip: '会话回顾',
               icon: const Icon(Icons.history_outlined),
@@ -1234,11 +1246,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
                           action: (action, [String id = '']) => _historyAction(
                               action, id, documents, transientPreviews, rows),
                         ),
-                        if (showPet)
-                          ConversationPet(
-                            conversation: conversation,
+                        if (PetScope.of(context) case final pets?
+                            when pets.settings.enabled)
+                          DevicePet(
+                            pets: pets,
+                            activity: (revision) =>
+                                petActivity(conversation, revision),
                             onTap: _petTapped,
-                            onHide: () => setState(() => showPet = false),
                           ),
                       ],
                     ),

@@ -39,6 +39,9 @@ class Conversation extends ChangeNotifier {
   ConversationRecord _record = const ConversationRecord();
   final _seen = <String>{};
   final _finished = <FinishedTurn>[];
+  // Ephemeral, never inferred from a durable outbox or historical messages.
+  ({String runId, String eventId, bool failed})? _liveResult;
+  ({String runId, String eventId, bool failed})? get liveResult => _liveResult;
   Map<String, Json> _openUiUpdates = const {};
   String? _liveUiOwner;
   String? _uncertainUiOwner;
@@ -114,6 +117,9 @@ class Conversation extends ChangeNotifier {
       _record.outbox.where((item) => item.inFlight).firstOrNull;
 
   void _changed() {
+    if (_liveResult != null && (link != LinkState.online || canStop)) {
+      _liveResult = null;
+    }
     if (!_closed) notifyListeners();
   }
 
@@ -173,7 +179,9 @@ class Conversation extends ChangeNotifier {
           draft: nextDraft,
           draftAttachments: files);
     });
-    if (cursor == null || updateOutbox != null) _changed();
+    // _receive notifies after applying the whole frame. A durable transition
+    // alone would expose an intermediate idle state before its result.
+    if (cursor == null) _changed();
   }
 
   // A stream can produce many deltas per frame. Coalesce cursor-only saves,
@@ -207,8 +215,6 @@ class Conversation extends ChangeNotifier {
     _enabled = false;
     _recap = null;
     _closeSocket();
-    approvals = const [];
-    _approvalError = null;
     link = LinkState.offline;
     _changed();
   }
@@ -224,6 +230,8 @@ class Conversation extends ChangeNotifier {
     _cursorTimer?.cancel();
     _cursorTimer = null;
     _approvalRevision++;
+    approvals = const [];
+    _approvalError = null;
     _checkingActivity = false;
     _activityReady = false;
     historyBusy = false;
@@ -250,6 +258,8 @@ class Conversation extends ChangeNotifier {
   Future<void> reconnect() async {
     if (!_enabled || _closed || link == LinkState.connecting) return;
     _closeSocket();
+    // The previous socket's runs are stale until replay or /activity.
+    activity = const [];
     final generation = _generation;
     link = LinkState.connecting;
     error = null;
@@ -694,6 +704,17 @@ class Conversation extends ChangeNotifier {
             choice != null && (parent == choice.id || run == choice.id);
         final state = data['state'];
         final type = frame['type'];
+        // Conflicting scope fields cannot safely settle or rebind a run.
+        if (data['session_id'] != null && data['session_id'] != sessionId) {
+          return;
+        }
+        if (ownsRun &&
+            ((active.runId != null && run != null && run != active.runId) ||
+                (parent != null &&
+                    parent != active.id &&
+                    parent != 'cancel-${active.id}'))) {
+          return;
+        }
         final progressing =
             type == 'status' && (state == 'queued' || state == 'running');
         final chunk = const {
@@ -716,6 +737,34 @@ class Conversation extends ChangeNotifier {
           }
           _liveRun = run;
         }
+        Future<void> finish({
+          String? answer,
+          bool failed = false,
+          bool cancelled = false,
+        }) async {
+          final task = run ?? (ownsRun ? active.targetRun : null);
+          final current = ownsRun
+              ? await _settle(active, cursor,
+                  answer: answer, failed: failed, cancelled: cancelled)
+              : null;
+          if (!_isCurrent(generation)) return;
+          if (task != null) {
+            final observed = ownsRun
+                ? current != null
+                : activity.any((row) => row['run_id'] == task);
+            _removeActivity(task);
+            if (observed &&
+                !ownsChoice &&
+                !header.replay &&
+                link == LinkState.online) {
+              _liveResult = cancelled || current?.state == SendState.stopping
+                  ? null
+                  : (runId: task, eventId: eventId ?? task, failed: failed);
+            }
+          }
+          unawaited(refresh());
+        }
+
         switch (frame['type']) {
           case 'status'
               when state == 'connected' && data['message'] == 'reconnected':
@@ -755,43 +804,29 @@ class Conversation extends ChangeNotifier {
                 'done' ||
                 'chat_done':
             if (ownsChoice) _settleChoice(true);
-            if (ownsRun) {
-              final answer = text(data['full_response']) ??
-                  text(data['content']) ??
-                  text(data['text']) ??
-                  partial;
-              await _settle(active, cursor, answer: answer);
-            }
-            if (run != null) _removeActivity(run);
-            unawaited(refresh());
-          case 'status' when state == 'cancelled':
+            await finish(
+                answer: text(data['full_response']) ??
+                    text(data['content']) ??
+                    text(data['text']) ??
+                    partial);
+          case 'cancel' || 'cancelled':
+          case 'status' when state == 'cancelled' || state == 'canceled':
             if (ownsChoice) _settleChoice(false);
-            if (ownsRun ||
-                (active != null &&
-                    parent == 'cancel-${active.id}' &&
-                    run == active.targetRun)) {
-              await _settle(active, cursor, cancelled: true);
-            }
-            if (run != null) _removeActivity(run);
-            unawaited(refresh());
+            await finish(cancelled: true);
           case 'status'
               when const {'completed', 'failed', 'error'}.contains(state):
             if (ownsChoice) _settleChoice(state == 'completed');
-            if (ownsRun) {
-              await _settle(active, cursor, failed: state != 'completed');
-            }
-            if (run != null) _removeActivity(run);
-            unawaited(refresh());
+            await finish(failed: state != 'completed');
           case 'error':
             if (ownsChoice) _settleChoice(false);
             error = data['code'] == 'RECOVERY_FAILED'
                 ? '事件回放失败，正在通过活动状态和历史核对'
                 : '电脑报告运行失败，请核对活动状态和历史';
-            if (ownsRun && data['code'] != 'RECOVERY_FAILED') {
-              await _settle(active, cursor, failed: true);
-              if (run != null) _removeActivity(run);
+            if (data['code'] == 'RECOVERY_FAILED' || ownsChoice) {
+              unawaited(refresh());
+            } else {
+              await finish(failed: true);
             }
-            unawaited(refresh());
           case 'approval' || 'approval_request' || 'approval_resolved':
             unawaited(refreshApprovals());
         }
@@ -819,7 +854,7 @@ class Conversation extends ChangeNotifier {
     }
   }
 
-  Future<void> _settle(Outbound active, String cursor,
+  Future<Outbound?> _settle(Outbound active, String cursor,
       {String? answer, bool cancelled = false, bool failed = false}) async {
     Outbound? settled;
     await _save(
@@ -861,6 +896,7 @@ class Conversation extends ChangeNotifier {
     _liveRun = null;
     _stopIssued = null;
     _turnBaseline = null;
+    return current;
   }
 
   void _updateActivity(String run, Object? state) {

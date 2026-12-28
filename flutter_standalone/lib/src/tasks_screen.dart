@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:task_detail/task_detail.dart';
 
 import 'client.dart';
+import 'conversation_pet.dart';
+import 'device_pets.dart';
 import 'models.dart';
 import 'reading_screen.dart';
 import 'server_task.dart';
@@ -48,6 +50,39 @@ class _TasksScreenState extends State<TasksScreen> {
     }
   }
 
+  ServerTask? get _currentTask =>
+      tasks.where((item) => item.status == 'running').firstOrNull ??
+      tasks
+          .where((item) => item.status == 'pending' || item.status == 'blocked')
+          .firstOrNull;
+
+  Map<String, Object> _activity(int revision) {
+    final task = _currentTask;
+    return {
+      'version': revision,
+      'connectionKey': widget.workspace.gateway.computer.id,
+      'sessionId': '',
+      'connected': widget.workspace.active && error == null,
+      'activeTaskId': task?.id ?? '',
+      'phase': switch (task?.status) {
+        'running' => 'running',
+        'pending' || 'blocked' => 'waiting',
+        _ => 'idle',
+      },
+      'visible': true,
+    };
+  }
+
+  void _petTapped() {
+    if (!widget.workspace.active || busy) return;
+    final task = _currentTask;
+    if (task == null || error != null) {
+      unawaited(_refresh());
+    } else {
+      unawaited(_open(task));
+    }
+  }
+
   Future<void> _open(ServerTask task) async {
     if (!widget.workspace.active) return;
     await Navigator.of(context).push<void>(MaterialPageRoute(
@@ -71,31 +106,35 @@ class _TasksScreenState extends State<TasksScreen> {
                 icon: const Icon(Icons.refresh)),
           ],
         ),
-        body: RefreshIndicator(
-          onRefresh: _refresh,
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            children: [
-              if (busy) const LinearProgressIndicator(),
-              if (error != null)
-                ListTile(
-                    title: Text(error!),
-                    trailing: TextButton(
-                        onPressed: _refresh, child: const Text('重试'))),
-              if (!busy && tasks.isEmpty && error == null)
-                const ListTile(title: Text('暂无任务')),
-              for (final task in tasks)
-                ListTile(
-                  key: ValueKey(task.id),
-                  title: Text(task.title,
-                      maxLines: 2, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(task.statusLabel),
-                  onTap: () => _open(task),
-                  trailing: const Icon(Icons.chevron_right),
-                ),
-            ],
+        body: Stack(fit: StackFit.expand, children: [
+          RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: [
+                if (busy) const LinearProgressIndicator(),
+                if (error != null)
+                  ListTile(
+                      title: Text(error!),
+                      trailing: TextButton(
+                          onPressed: _refresh, child: const Text('重试'))),
+                if (!busy && tasks.isEmpty && error == null)
+                  const ListTile(title: Text('暂无任务')),
+                for (final task in tasks)
+                  ListTile(
+                    key: ValueKey(task.id),
+                    title: Text(task.title,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(task.statusLabel),
+                    onTap: () => _open(task),
+                    trailing: const Icon(Icons.chevron_right),
+                  ),
+              ],
+            ),
           ),
-        ),
+          if (PetScope.of(context) case final pets? when pets.settings.enabled)
+            DevicePet(pets: pets, activity: _activity, onTap: _petTapped),
+        ]),
       );
 }
 

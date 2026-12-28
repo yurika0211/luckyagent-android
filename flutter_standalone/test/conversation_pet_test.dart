@@ -1,14 +1,30 @@
+import 'dart:io';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luckyagent_standalone/src/conversation.dart';
+import 'package:luckyagent_standalone/src/device_pets.dart';
 import 'package:luckyagent_standalone/src/gateway.dart';
 import 'package:luckyagent_standalone/src/models.dart';
 import 'package:luckyagent_standalone/src/screens.dart';
 import 'package:task_detail/pet/pet_atlas.dart';
 import 'package:task_detail/pet/pet_overlay.dart';
+import 'package:task_detail/pet/pet_settings.dart';
 
 import 'support/isolated_service.dart';
+
+// The storage suite exercises real disk I/O. Keep the widget's tap and
+// ticker inside the test clock while loading the actual Clover atlas.
+class _TestPetStore extends DevicePetStore {
+  _TestPetStore(Directory directory) : super(directory, () async => null);
+
+  @override
+  Future<PetSettings> save(
+          {bool? enabled, String? id, Offset? position, double? size}) async =>
+      const PetSettings()
+          .copyWith(enabled: enabled, id: id, position: position, size: size);
+}
 
 class _Conversation extends Conversation {
   _Conversation(Gateway gateway)
@@ -53,13 +69,23 @@ void main() {
     conversation.present(LinkState.online, runs: [
       {'run_id': 'isolated-run', 'state': 'running'}
     ]);
-    await tester.pumpWidget(MaterialApp(
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(disableAnimations: true),
-        child: child!,
-      ),
-      home: ConversationScreen(title: '独立桌宠', conversation: conversation),
-    ));
+    final dir = await tester
+        .runAsync(() => Directory.systemTemp.createTemp('standalone-pet-'));
+    final store = _TestPetStore(dir!);
+    final pets = DevicePets(open: () async => store);
+    addTearDown(() async {
+      pets.dispose();
+      await dir.delete(recursive: true);
+    });
+    await tester.pumpWidget(PetScope(
+        pets: pets,
+        child: MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: child!,
+          ),
+          home: ConversationScreen(title: '独立桌宠', conversation: conversation),
+        )));
     await tester.tap(find.byTooltip('显示桌宠'));
     await tester.pump();
     for (var attempt = 0; attempt < 100; attempt++) {
