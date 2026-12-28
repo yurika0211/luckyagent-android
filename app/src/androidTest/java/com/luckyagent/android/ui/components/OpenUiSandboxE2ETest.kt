@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -252,7 +254,7 @@ class OpenUiSandboxE2ETest {
             }
         }
         assertSingleSandbox("霓虹雨夜：第七区档案")
-        compose.onNodeWithText("骇入电网").assertIsEnabled()
+        compose.onNodeWithText("骇入电网").assertIsEnabled().assertIsNotSelected()
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('act-badge')?.textContent")?.contains("第 1 幕") == true
         }
@@ -262,14 +264,13 @@ class OpenUiSandboxE2ETest {
             javascript("document.getElementById('act-badge')?.textContent")?.contains("第 2 幕") == true
         }
         assertEquals("\"ok\"", javascript("window.__novelNoReload"))
-        compose.onNodeWithText("✓ 骇入电网").assertIsDisplayed()
-        compose.onNodeWithText("✓ 骇入电网").assertIsNotEnabled()
+        compose.onNodeWithText("骇入电网").assertIsDisplayed().assertIsSelected().assertIsNotEnabled()
         screenshot("openui-04-novel")
 
         // Now render multi-round 05_dynamic_logic sequence and verify 3 rounds without WebView reload
         compose.runOnIdle { currentTree = logicFrames[0] }
         assertSingleSandbox("风控与优惠规则引擎")
-        compose.onNodeWithText("叠加会员券").assertIsEnabled()
+        compose.onNodeWithText("叠加会员券").assertIsEnabled().assertIsNotSelected()
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('pipeline-status')?.textContent")?.contains("阶段 1") == true
         }
@@ -286,8 +287,7 @@ class OpenUiSandboxE2ETest {
             javascript("document.getElementById('pipeline-status')?.textContent")?.contains("阶段 3") == true
         }
         assertEquals("\"alive\"", javascript("window.__logicNoReload"))
-        compose.onNodeWithText("✓ 叠加会员券").assertIsDisplayed()
-        compose.onNodeWithText("✓ 叠加会员券").assertIsNotEnabled()
+        compose.onNodeWithText("叠加会员券").assertIsDisplayed().assertIsSelected().assertIsNotEnabled()
         waitForWebDraw()
         screenshot("openui-05-dynamic-logic")
     }

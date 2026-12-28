@@ -19,6 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -48,6 +51,9 @@ import com.luckyagent.android.data.api.MemoryGraphEdge
 import com.luckyagent.android.data.api.MemoryGraphNode
 import com.luckyagent.android.ui.graph.*
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.CloverRadii
+import com.luckyagent.android.ui.theme.memoryNodeColor
+import com.luckyagent.android.ui.theme.memoryTraceColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -70,7 +76,6 @@ fun MemoryGraphPanel(
     truncated: Boolean = false,
 ) {
     val cloverColors = CloverTheme.colors
-    val isDark = CloverTheme.isDark
     val nodeMap = remember(nodes) { nodes.associateBy { it.id } }
     val topology = remember(nodes, edges) {
         GraphTopology(nodes.map { it.id }, edges.map { GraphLink(it.source, it.target, it.weight ?: 1) })
@@ -242,12 +247,13 @@ fun MemoryGraphPanel(
     val latestSelected by rememberUpdatedState(selected)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestNodeMap by rememberUpdatedState(nodeMap)
+    val panelShape = RoundedCornerShape(CloverRadii.Card)
     Column(
         modifier
-            .shadow(2.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
+            .shadow(2.dp, panelShape)
+            .clip(panelShape)
             .background(cloverColors.surface)
-            .border(1.dp, cloverColors.border, RoundedCornerShape(20.dp)),
+            .border(1.dp, cloverColors.border, panelShape),
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -276,8 +282,8 @@ fun MemoryGraphPanel(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             TextButton(onClick = { autoFit = true }) { Text("适配") }
-            TextButton(onClick = { zoom(.8f) }, modifier = Modifier.semantics { contentDescription = "缩小" }) { Text("−") }
-            TextButton(onClick = { zoom(1.25f) }, modifier = Modifier.semantics { contentDescription = "放大" }) { Text("+") }
+            IconButton(onClick = { zoom(.8f) }) { Icon(Icons.Outlined.Remove, contentDescription = "缩小") }
+            IconButton(onClick = { zoom(1.25f) }) { Icon(Icons.Outlined.Add, contentDescription = "放大") }
             TextButton(onClick = { if (!paused && !layoutActive) reheat++ else pauseOverride = !paused }) {
                 Text(if (paused) "继续布局" else if (layoutActive) "暂停布局" else "重新分布")
             }
@@ -391,7 +397,7 @@ fun MemoryGraphPanel(
                     (a.y < 0 && b.y < 0) || (a.y > height && b.y > height)) return@forEachIndexed
                 val hop = edgeHops.getOrNull(linkIndex)
                 val color = when {
-                    hop != null -> memoryTraceColor(hop, isDark)
+                    hop != null -> cloverColors.memoryTraceColor(hop)
                     revealed.isNotEmpty() -> cloverColors.border.copy(alpha = .35f)
                     selected == edge.source || selected == edge.target -> cloverColors.accent
                     selected != null -> cloverColors.border.copy(alpha = .35f)
@@ -408,8 +414,8 @@ fun MemoryGraphPanel(
                 if (p.x + radius + 80.dp.toPx() < 0 || p.x - radius - 80.dp.toPx() > width ||
                     p.y + radius + labelSize * 2 < 0 || p.y - radius - labelSize * 2 > height
                 ) return@forEach
-                val fill = revealed[id]?.let { memoryTraceColor(it, isDark) }
-                    ?: memoryNodeColor(node.degree ?: 0, isDark, cloverColors.accent)
+                val fill = revealed[id]?.let { cloverColors.memoryTraceColor(it) }
+                    ?: cloverColors.memoryNodeColor(node.degree ?: 0)
                 val alpha = if (focusIds.isNotEmpty() && id !in focusIds && id !in revealed) .3f else 1f
                 if (node.resolved != false) drawCircle(fill.copy(alpha = alpha), radius, p)
                 else drawCircle(cloverColors.accent.copy(alpha = alpha), radius, p, style = Stroke(2.dp.toPx(),
@@ -433,12 +439,12 @@ fun MemoryGraphPanel(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (revealed.isEmpty()) {
-                LegendDot("0–2 关联", memoryNodeColor(0, isDark, cloverColors.accent), cloverColors.textTertiary)
-                LegendDot("3–5", cloverColors.accent, cloverColors.textTertiary)
-                LegendDot("6–11", memoryNodeColor(6, isDark, cloverColors.accent), cloverColors.textTertiary)
-                LegendDot("12+", memoryNodeColor(12, isDark, cloverColors.accent), cloverColors.textTertiary)
+                LegendDot("0–2 关联", cloverColors.memoryNodeColor(0), cloverColors.textTertiary)
+                LegendDot("3–5", cloverColors.memoryNodeColor(3), cloverColors.textTertiary)
+                LegendDot("6–11", cloverColors.memoryNodeColor(6), cloverColors.textTertiary)
+                LegendDot("12+", cloverColors.memoryNodeColor(12), cloverColors.textTertiary)
             } else (0..3).forEach {
-                LegendDot(if (it == 0) "种子" else "第 $it 跳", memoryTraceColor(it, isDark), cloverColors.textTertiary)
+                LegendDot(if (it == 0) "种子" else "第 $it 跳", cloverColors.memoryTraceColor(it), cloverColors.textTertiary)
             }
             LegendDot("待解析", cloverColors.accent, cloverColors.textTertiary, hollow = true)
         }
@@ -525,20 +531,6 @@ private fun GraphToggle(label: String, checked: Boolean, onChange: (Boolean) -> 
 private fun ForceSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Text(label, style = MaterialTheme.typography.labelMedium)
     Slider(value, onChange, valueRange = range, modifier = Modifier.semantics { contentDescription = label })
-}
-
-internal fun memoryNodeColor(degree: Int, darkTheme: Boolean, accent: Color): Color = when {
-    degree >= 12 -> if (darkTheme) Color(0xFF7EA9FF) else Color(0xFF2D68D8)
-    degree >= 6 -> if (darkTheme) Color(0xFF5DC4AB) else Color(0xFF1F826A)
-    degree >= 3 -> accent
-    else -> if (darkTheme) Color(0xFF93A1B8) else Color(0xFF5D6B82)
-}
-
-internal fun memoryTraceColor(depth: Int, darkTheme: Boolean): Color = when (depth) {
-    0 -> if (darkTheme) Color(0xFF70D7BD) else Color(0xFF17876F)
-    1 -> if (darkTheme) Color(0xFFFFC66D) else Color(0xFFB57214)
-    2 -> if (darkTheme) Color(0xFFFF8E6E) else Color(0xFFC94B2B)
-    else -> if (darkTheme) Color(0xFFD38BFF) else Color(0xFF833FC4)
 }
 
 @Composable

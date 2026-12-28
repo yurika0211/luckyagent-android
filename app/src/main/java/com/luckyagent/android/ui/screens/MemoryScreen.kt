@@ -12,6 +12,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -157,10 +162,24 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
         if (trace != null) {
             item(key = "trace-controls") {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { playhead = 0; playing = false }) { Text("↺ 重置") }
-                    TextButton(onClick = { playhead = (playhead - 1).coerceAtLeast(0); playing = false }, enabled = playhead > 0) { Text("‹ 上一步") }
-                    Button(onClick = { if (playhead >= maxDepth) playhead = 0; playing = !playing }) { Text(if (playing) "❚❚ 暂停" else "▶ 播放") }
-                    TextButton(onClick = { playhead = (playhead + 1).coerceAtMost(maxDepth); playing = false }, enabled = playhead < maxDepth) { Text("下一步 ▶") }
+                    TextButton(onClick = { playhead = 0; playing = false }) {
+                        Icon(Icons.Outlined.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("重置")
+                    }
+                    TextButton(onClick = { playhead = (playhead - 1).coerceAtLeast(0); playing = false }, enabled = playhead > 0) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("上一步")
+                    }
+                    Button(onClick = { if (playhead >= maxDepth) playhead = 0; playing = !playing }) {
+                        Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (playing) "暂停" else "播放")
+                    }
+                    TextButton(onClick = { playhead = (playhead + 1).coerceAtMost(maxDepth); playing = false }, enabled = playhead < maxDepth) {
+                        Text("下一步")
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
                     TextButton(onClick = { playhead = maxDepth; playing = false }) { Text("展开全部") }
                     CloverSegmentedRow(
                         options = listOf(1700 to "慢速", 950 to "常速", 480 to "快速"),
@@ -312,7 +331,7 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
 
 @Composable private fun TraceLayerRow(title: String, content: String, selected: Boolean, onClick: () -> Unit) {
     val colors = CloverTheme.colors
-    Surface(onClick = onClick, color = if (selected) colors.accentSoft else colors.surfaceAlt, shape = RoundedCornerShape(8.dp)) {
+    Surface(onClick = onClick, color = if (selected) colors.accentSoft else colors.surfaceAlt, shape = RoundedCornerShape(CloverRadii.Chip)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold, color = colors.accent, style = MaterialTheme.typography.labelSmall)
             Text(content.ifBlank { "(未直接命中)" }, color = colors.textSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

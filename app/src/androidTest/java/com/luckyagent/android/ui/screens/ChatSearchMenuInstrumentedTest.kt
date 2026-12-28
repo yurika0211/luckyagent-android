@@ -6,10 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.luckyagent.android.ui.AppUiState
@@ -53,8 +55,9 @@ class ChatSearchMenuInstrumentedTest {
         compose.onNodeWithContentDescription("更多").performClick()
         compose.onNodeWithText("搜索此会话").assertIsDisplayed().performClick()
 
+        compose.onNodeWithText("打开网页").assertDoesNotExist()
+        compose.onNode(hasSetTextAction() and hasText("搜索此会话")).assertIsDisplayed().performTextInput("needle")
         compose.onNodeWithText("搜索此会话").assertDoesNotExist()
-        compose.onNode(hasSetTextAction()).performTextInput("needle")
         compose.onNodeWithText("上一条").performClick()
         compose.onNodeWithText("下一条").performClick()
         compose.runOnIdle {
@@ -81,7 +84,7 @@ class ChatSearchMenuInstrumentedTest {
                         onNewSession = { selected = "新建会话" },
                         onOpenSettings = { selected = "设置" },
                         onOpenModel = {},
-                        onOpenCanvas = { selected = "后台黑板" },
+                        onOpenCanvas = { selected = "多 agent 画布" },
                         onConnect = {},
                         onReconnect = { selected = "重新连接" },
                     )
@@ -89,12 +92,12 @@ class ChatSearchMenuInstrumentedTest {
             }
         }
 
-        listOf("这台电脑", "设置", "重新连接", "后台黑板").forEach { label ->
+        listOf("这台电脑", "设置", "重新连接", "多 agent 画布").forEach { label ->
             compose.onNodeWithContentDescription("更多").performClick()
             compose.onNodeWithText("搜索此会话").assertIsDisplayed()
             compose.onNodeWithText("打开网页").assertIsDisplayed()
             compose.onNodeWithText("会话列表").assertDoesNotExist()
-            compose.onNodeWithText(label).assertIsDisplayed().performClick()
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(label, selected) }
             compose.onNodeWithText("搜索此会话").assertDoesNotExist()
         }
