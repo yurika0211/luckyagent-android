@@ -181,6 +181,12 @@ class Message {
   final List<ChatAttachment> attachments;
   final bool preview;
 
+  bool get isFinalAssistant =>
+      role == 'assistant' &&
+      toolCalls.isEmpty &&
+      deliveryComplete &&
+      const <String?>{null, 'ok', 'completed'}.contains(status?.toLowerCase());
+
   static final _truncation = RegExp(
       r'\n\n\.\.\.\[truncated \d+ chars; pass include=full for complete body\]\.\.\.$');
 

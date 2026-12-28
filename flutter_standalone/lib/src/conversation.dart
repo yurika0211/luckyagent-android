@@ -449,7 +449,11 @@ class Conversation extends ChangeNotifier {
         if (request == null || !_enabled || !identical(_socket, socket)) return;
         partial = '';
         _liveRun = null;
-        _turnBaseline = _newestCount;
+        // A stale page can report the same count for consecutive sends.
+        // Never let one legacy ordinal confirm two different local turns.
+        _turnBaseline = _finished.any((turn) => turn.baseline == _newestCount)
+            ? null
+            : _newestCount;
         _sendChat(socket, request);
       });
     } on Exception {
@@ -1040,8 +1044,7 @@ class Conversation extends ChangeNotifier {
       _fetchedHistory = true;
       hasOlder = keepOlder ? history.first.position > 0 : page.hasMore;
       historyPreview = page.truncated || (keepOlder && historyPreview);
-      _finished.removeWhere((turn) => _historyShows(turn.request,
-          answer: turn.answer, baseline: turn.baseline));
+      _finished.removeWhere(_historyShows);
       if (!older) {
         error = null;
         await _reconcile();
@@ -1092,37 +1095,51 @@ class Conversation extends ChangeNotifier {
   bool hasRecordedUserMessage(Outbound request, {int? baseline}) {
     final position =
         baseline ?? (request.id == _active?.id ? _turnBaseline : null);
-    return history
-        .any((message) => _matchesUserHistory(message, request, position));
+    return _userIndex(request, position) >= 0;
   }
 
-  bool _matchesUserHistory(Message message, Outbound request, int? baseline) =>
-      message.role == 'user' &&
-      (message.requestId == request.id ||
-          message.runId == request.targetRun ||
-          (message.requestId == null &&
-              message.runId == null &&
-              baseline != null &&
-              message.position >= baseline &&
-              message.body == request.message &&
-              listEquals(message.attachments.map((item) => item.key).toList(),
-                  request.attachments.map((item) => item.key).toList())));
-
-  bool _historyShows(Outbound request, {String? answer, int? baseline}) {
+  int _userIndex(Outbound request, int? baseline) {
+    var byRun = -1;
+    var byOrdinal = -1;
     for (var i = 0; i < history.length; i++) {
-      final current = history[i];
-      if (!_matchesUserHistory(
-          current, request, answer == null ? null : baseline)) {
+      final user = history[i];
+      if (user.role != 'user') continue;
+      if (user.requestId != null) {
+        if (user.requestId == request.id) return i;
+      } else if (user.runId != null) {
+        if (user.runId == request.targetRun) byRun = i;
+      } else if (baseline != null &&
+          baseline >= 0 &&
+          user.position == baseline &&
+          user.body == request.message &&
+          listEquals(user.attachments.map((item) => item.key).toList(),
+              request.attachments.map((item) => item.key).toList())) {
+        // Legacy text and attachments can veto a guessed ordinal. They
+        // never identify a turn elsewhere in this page.
+        byOrdinal = i;
+      }
+    }
+    return byRun >= 0 ? byRun : byOrdinal;
+  }
+
+  bool _historyShows(FinishedTurn turn) {
+    final index = _userIndex(turn.request, turn.baseline);
+    if (index < 0) return false;
+    for (final reply in history.skip(index + 1)) {
+      if (reply.role == 'user') break;
+      if (!reply.isFinalAssistant ||
+          (reply.requestId != null && reply.requestId != turn.request.id) ||
+          (reply.runId != null && reply.runId != turn.request.targetRun)) {
         continue;
       }
-      if (answer == null) return true;
-      for (final reply in history.skip(i + 1)) {
-        if (reply.role == 'user') break;
-        if (reply.role == 'assistant' &&
-            (reply.body == answer ||
-                (reply.preview && answer.startsWith(reply.body)))) {
-          return true;
-        }
+      // The stored rendering can differ from the final socket payload.
+      // Do not retire the only visible answer for an empty placeholder.
+      if (reply.body.trim().isNotEmpty ||
+          reply.attachments.isNotEmpty ||
+          (turn.answer.isEmpty &&
+              history[index].requestId == turn.request.id &&
+              _openUiUpdates.containsKey(turn.request.id))) {
+        return true;
       }
     }
     return false;
