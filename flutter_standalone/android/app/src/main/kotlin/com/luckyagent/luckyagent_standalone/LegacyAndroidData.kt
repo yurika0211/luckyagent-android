@@ -51,6 +51,7 @@ internal class LegacyAndroidData(private val context: Context) {
             .put("theme", prefs?.getString("theme_mode", "system") ?: "system")
             .put("scopes", scopes)
             .put("unassigned", legacyDrafts(prefs?.getString("session_drafts", null)))
+            .put("localDrafts", readLocalDrafts(prefs))
             .put("local", readLocalSessions())
         return state.toString().also { require(it.length <= MAX_SNAPSHOT) }
     }
@@ -117,8 +118,8 @@ internal class LegacyAndroidData(private val context: Context) {
             val secret = prefs.getString("api_key", null).orEmpty()
             if (base.isBlank() || secret.isBlank()) return emptyList()
             return listOf(Endpoint(
-                prefs.getString("active_runtime_endpoint", null)?.takeIf { it.isNotBlank() } ?: "default",
-                "", base, secret, prefs.getBoolean("use_bearer", true),
+                // SettingsRepository.read creates this exact owner even with a stale active ID.
+                "endpoint-default", "Default", base, secret, prefs.getBoolean("use_bearer", true),
                 prefs.getString("ws_url", null).orEmpty(),
             ))
         }
@@ -132,23 +133,39 @@ internal class LegacyAndroidData(private val context: Context) {
         }.filter { it.secret.isNotBlank() && it.base.isNotBlank() }
     }
 
+    // Independent model drafts are local-only, even when their session IDs match
+    // a computer. Never enumerate unknown namespaces or export model credentials.
+    private fun readLocalDrafts(prefs: SharedPreferences?): JSONArray {
+        if (prefs == null) return JSONArray()
+        val base = prefs.getString("standalone_api_base", null).orEmpty()
+        val secret = prefs.getString("standalone_api_key", null).orEmpty()
+        if (base.isBlank() || secret.isBlank()) return JSONArray()
+        val key = draftKey(listOf("standalone", base, secret))
+        return legacyDrafts(prefs.getString(key, null))
+    }
+
+    private fun draftKey(owner: List<String>): String {
+        val fields = StringWriter().apply {
+            JsonWriter(this).use {
+                it.beginArray()
+                owner.forEach { value -> it.value(value) }
+                it.endArray()
+            }
+        }.toString()
+        return "session_drafts_v2_" + Base64.encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(fields.toByteArray(Charsets.UTF_8)),
+            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+        )
+    }
+
     private fun readScope(database: SQLiteDatabase?, endpoint: Endpoint, prefs: SharedPreferences?): JSONObject {
         val digest = MessageDigest.getInstance("SHA-256")
         val keyHex = digest.digest(endpoint.secret.trim().toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val cache = endpoint.base.trim().trimEnd('/').lowercase() + "#key:" + keyHex
-        val fields = StringWriter().apply {
-            JsonWriter(this).use {
-                it.beginArray()
-                listOf("runtime", endpoint.id, endpoint.base, endpoint.socket, endpoint.bearer.toString(), endpoint.secret)
-                    .forEach { value -> it.value(value) }
-                it.endArray()
-            }
-        }.toString()
-        val draftKey = "session_drafts_v2_" + Base64.encodeToString(
-            digest.digest(fields.toByteArray(Charsets.UTF_8)),
-            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
-        )
+        val draftKey = draftKey(listOf(
+            "runtime", endpoint.id, endpoint.base, endpoint.socket, endpoint.bearer.toString(), endpoint.secret,
+        ))
         val sessions = JSONArray()
         val outbox = JSONArray()
         if (database != null) {
@@ -188,7 +205,8 @@ internal class LegacyAndroidData(private val context: Context) {
             if (hasTable(database, "cached_outbox")) {
                 database.rawQuery(
                     """SELECT sessionId, clientMessageId, message, status, requestId, attachmentsJson, createdAt
-                       FROM cached_outbox WHERE endpoint = ? ORDER BY createdAt, clientMessageId LIMIT 1001""",
+                       FROM cached_outbox WHERE endpoint = ? AND status <> 'Removed'
+                       ORDER BY createdAt, clientMessageId LIMIT 1001""",
                     arrayOf(cache),
                 ).use { cursor ->
                     require(cursor.count <= 1000)

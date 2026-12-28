@@ -79,6 +79,7 @@ class LegacySnapshot {
   List<Json> get scopes => objects(_source['scopes']);
   String? get activeId => text(_source['active']);
   List<Json> get local => objects(_source['local']);
+  List<Json> get localDrafts => objects(_source['localDrafts']);
   List<Json> get unassigned => objects(_source['unassigned']);
 
   Map<String, Computer> get computers => {
@@ -139,6 +140,7 @@ class LegacySnapshot {
             },
         ],
         'local': local,
+        if (localDrafts.isNotEmpty) 'localDrafts': localDrafts,
         'unassigned': unassigned,
       };
 
@@ -167,6 +169,9 @@ class LegacyRecovery extends ChangeNotifier {
   String get theme => text(archive?['theme']) ?? 'system';
   List<Json> get scopes => objects(archive?['scopes']);
   List<Json> get local => objects(archive?['local']);
+  // A direct-model draft never belongs to a paired computer. Even identical
+  // session IDs must not offer it for adoption by an outbound conversation.
+  List<Json> get localDrafts => objects(archive?['localDrafts']);
   List<Json> get unassigned => objects(archive?['unassigned']);
 
   void _changed() {

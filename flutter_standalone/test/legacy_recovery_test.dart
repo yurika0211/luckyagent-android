@@ -116,6 +116,9 @@ void main() {
         scope('old-b', 'fixture-second-account-key', '乙电脑草稿'),
       ],
       'local': [localSession()],
+      'localDrafts': [
+        {'session': 'shared', 'text': '独立模型私有草稿'}
+      ],
       'unassigned': [
         {'session': 'shared', 'text': '归属未确认的旧草稿'}
       ],
@@ -135,6 +138,7 @@ void main() {
     expect(credentials.writes, 1);
     expect(credentials.computers.map((item) => item.id), recoveredIds);
     expect(recovery.theme, 'dark');
+    expect(recovery.localDrafts.single['text'], '独立模型私有草稿');
     expect(
         recovery
             .draftOptions(recoveredIds.first, 'shared')
@@ -151,6 +155,7 @@ void main() {
     expect(persisted, isNot(contains('fixture-second-account-key')));
     expect(persisted, contains('old-old-a'));
     expect(persisted, contains('合成第二条'));
+    expect(persisted, contains('独立模型私有草稿'));
     final api = Gateway(credentials.computers.first);
     final conversation = Conversation(api, conversations, 'shared');
     addTearDown(() {
@@ -166,6 +171,46 @@ void main() {
     expect(await source.snapshot(), encoded);
     expect(await archive.read(), isNull);
     expect(credentials.computers.map((item) => item.id), recoveredIds);
+  });
+
+  testWidgets('direct-model drafts can only be inspected on the device',
+      (tester) async {
+    final recovery = LegacyRecovery(
+      _FixtureSource(jsonEncode({
+        'version': 1,
+        'scopes': [],
+        'localDrafts': [
+          {'session': 'same-id', 'text': '仅限手机的合成草稿', 'quote': '合成引用'}
+        ],
+      })),
+      _MemoryArchive(),
+    );
+    final client = Client(_Computers(), MemoryConversations());
+    await tester.pumpWidget(StandaloneApp(client: client, recovery: recovery));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('恢复旧版数据'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('预览并恢复'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('1 份草稿'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '恢复'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(recovery.draftOptions('any-computer', 'same-id'), isEmpty);
+    expect(find.text('待认领草稿'), findsNothing);
+    await tester.tap(find.text('手机独立模型草稿'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('same-id'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('仅限手机的合成草稿'), findsOneWidget);
+    expect(find.text('合成引用'), findsOneWidget);
+    expect(find.byTooltip('发送'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('cold entry restores and opens an old local conversation',

@@ -21,6 +21,7 @@ class LegacyRecoveryScreen extends StatelessWidget {
     if (!context.mounted || snapshot == null) return;
     final scopeCount = snapshot.computers.length;
     final draftCount = snapshot.unassigned.length +
+        snapshot.localDrafts.length +
         snapshot.scopes.fold<int>(
             0, (count, scope) => count + objects(scope['drafts']).length);
     final confirmed = await showDialog<bool>(
@@ -195,6 +196,18 @@ class LegacyRecoveryScreen extends StatelessWidget {
                         '旧版本地会话'),
                     subtitle: const Text('手机本地历史'),
                     onTap: () => _readSession(context, session),
+                  ),
+                if (recovery.localDrafts.isNotEmpty)
+                  ExpansionTile(
+                    title: const Text('手机独立模型草稿'),
+                    subtitle: const Text('仅供在本机查看'),
+                    children: [
+                      for (final draft in recovery.localDrafts)
+                        ListTile(
+                          title: Text(text(draft['session']) ?? '旧版草稿'),
+                          onTap: () => _readDraft(context, draft),
+                        ),
+                    ],
                   ),
                 if (recovery.unassigned.isNotEmpty)
                   ExpansionTile(
