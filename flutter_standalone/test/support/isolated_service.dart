@@ -1,0 +1,316 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:luckyagent_standalone/src/models.dart';
+import 'package:luckyagent_standalone/src/storage.dart';
+
+class MemoryConversations implements ConversationStore {
+  final _records = <(String, String), ConversationRecord>{};
+
+  @override
+  Future<ConversationRecord> read(String computer, String session) async =>
+      _records[(computer, session)] ?? const ConversationRecord();
+
+  @override
+  Future<void> write(
+      String computer, String session, ConversationRecord value) async {
+    _records[(computer, session)] = value;
+  }
+}
+
+class IsolatedService {
+  IsolatedService._(this.server) {
+    server.listen((request) async {
+      try {
+        await _handle(request);
+      } on Exception {
+        request.response.statusCode = 500;
+        await request.response.close();
+      }
+    });
+  }
+
+  static Future<IsolatedService> open() async =>
+      IsolatedService._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+
+  final HttpServer server;
+  final sessions = <String, String>{};
+  final messages = <String, List<Json>>{};
+  final calls = <String>[];
+  final chatIds = <String>[];
+  final stops = <String>[];
+  final decisions = <String>[];
+  final reconnectCursors = <String>[];
+  final _journal = <String, List<Json>>{};
+  final _sockets = <WebSocket, String>{};
+  final _running = <String, ({String request, String run})>{};
+  final _approvals = <String, Json>{};
+  final key = 'local-test-key';
+  bool cronEnabled = true;
+  bool disconnectNext = false;
+  bool requireApproval = false;
+  bool sendClientMessageIds = true;
+  String? redirectUpgrade;
+  Completer<void>? delaySessions;
+
+  Uri get address => Uri.parse('http://127.0.0.1:${server.port}');
+
+  void seed(String id, String title, {int messageCount = 0}) {
+    sessions[id] = title;
+    messages[id] = [
+      for (var i = 0; i < messageCount; i++)
+        {
+          'id': 'old-$i',
+          'role': i.isEven ? 'user' : 'assistant',
+          'content': '消息 $i'
+        },
+    ];
+  }
+
+  Future<Json> _body(HttpRequest request) async =>
+      object(jsonDecode(await utf8.decoder.bind(request).join()));
+
+  Future<void> _json(HttpRequest request, Object response,
+      [int status = 200]) async {
+    request.response.statusCode = status;
+    request.response.headers.contentType = ContentType.json;
+    request.response.write(jsonEncode(response));
+    await request.response.close();
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    calls.add('${request.method} ${request.uri.path}');
+    if (request.headers.value('x-api-key') != key &&
+        request.headers.value('authorization') != 'Bearer $key') {
+      await _json(request, {'error': 'unauthorized'}, 401);
+      return;
+    }
+    final path = request.uri.pathSegments.skip(2).toList();
+    if (path.isEmpty) {
+      await _json(request, {}, 404);
+      return;
+    }
+    switch (path.first) {
+      case 'ws':
+        if (redirectUpgrade case final String redirect) {
+          await request.response.redirect(Uri.parse(redirect));
+          return;
+        }
+        final session = request.uri.queryParameters['session']!;
+        final socket = await WebSocketTransformer.upgrade(request);
+        _sockets[socket] = session;
+        socket.listen(
+          (raw) => unawaited(
+              _frame(socket, session, object(jsonDecode(raw as String)))),
+          onDone: () => _sockets.remove(socket),
+          onError: (Object _) => _sockets.remove(socket),
+        );
+      case 'sessions' when path.length == 1 && request.method == 'GET':
+        await delaySessions?.future;
+        final offset =
+            int.tryParse(request.uri.queryParameters['offset'] ?? '') ?? 0;
+        final limit =
+            int.tryParse(request.uri.queryParameters['limit'] ?? '') ?? 50;
+        await _json(request, {
+          'sessions': [
+            for (final item in sessions.entries.skip(offset).take(limit))
+              {'id': item.key, 'title': item.value},
+          ],
+          'total': sessions.length,
+          'has_more': offset + limit < sessions.length,
+        });
+      case 'sessions' when path.length == 1 && request.method == 'POST':
+        final title = (await _body(request))['title'] as String;
+        final session = 'session-${sessions.length + 1}';
+        seed(session, title);
+        await _json(request, {'id': session, 'title': title}, 201);
+      case 'sessions' when path.length == 3 && path.last == 'activity':
+        final run = _running[path[1]];
+        await _json(request, {
+          'session_id': path[1],
+          'runs': [
+            if (run != null) {'run_id': run.run, 'state': 'running'},
+          ],
+        });
+      case 'sessions' when path.length == 2:
+        final session = path[1];
+        if (request.method == 'PATCH') {
+          sessions[session] = (await _body(request))['title'] as String;
+          await _json(request, {'id': session, 'title': sessions[session]});
+          return;
+        }
+        final rows = messages[session]!;
+        final end = max(
+            0,
+            rows.length -
+                (int.tryParse(request.uri.queryParameters['offset'] ?? '') ??
+                    0));
+        final limit =
+            int.tryParse(request.uri.queryParameters['limit'] ?? '') ?? 40;
+        final start = max(0, end - limit);
+        await _json(request, {
+          'id': session,
+          'message_count': rows.length,
+          'messages': rows.sublist(start, end),
+          'has_more': start > 0,
+        });
+      case 'approvals' when request.method == 'GET':
+        await _json(request, {'approvals': _approvals.values.toList()});
+      case 'approvals' when request.method == 'POST':
+        final payload = await _body(request);
+        final approval = _approvals.remove(payload['approval_id']);
+        if (approval == null) {
+          await _json(request, {'error': 'gone'}, 409);
+          return;
+        }
+        final decision = payload['decision'] as String;
+        decisions.add(decision);
+        final session = approval['session_id'] as String;
+        final run = _running[session];
+        await _json(request, {'ok': true});
+        if (run != null) {
+          _complete(session, run, decision == 'allow' ? '审批已通过' : '审批已结束');
+        }
+      case 'cron' when request.method == 'GET':
+        await _json(request, {
+          'jobs': [
+            {
+              'id': 'cron-1',
+              'name': '测试定时',
+              'status': cronEnabled ? 'idle' : 'paused'
+            },
+          ],
+        });
+      case 'cron' when request.method == 'PATCH' && path.last == 'cron-1':
+        cronEnabled = (await _body(request))['action'] == 'resume';
+        await _json(request,
+            {'id': 'cron-1', 'status': cronEnabled ? 'idle' : 'paused'});
+      default:
+        await _json(request, {'error': 'unknown route'}, 404);
+    }
+  }
+
+  Future<void> _frame(WebSocket socket, String session, Json frame) async {
+    final data = object(frame['data']);
+    switch (frame['type']) {
+      case 'reconnect':
+        final cursor = data['last_message_id'] as String;
+        reconnectCursors.add(cursor);
+        final events = _journal[session] ?? const <Json>[];
+        final index = events.indexWhere((event) => event['event_id'] == cursor);
+        for (final event in events.skip(index + 1)) {
+          socket.add(jsonEncode({
+            ...event,
+            'data': {...object(event['data']), 'replay': true}
+          }));
+        }
+        final run = _running[session];
+        if (run != null) {
+          socket.add(jsonEncode({
+            'type': 'status',
+            'session_id': session,
+            'parent_id': run.request,
+            'run_id': run.run,
+            'data': {'state': 'running', 'replay': true},
+          }));
+        }
+        socket.add(jsonEncode({
+          'type': 'status',
+          'session_id': session,
+          'data': {'state': 'connected', 'message': 'reconnected'},
+        }));
+      case 'chat':
+        final request = frame['id'] as String;
+        if (chatIds.contains(request)) return;
+        chatIds.add(request);
+        final run = (request: request, run: 'run-${chatIds.length}');
+        _running[session] = run;
+        messages[session]!.add({
+          'role': 'user',
+          'content': data['message'],
+          if (sendClientMessageIds) 'client_message_id': request,
+        });
+        _event(session, run, 'status', {'state': 'running'});
+        _event(session, run, 'stream_chunk', {'content': '收到'});
+        if (requireApproval) {
+          requireApproval = false;
+          _approvals['approval-$request'] = {
+            'provider': 'runtime',
+            'id': 'approval-$request',
+            'session_id': session,
+            'summary': '隔离测试审批',
+            'options': [
+              {'id': 'allow', 'label': '同意'},
+              {'id': 'deny', 'label': '拒绝', 'kind': 'decline'},
+              {'id': 'cancel', 'label': '取消审批', 'kind': 'cancel'},
+            ],
+          };
+          _event(session, run, 'approval', {});
+          return;
+        }
+        if (disconnectNext) {
+          disconnectNext = false;
+          _sockets.remove(socket);
+          await socket.close(WebSocketStatus.goingAway);
+        }
+        if (_running[session] == run) {
+          _complete(session, run, '收到 ${data['message']}');
+        }
+      case 'cancel':
+        stops.add(session);
+        final run = _running.remove(session);
+        _approvals.removeWhere((_, value) => value['session_id'] == session);
+        if (run != null) {
+          _event(session, run, 'status', {'state': 'cancelled'});
+        } else {
+          socket.add(jsonEncode({
+            'type': 'status',
+            'session_id': session,
+            'parent_id': frame['id'],
+            'data': {'state': 'cancelled'},
+          }));
+        }
+    }
+  }
+
+  void _complete(
+      String session, ({String request, String run}) run, String result) {
+    messages[session]!.add({'role': 'assistant', 'content': result});
+    _running.remove(session);
+    final event = _event(session, run, 'stream_end', {'full_response': result});
+    // A real transport may deliver the same event again during recovery.
+    for (final socket
+        in _sockets.entries.where((item) => item.value == session)) {
+      socket.key.add(jsonEncode(event));
+    }
+  }
+
+  Json _event(String session, ({String request, String run}) run, String type,
+      Json data) {
+    final journal = _journal.putIfAbsent(session, () => []);
+    final event = <String, Object?>{
+      'type': type,
+      'session_id': session,
+      'parent_id': run.request,
+      'run_id': run.run,
+      'event_id': 'event-${journal.length + 1}',
+      'data': data,
+    };
+    journal.add(event);
+    for (final socket
+        in _sockets.entries.where((item) => item.value == session)) {
+      socket.key.add(jsonEncode(event));
+    }
+    return event;
+  }
+
+  Future<void> close() async {
+    final sockets = _sockets.keys.toList(growable: false);
+    for (final socket in sockets) {
+      await socket.close();
+    }
+    await server.close(force: true);
+  }
+}
