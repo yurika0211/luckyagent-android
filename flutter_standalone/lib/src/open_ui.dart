@@ -96,13 +96,43 @@ OpenUiPreview previewOpenUi(Json? tree, Gateway gateway,
   );
 }
 
+// Display identity only. A bare file_id can refer to multiple extensions,
+// and a display name is not a storage identity. Never use this to grant media
+// access: playback still requires the original matching successful tool call.
+String? _presentedFileKey(ChatAttachment file, Gateway gateway) {
+  final url = file.url;
+  if (url == null || url.trim().isEmpty) {
+    // A legacy result can carry only a stored path. Do not interpret a
+    // display name or an arbitrary upload path as a deliverable.
+    final path = file.filePath?.replaceAll('\\', '/');
+    if (path == null ||
+        path.contains('://') ||
+        path.split('/').any((part) => part == '.' || part == '..')) {
+      return null;
+    }
+    final match = RegExp(
+            r'(?:^|/)(workspace/deliverables/([0-9a-f]{16})\.[A-Za-z0-9]{1,12})$')
+        .firstMatch(path);
+    if (match == null) return null;
+    final id = file.fileId;
+    if (id != null && id != match[2] && id != path.split('/').last) return null;
+    return 'local:${match[1]}';
+  }
+  if (gateway.deliverableId(file) == null) return 'url:$url';
+  // deliverableId validated the origin and the entire stored path, including
+  // its extension. The returned ID alone would lose that extension.
+  return 'local:${Uri.parse(url).queryParameters['path']}';
+}
+
 /// Stored present_ui calls and file-producing tool results precede the answer.
+/// Tool entries override only the visible attachments, never the original row.
 Map<Message, OpenUiPreview> projectOpenUi(
     Iterable<Message> messages, Gateway gateway,
     {Map<String, Json> updates = const {}}) {
   final previews = <Message, OpenUiPreview>{};
-  final delivered = <String, ChatAttachment>{};
+  final delivered = <Message, bool>{};
   final fileSend = <String, ChatAttachment>{};
+  var pageStartsWithResults = true;
   final calls = <String, String?>{};
   Json? tree;
   Json? live;
@@ -110,6 +140,7 @@ Map<Message, OpenUiPreview> projectOpenUi(
   for (final message in messages) {
     switch (message.role) {
       case 'user':
+        pageStartsWithResults = false;
         tree = null;
         liveOwner = message.requestId;
         live = updates[liveOwner];
@@ -117,9 +148,16 @@ Map<Message, OpenUiPreview> projectOpenUi(
         fileSend.clear();
         calls.clear();
       case 'tool':
-        final source = _successfulFileSend(message, calls);
+        final id = message.toolCallId;
+        final name = id == null ? message.toolName : calls.remove(id);
+        final source = _successfulFileSend(message, name);
+        // An older page can later supply the missing call. A named result at
+        // the page boundary is sufficient for display, never for playback.
+        if (message.attachments.isEmpty) continue;
+        delivered[message] = source ||
+            (pageStartsWithResults &&
+                _successfulFileSend(message, message.toolName));
         for (final item in message.attachments) {
-          delivered[item.key] = item;
           if (source) {
             fileSend[item.key] = item;
           } else {
@@ -127,6 +165,7 @@ Map<Message, OpenUiPreview> projectOpenUi(
           }
         }
       case 'assistant':
+        pageStartsWithResults = false;
         calls.clear();
         for (final call in message.toolCalls) {
           final id = text(call['id']);
@@ -138,34 +177,78 @@ Map<Message, OpenUiPreview> projectOpenUi(
           tree = _presentedTree(call) ?? tree;
         }
         if (message.toolCalls.isNotEmpty) continue;
-        final files = {
-          ...delivered,
-          for (final item in message.attachments) item.key: item,
-        }.values.toList(growable: false);
+        final files = <Object, ChatAttachment>{
+          for (final item in message.attachments)
+            (_presentedFileKey(item, gateway) ?? item): item,
+        };
+        final completed = message.deliveryComplete &&
+            const {null, 'ok', 'completed', 'complete', 'success', 'done'}
+                .contains(message.status);
+        for (final MapEntry(key: step, value: fold) in delivered.entries) {
+          if (step.runId != null &&
+              message.runId != null &&
+              step.runId != message.runId) {
+            for (final item in step.attachments) {
+              if (identical(fileSend[item.key], item)) {
+                fileSend.remove(item.key);
+              }
+            }
+            continue;
+          }
+          if (!fold) {
+            // Other tools keep both their normal promotion and their own details.
+            for (final item in step.attachments) {
+              files.putIfAbsent(
+                  _presentedFileKey(item, gateway) ?? item, () => item);
+            }
+            continue;
+          }
+          if (!completed) continue;
+          final remaining = <ChatAttachment>[];
+          for (final item in step.attachments) {
+            final key = _presentedFileKey(item, gateway);
+            // Older servers leave all files on the tool. If the answer
+            // supplies its own list, keep every unmatched item on the tool.
+            if (key != null && message.attachments.isEmpty) files[key] = item;
+            if (key == null || !files.containsKey(key)) remaining.add(item);
+          }
+          if (remaining.length != step.attachments.length) {
+            previews[step] =
+                previewOpenUi(null, gateway, attachments: remaining);
+          }
+        }
         final liveVisible = _visibleStates.contains(live?['state']);
         final preview = previewOpenUi(liveVisible ? live : tree, gateway,
             // Some runtimes also persist the attachment on the answer.
             // Match that copy by its storage fields, never by name alone.
-            deliveryFiles: message.deliveryComplete
-                ? files.where((file) => _sameDelivery(fileSend[file.key], file))
+            deliveryFiles: completed
+                ? files.values
+                    .where((file) => _sameDelivery(fileSend[file.key], file))
                 : const [],
-            attachments: files,
+            attachments: files.values.toList(growable: false),
             liveOwner: liveVisible ? liveOwner : null);
-        if (delivered.isNotEmpty || preview.label != null) {
+        if ((delivered.isNotEmpty && files.isNotEmpty) ||
+            preview.label != null) {
           previews[message] = preview;
         }
         tree = null;
         live = null;
         delivered.clear();
         fileSend.clear();
+      default:
+        // A system or unknown row separates folds.
+        pageStartsWithResults = false;
+        delivered.clear();
+        fileSend.clear();
+        calls.clear();
+        tree = null;
+        live = null;
     }
   }
   return previews;
 }
 
-bool _successfulFileSend(Message row, Map<String, String?> calls) {
-  final id = row.toolCallId;
-  final name = id == null ? row.toolName : calls.remove(id);
+bool _successfulFileSend(Message row, String? name) {
   if (name != 'file_send' ||
       (row.toolName != null && row.toolName != name) ||
       !row.deliveryComplete ||

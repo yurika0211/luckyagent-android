@@ -1166,7 +1166,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       message.toolName ??
                           (message.role == 'tool' ? '工具结果' : '工具参数'),
                       full: true,
-                      attachments: message.attachments,
+                      attachments:
+                          previews[message]?.attachments ?? message.attachments,
                     )
                   else if (message.body.isNotEmpty ||
                       message.attachments.isNotEmpty ||
