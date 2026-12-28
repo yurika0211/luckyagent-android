@@ -18,3 +18,5 @@
 # Kotlin/IDE build caches
 .kotlin/
 /public
+/.note/
+/.plan/
