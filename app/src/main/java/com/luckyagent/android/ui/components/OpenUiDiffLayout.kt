@@ -121,13 +121,15 @@ internal val OPEN_UI_DIFF_SCRIPT = """
                 button.type = 'button';
                 button.setAttribute('data-lucky-diff-toggle', '');
                 button.textContent = original ? '自动换行' : '原始行';
-                button.addEventListener('click', function () {
-                    original = !original;
+                function setOriginal(value) {
+                    original = value;
                     if (original) document.documentElement.setAttribute(originalMarker, '');
                     else document.documentElement.removeAttribute(originalMarker);
                     button.textContent = original ? '自动换行' : '原始行';
                     refreshScrollers();
-                });
+                }
+                window.__luckyRestoreOriginal = function () { setOriginal(true); };
+                button.addEventListener('click', function () { setOriginal(!original); });
                 document.body.insertBefore(button, document.body.firstChild);
             } else if (button && !hasDiff) {
                 button.remove();

@@ -303,6 +303,11 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
             scheduleHeight();
             return true;
           };
+          window.__luckyRetireInvokes=function(){
+            Object.keys(pending).forEach(function(id){
+              window.__luckyOpenUiResolveInvoke(id,false,null,'卡片已离屏，操作结果请以当前状态为准');
+            });
+          };
           window.LuckyOpenUi={
             getTheme:function(){return theme?JSON.parse(JSON.stringify(theme)):{};},
             canSendAction:function(){
@@ -516,7 +521,8 @@ internal fun htmlPreviewDocument(
         val anchor = doc.head().selectFirst("base")
             ?: doc.head().selectFirst("meta[http-equiv=Content-Security-Policy]")
         val shim = doc.createElement("script").apply {
-            appendChild(DataNode(openUiBridgeShimScript(themeTokens) + "\n" + OPEN_UI_DIFF_SCRIPT))
+            val pageState = if (inline) OPEN_UI_PAGE_STATE + "\n" else ""
+            appendChild(DataNode(pageState + openUiBridgeShimScript(themeTokens) + "\n" + OPEN_UI_DIFF_SCRIPT))
         }
         if (anchor != null) anchor.after(shim) else doc.head().prependChild(shim)
     }
@@ -800,7 +806,18 @@ internal data class OpenUiSandboxDialogConfig(
     val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
 )
 
+private data class InlinePolicy(
+    val baseUrl: String,
+    val authBaseUrl: String,
+    val headers: Map<String, String>,
+    val allowExternalImages: Boolean,
+    val theme: HtmlThemeTokens,
+)
+
 private data class SandboxWebTag(
+    val policy: InlinePolicy? = null,
+    val route: InlinePageBridge = InlinePageBridge(),
+    val awaitingInput: AtomicBoolean = AtomicBoolean(false),
     var document: String = "",
     var pageLoaded: Boolean = false,
     var lastDispatchedPatch: String? = null,
@@ -826,6 +843,9 @@ internal class InlineSandboxDrag(private val touchSlop: Float) {
         downY = y
         horizontal = null
     }
+
+    fun isTap(x: Float, y: Float): Boolean =
+        horizontal == null && maxOf(abs(x - downX), abs(y - downY)) <= touchSlop
 
     fun isHorizontal(x: Float, y: Float): Boolean {
         if (horizontal == null) {
@@ -1030,6 +1050,7 @@ internal fun OpenUiHtmlSandbox(
     onStructuredAction: (OpenUiAction) -> Boolean,
     onNotice: (String) -> Unit,
     onOpenUiInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
+    entry: OpenUiEntry? = null,
 ) {
     val colors = CloverTheme.colors
     if (source.isBlank()) {
@@ -1101,9 +1122,6 @@ internal fun OpenUiHtmlSandbox(
     val currentOnCrash by rememberUpdatedState { crashed = true }
 
     val touchCaptured = remember(treeId, nodeId) { AtomicBoolean(false) }
-    val heightBridge = remember(treeId, nodeId) {
-        HtmlHeightBridge { measured -> currentOnHeight(measured) }
-    }
     var webViewRef by remember(treeId, nodeId) { mutableStateOf<WebView?>(null) }
 
     val inlineDrag = remember(touchCaptured, density) {
@@ -1116,6 +1134,9 @@ internal fun OpenUiHtmlSandbox(
                     touchCaptured.set(false)
                     inlineDrag.start(event.rawX, event.rawY)
                 }
+                MotionEvent.ACTION_UP -> if (inlineDrag.isTap(event.rawX, event.rawY)) {
+                    (webViewRef?.tag as? SandboxWebTag)?.awaitingInput?.set(false)
+                }
                 MotionEvent.ACTION_MOVE -> {
                     // Decide in Compose's Initial pass. The chat can otherwise claim the move
                     // before AndroidView dispatches it. Chromium hit-tests its nested scrollers.
@@ -1127,13 +1148,13 @@ internal fun OpenUiHtmlSandbox(
         }
     }
 
-    fun newDocumentBridge(view: WebView): LuckyOpenUiBridge {
+    fun newDocumentBridge(view: WebView, tag: SandboxWebTag): LuckyOpenUiBridge {
         return LuckyOpenUiBridge(
             treeId = treeId,
             nodeId = nodeId,
             readState = { currentReadState(nodeId)?.takeIf { it.isNotBlank() } ?: currentInitialStateJson },
             writeState = { raw -> currentWriteState(nodeId, raw) },
-            canSendActionCheck = { currentCanSendAction },
+            canSendActionCheck = { currentCanSendAction && !tag.awaitingInput.get() },
             blockReason = { currentBlockReason },
             onAction = { action ->
                 val sent = currentOnAction(action)
@@ -1144,7 +1165,9 @@ internal fun OpenUiHtmlSandbox(
             touchCaptured = touchCaptured,
             onInvoke = { op, paramsJson, reply ->
                 val handler = currentOnInvoke
-                if (handler == null) {
+                if (tag.awaitingInput.get()) {
+                    reply(Result.failure(IllegalStateException("恢复页面不会自动执行操作")))
+                } else if (handler == null) {
                     reply(Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
                 } else {
                     handler(op, paramsJson, reply)
@@ -1159,11 +1182,13 @@ internal fun OpenUiHtmlSandbox(
 
     val shouldMountWebView = render && !streaming && active && !showFull
     // Retain a finished document across visibility changes, never across content or policy changes.
-    val prepared = remember(treeId, nodeId, source, baseUrl, themeTokens, allowExternalImages) {
-        mutableStateOf<String?>(null)
+    val policy = InlinePolicy(baseUrl, authBaseUrl, headers, allowExternalImages, themeTokens)
+    val prepared = remember(treeId, nodeId, source, policy, entry) {
+        val previous = entry?.parked?.tag as? SandboxWebTag
+        mutableStateOf(previous?.takeIf { it.policy == policy }?.document)
     }
     val document = prepared.value
-    var webViewMounted by remember(prepared) { mutableStateOf(false) }
+    var webViewMounted by remember(prepared) { mutableStateOf(shouldMountWebView && document != null) }
     LaunchedEffect(shouldMountWebView, prepared) {
         if (shouldMountWebView) {
             if (prepared.value == null) {
@@ -1180,7 +1205,7 @@ internal fun OpenUiHtmlSandbox(
             }
             webViewMounted = true
         } else if (webViewMounted) {
-            flushOpenUiWebViewState(webViewRef)
+            if (entry == null) flushOpenUiWebViewState(webViewRef)
             webViewMounted = false
         }
     }
@@ -1244,25 +1269,42 @@ internal fun OpenUiHtmlSandbox(
         ) {
             Text("互动内容生成中…", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
         }
-    } else if (!active && !webViewMounted) {
+    } else if (!active && (!webViewMounted || entry != null)) {
         Spacer(Modifier.fillMaxWidth().height(height))
-    } else if (webViewMounted && document != null) {
+    } else if (webViewMounted && document != null && !showFull) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(height),
         ) {
-            AndroidView(
+            OpenUiPageHost(
                 modifier = Modifier.fillMaxSize().motionEventSpy(observeInlineTouch),
                 factory = { context ->
-                    WebView(context).apply {
+                    val cached = entry?.session?.take(entry)
+                    val reuse = cached != null && (cached.tag as? SandboxWebTag)?.policy == policy
+                    if (!reuse) cached?.destroy()
+                    val page = if (reuse) {
+                        checkNotNull(cached)
+                    } else {
+                        entry?.let { it.session.createPage(context) } ?: WebView(context)
+                    }
+                    val tag = (page.tag as? SandboxWebTag) ?: SandboxWebTag(policy).also {
+                        page.tag = it
+                        it.awaitingInput.set(entry != null && !entry.session.firstLoad(entry.address))
+                        val route = it.route
+                        page.addJavascriptInterface(HtmlHeightBridge { px -> route.height?.invoke(px) }, "LuckyHtmlBridge")
+                        page.addJavascriptInterface(it.route, "LuckyOpenUiBridge")
+                    }
+                    if (reuse) tag.route.reattach()
+                    tag.route.height = { px -> currentOnHeight(px) }
+                    tag.route.current = newDocumentBridge(page, tag)
+                    page.apply {
                         configureSandboxWebView(
                             this,
                             zoomable = false,
                             touchCaptured = touchCaptured,
                             allowVerticalScroll = false,
                         )
-                        addJavascriptInterface(heightBridge, "LuckyHtmlBridge")
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                                 interceptSandboxResource(
@@ -1277,33 +1319,34 @@ internal fun OpenUiHtmlSandbox(
                                 handleSandboxUrlOverride(view, request, currentBase)
 
                             override fun onPageFinished(view: WebView, url: String) {
-                                val tag = view.tag as? SandboxWebTag
-                                if (tag != null) {
+                                if (!tag.pageLoaded) {
                                     tag.pageLoaded = true
                                     dispatchOpenUiPatch(view, tag, currentPatchJson)
+                                    entry?.restore(view, currentPatchJson)
+                                    entry?.loaded = true
                                     currentOnPageFinished()
                                 }
                             }
 
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-                                view.stopLoading()
+                                tag.pageLoaded = false
                                 currentOnCrash()
                                 return true
                             }
                         }
                         webViewRef = this
+                        onResume()
+                        if (reuse) {
+                            evaluateJavascript("window.__luckyResume && window.__luckyResume()", null)
+                            currentOnPageFinished()
+                        }
                     }
                 },
                 update = { view ->
-                    webViewRef = view
-                    view.onResume()
-                    view.visibility = android.view.View.VISIBLE
-                    val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
-                    val pendingPatch = currentPatchJson
+                    val tag = view.tag as SandboxWebTag
                     if (tag.document != document) {
                         touchCaptured.set(false)
-                        tag.bind(view, newDocumentBridge(view))
                         tag.document = document
                         tag.pageLoaded = false
                         tag.lastDispatchedPatch = null
@@ -1312,23 +1355,33 @@ internal fun OpenUiHtmlSandbox(
                         settleEpoch += 1
                         view.loadDataWithBaseURL(HTML_PREVIEW_ORIGIN, document, "text/html", null, null)
                     } else {
-                        dispatchOpenUiPatch(view, tag, pendingPatch)
+                        dispatchOpenUiPatch(view, tag, currentPatchJson)
                     }
                 },
                 onRelease = { view ->
+                    val tag = view.tag as SandboxWebTag
+                    tag.route.detach()
+                    tag.awaitingInput.set(true)
                     touchCaptured.set(false)
-                    (view.tag as? SandboxWebTag)?.bridge?.invalidateDocument()
                     currentOnInFlightChanged(0)
                     if (webViewRef === view) webViewRef = null
-                    view.stopLoading()
                     view.onPause()
-                    view.destroy()
+                    if (entry != null && tag.pageLoaded && !showFull && !crashed) {
+                        view.setOnTouchListener(null)
+                        view.webViewClient = ParkedPageClient(entry)
+                        entry.capture(view, tag.lastDispatchedPatch, tag.route)
+                        entry.session.park(entry, view)
+                    } else {
+                        view.stopLoading()
+                        view.destroy()
+                    }
                 },
             )
             HtmlFullscreenPillButton(
                 onClick = {
                     scope.launch {
                         flushOpenUiWebViewState(webViewRef)
+                        entry?.snapshot = null
                         showFull = true
                     }
                 },
