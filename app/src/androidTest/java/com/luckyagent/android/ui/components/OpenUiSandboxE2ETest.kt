@@ -33,6 +33,7 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiDelta
+import com.luckyagent.android.data.openui.OpenUiNode
 import com.luckyagent.android.data.openui.asOpenUiDelta
 import com.luckyagent.android.data.openui.htmlSource
 import com.luckyagent.android.data.openui.mergePatch
@@ -245,6 +246,133 @@ class OpenUiSandboxE2ETest {
             }
             assertEquals(0, probe.requestCount)
         }
+    }
+
+    @Test
+    fun bareWebWidgetClickUsesSameStructuredActionAndPermissionGate() {
+        // Exact shape of the observed generated card: no helper script or operation,
+        // just a bare onclick with widget_id/action_id/label (synthetic data only).
+        val html = """
+            <button id="legacy" onclick="this.dataset.result=String(sendAction({widget_id:'card',action_id:'choose',label:'Synthetic'}))">Select</button>
+            <button id="namespaced" onclick="this.dataset.result=String(window.LuckyOpenUi.sendAction({widget_id:'card',action_id:'canonical',label:'Canonical'}))">Canonical</button>
+            <button id="bad" onclick="this.dataset.result=String(sendAction('arbitrary free text'))">Invalid</button>
+            <button id="host" onclick="this.dataset.result=String(sendAction({widget_id:'card',action_id:'install',operation:'installToolDownload'}))">Host write</button>
+        """.trimIndent()
+        val actions = CopyOnWriteArrayList<OpenUiAction>()
+        val notices = CopyOnWriteArrayList<String>()
+        var historical by mutableStateOf(false)
+        var readOnly by mutableStateOf(false)
+        var inFlight by mutableStateOf(false)
+        var allowSubmit by mutableStateOf(true)
+        compose.setContent {
+            SandboxHost {
+                val tree = OpenUiDelta(
+                    treeId = "synthetic_action",
+                    state = "complete",
+                    nodes = listOf(OpenUiNode(id = "card", type = "WebWidget", props = buildJsonObject {
+                        put("html", html)
+                        put("allow_actions", !readOnly)
+                    })),
+                )
+                OpenUiTree(
+                    tree = tree, interactive = true, isHistoricalTurn = historical, inFlightAction = inFlight,
+                    onStructuredAction = { action ->
+                        if (allowSubmit) actions += action
+                        allowSubmit
+                    },
+                    onNotice = { notices += it },
+                )
+            }
+        }
+        fun click(id: String): String? =
+            javascript("document.getElementById('$id').click();document.getElementById('$id').dataset.result")
+        fun expectGate(allowed: Boolean) = compose.waitUntil(10_000) {
+            webView() != null && javascript("window.LuckyOpenUi.canSendAction()") == allowed.toString()
+        }
+        expectGate(true)
+        assertEquals("\"true\"", click("legacy"))
+        compose.waitUntil(5_000) { actions.size == 1 }
+        assertEquals("synthetic_action", actions[0].treeId)
+        assertEquals("card", actions[0].widgetId)
+        assertEquals("choose", actions[0].actionId)
+        assertEquals("Synthetic", actions[0].values["label"])
+        assertTrue(actions[0].operation.isBlank())
+        assertEquals("\"true\"", click("namespaced"))
+        compose.waitUntil(5_000) { actions.size == 2 }
+        assertEquals("canonical", actions[1].actionId)
+
+        assertEquals("\"false\"", click("bad"))
+        compose.waitUntil(5_000) { notices.any { it.contains("格式无效") } }
+        // Deterministic host write cannot fall through to a model turn; no host is bound here.
+        assertEquals("\"false\"", click("host"))
+        assertEquals(2, actions.size)
+
+        compose.runOnIdle { allowSubmit = false }
+        assertEquals("\"false\"", click("legacy"))
+        compose.waitUntil(5_000) { notices.any { it.contains("无法发给模型") } }
+        compose.runOnIdle { allowSubmit = true; inFlight = true }
+        expectGate(false)
+        assertEquals("\"false\"", click("legacy"))
+        compose.waitUntil(5_000) { notices.any { it.contains("正在发送") } }
+        compose.runOnIdle { inFlight = false; historical = true }
+        expectGate(false)
+        assertEquals("\"false\"", click("legacy"))
+        compose.waitUntil(5_000) { notices.any { it.contains("历史对话") } }
+        compose.runOnIdle { historical = false; readOnly = true }
+        expectGate(false)
+        assertEquals("\"false\"", click("legacy"))
+        compose.waitUntil(5_000) { notices.any { it.contains("只读") } }
+        assertEquals(2, actions.size)
+    }
+
+    @Test
+    fun bareDeterministicActionStillRequiresNativeApprovalAndCancellationDoesNotWrite() {
+        val html = """<button id="ask" onclick="this.dataset.result=String(sendAction({widget_id:'card',action_id:'share',operation:'createDeliverableLink',payload:{deliverable_id:'synthetic'}}))">Ask</button>"""
+        val tree = OpenUiDelta("approve_synthetic", "complete", listOf(
+            OpenUiNode(id = "card", type = "WebWidget", policy = "mutate",
+                props = buildJsonObject { put("html", html) }),
+        ))
+        val lifecycle = CopyOnWriteArrayList<String>()
+        val modelTurns = CopyOnWriteArrayList<OpenUiAction>()
+        compose.setContent {
+            SandboxHost {
+                val scope = rememberCoroutineScope()
+                OpenUiTree(
+                    tree = tree, interactive = true,
+                    onStructuredAction = { modelTurns += it; true },
+                    onOpenUiInvoke = { call ->
+                        scope.launch {
+                            lifecycle += "prompt:" + call.operation
+                            if (call.confirm("Synthetic change", call.paramsJson)) {
+                                lifecycle += "write"
+                                call.reply(Result.success("{}"))
+                            } else {
+                                lifecycle += "cancelled"
+                                call.reply(Result.failure(IllegalStateException("cancelled")))
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        compose.waitUntil(15_000) {
+            webView() != null && javascript("document.getElementById('ask')!==null && !!window.LuckyOpenUi") == "true"
+        }
+        fun click() {
+            assertEquals("\"true\"", javascript("document.getElementById('ask').click();document.getElementById('ask').dataset.result"))
+            compose.waitUntil(5_000) { compose.onNodeWithText("确认执行").isDisplayed() }
+        }
+        click()
+        assertEquals(listOf("prompt:createDeliverableLink"), lifecycle.toList())
+        compose.onNodeWithText("取消").performClick()
+        compose.waitUntil(5_000) { lifecycle.contains("cancelled") }
+        assertFalse(lifecycle.contains("write"))
+        click()
+        assertEquals(listOf("prompt:createDeliverableLink", "cancelled", "prompt:createDeliverableLink"), lifecycle.toList())
+        compose.onNodeWithText("确认执行").performClick()
+        compose.waitUntil(5_000) { lifecycle.contains("write") }
+        assertEquals(1, lifecycle.count { it == "write" })
+        assertTrue(modelTurns.isEmpty())
     }
 
     @Test

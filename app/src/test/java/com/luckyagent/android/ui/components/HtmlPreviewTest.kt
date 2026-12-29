@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.components
 
+import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.R
 import com.luckyagent.android.ui.theme.FONT_FAMILY_MONO
 import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
@@ -496,6 +497,10 @@ class HtmlPreviewTest {
 
         val shim = doc.head().selectFirst("script")!!.data()
         assertTrue(shim.contains("canSendAction"))
+        assertTrue(shim.contains("if(typeof window.sendAction==='undefined')"))
+        assertTrue(shim.contains("return window.LuckyOpenUi.sendAction(action);"))
+        val plainPreview = Jsoup.parse(htmlPreviewDocument(source, "", inline = true, enableOpenUiBridge = false))
+        assertFalse(plainPreview.select("script").any { it.data().contains("window.sendAction=function") })
         assertTrue(shim.contains("cloneJson"))
         assertTrue(shim.contains("__luckyOpenUiFlushState"))
         assertTrue(shim.contains("setTouchCapture"))
@@ -505,6 +510,25 @@ class HtmlPreviewTest {
         assertFalse(shim.contains("attributes:true"))
         assertFalse(shim.contains("characterData:true"))
         assertFalse(shim.contains("bottom+8"))
+    }
+
+    @Test fun malformedWidgetActionsAreRejectedWithVisibleFeedbackAndNeverDispatched() {
+        val notices = mutableListOf<String>()
+        val actions = mutableListOf<OpenUiAction>()
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t", nodeId = "widget", readState = { null }, writeState = { true },
+            canSendActionCheck = { true }, isMainThread = { true },
+            onNotice = { notices += it }, onAction = { actions += it; true },
+        )
+        for (invalid in listOf(null, "", "arbitrary free text", "[]")) {
+            assertFalse(bridge.sendAction(invalid))
+        }
+        assertEquals(4, notices.size)
+        assertTrue(notices.all { it.contains("格式无效") })
+        assertTrue(actions.isEmpty())
+        assertTrue(bridge.sendAction("""{"widget_id":"widget","action_id":"choose","label":"Synthetic"}"""))
+        assertEquals("choose", actions.single().actionId)
+        assertEquals("Synthetic", actions.single().values["label"])
     }
 
     @Test fun expiredActionCannotRunWhenMainResumesOrDuplicateARetry() {
