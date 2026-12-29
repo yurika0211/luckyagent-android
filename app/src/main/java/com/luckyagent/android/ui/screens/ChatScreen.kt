@@ -5710,7 +5710,7 @@ internal fun ModelSwitchSheet(
     val effortLabel = when {
         state.modelEffortLoading && effort == null -> "加载中…"
         effort == null -> "不可用"
-        effort != null && !effortSupported -> "暂不支持"
+        !effortSupported -> "暂不支持"
         effort?.effort.isNullOrBlank() || effort?.effort.equals("auto", ignoreCase = true) -> "自动"
         else -> effortTitle(effort?.effort.orEmpty())
     }

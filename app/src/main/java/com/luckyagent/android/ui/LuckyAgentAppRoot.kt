@@ -97,7 +97,7 @@ import com.luckyagent.android.ui.screens.computerNavDestinations
 import com.luckyagent.android.ui.screens.LocalSessionTools
 import com.luckyagent.android.ui.screens.SessionTool
 import com.luckyagent.android.ui.screens.SessionToolSheet
-import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Checklist
@@ -131,7 +131,7 @@ private val navItems = listOf(
     NavSpec(AppDestination.Cron, "定时", Icons.Outlined.Schedule),
     NavSpec(AppDestination.Gateways, "渠道", Icons.Outlined.Hub),
     NavSpec(AppDestination.Plugins, "插件", Icons.Outlined.Widgets),
-    NavSpec(AppDestination.Skills, "技能", Icons.Outlined.MenuBook),
+    NavSpec(AppDestination.Skills, "技能", Icons.AutoMirrored.Outlined.MenuBook),
     NavSpec(AppDestination.RuntimeConfig, "服务器配置", Icons.Outlined.Code),
     NavSpec(AppDestination.Settings, "基础设置", Icons.Outlined.Settings),
 )
