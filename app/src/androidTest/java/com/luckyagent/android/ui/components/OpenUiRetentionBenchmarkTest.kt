@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.components
 
+import android.content.Context
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
@@ -62,6 +63,26 @@ class OpenUiRetentionBenchmarkTest {
     private lateinit var session: OpenUiSession
     private val submissions = CopyOnWriteArrayList<String>()
     private var maxParked = 0
+    // Count actual constructor/destroy calls, independently of parent visibility and LRU size.
+    private var created = 0
+    private var destroyed = 0
+    private val live get() = created - destroyed
+    private var maxSettled = 0
+    private var peakLive = 0
+    private fun trackedPage(context: Context): WebView = object : WebView(context) {
+        private var retired = false
+        init {
+            created++
+            peakLive = maxOf(peakLive, live)
+        }
+        override fun destroy() {
+            check(!retired)
+            retired = true
+            super.destroy()
+            destroyed++
+        }
+    }
+
     private val viewsSeen = mutableSetOf<Int>()
     private val documentsSeen = mutableSetOf<String>()
     private val elapsed = mutableListOf<Long>()
@@ -78,7 +99,9 @@ class OpenUiRetentionBenchmarkTest {
             MaterialTheme {
                 val bubbles = rows()
                 val id = sessionId()
-                val current = rememberOpenUiSession(sessionId = id, connection = 1L, bubbles = bubbles)
+                val current = rememberOpenUiSession(
+                    sessionId = id, connection = 1L, bubbles = bubbles, createPage = ::trackedPage,
+                )
                 SideEffect { session = current }
                 val state = rememberLazyListState(initialFirstVisibleItemIndex = 6)
                 LazyColumn(
@@ -109,6 +132,7 @@ class OpenUiRetentionBenchmarkTest {
     private fun leaveCard() {
         compose.onNodeWithTag("history").performScrollToIndex(6)
         compose.waitUntil(5_000) { attached().isEmpty() }
+        compose.runOnIdle { assertEquals("A hidden page escaped the pool", session.parkedCount, live) }
     }
 
     @Test
@@ -145,6 +169,11 @@ class OpenUiRetentionBenchmarkTest {
             for (index in 12 until rows.size step 12) {
                 val fresh = visit(index)
                 assertTrue("Another message inherited the edit", !fresh.getBoolean("edited"))
+                // Each directly jumped row must already be retired, even if LazyColumn
+                // keeps the deactivated slot around for reuse.
+                compose.runOnIdle {
+                    assertEquals(minOf(index / 12, OpenUiSession.MAX_PARKED), session.parkedCount)
+                }
                 peakPss = maxOf(peakPss, Debug.getPss())
             }
             val restoreStart = SystemClock.elapsedRealtime()
@@ -159,6 +188,7 @@ class OpenUiRetentionBenchmarkTest {
                 "warmViews=$warmViews warmDocuments=$warmDocuments warmEdits=${warm.count { it.getBoolean("edited") }} " +
                 "sameHeap=${warm.count { it.optBoolean("heap") }} " +
                 "pressureReturnMs=${elapsed.last()} pressureEditedMs=$restoreMs maxParked=$maxParked " +
+                "created=$created destroyed=$destroyed maxSettled=$maxSettled peakLive=$peakLive " +
                 "viewsSeen=${viewsSeen.size} documentsSeen=${documentsSeen.size} " +
                 "appPssKiB(start/cold/warm/peakSample/end)=$startPss/$coldPss/$warmPss/$peakPss/$endPss " +
                 "frames=${sorted.size} droppedReports=$dropped p95FrameMs=$p95")
@@ -167,6 +197,9 @@ class OpenUiRetentionBenchmarkTest {
             assertEquals(1, warmDocuments)
             assertTrue(warm.all { it.getBoolean("edited") && it.getBoolean("heap") })
             assertTrue(maxParked in 1..OpenUiSession.MAX_PARKED)
+            // One card fits here. A jump may create the incoming page before retiring the old one.
+            assertTrue(maxSettled <= OpenUiSession.MAX_PARKED + 1)
+            assertTrue(peakLive <= OpenUiSession.MAX_PARKED + 2)
             assertTrue("Expected cold recovery after eviction", !afterPressure.getBoolean("heap"))
             assertTrue("Evicted page is still running", afterPressure.getString("boot") != cold.getString("boot"))
         } finally {
@@ -247,7 +280,10 @@ class OpenUiRetentionBenchmarkTest {
         val previous = session
         compose.runOnIdle { sessionId = "session-b" }
         compose.waitForIdle()
-        compose.runOnIdle { assertEquals(0, previous.parkedCount) }
+        compose.runOnIdle {
+            assertEquals(0, previous.parkedCount)
+            assertEquals(0, live)
+        }
         val switched = visit(0)
         assertTrue(switched.getString("boot") != original.getString("boot"))
         assertTrue(!switched.getBoolean("edited"))
@@ -258,6 +294,7 @@ class OpenUiRetentionBenchmarkTest {
         compose.waitForIdle()
         compose.runOnIdle {
             assertEquals(0, session.parkedCount)
+            assertEquals(0, live)
             rows = beforeDelete
         }
         val recreated = visit(0)
@@ -268,6 +305,7 @@ class OpenUiRetentionBenchmarkTest {
         compose.runOnIdle {
             session.trim()
             assertEquals(0, session.parkedCount)
+            assertEquals(0, live)
         }
         val trimmed = visit(0)
         assertTrue(trimmed.getString("boot") != recreated.getString("boot"))
@@ -291,9 +329,14 @@ class OpenUiRetentionBenchmarkTest {
         val instance = System.identityHashCode(attached().single())
         viewsSeen.add(instance)
         documentsSeen.add(document.getString("boot"))
-        val parked = compose.runOnIdle { session.parkedCount }
+        val parked = compose.runOnIdle {
+            maxSettled = maxOf(maxSettled, live)
+            assertEquals("Unaccounted page at row $index, created=$created destroyed=$destroyed",
+                session.parkedCount + 1, live)
+            session.parkedCount
+        }
         maxParked = maxOf(maxParked, parked)
-        Log.i(TAG, "row=$index readyMs=$ms view=$instance parked=$parked dom=$document")
+        Log.i(TAG, "row=$index readyMs=$ms view=$instance parked=$parked live=$live peak=$peakLive dom=$document")
         return document
     }
 

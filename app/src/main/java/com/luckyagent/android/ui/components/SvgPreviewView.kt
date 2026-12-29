@@ -11,7 +11,6 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -273,7 +272,7 @@ private fun SvgPage(
             parked.apply { onResume() }
         } else {
             parked?.destroy()
-            WebView(context).apply {
+            (cache?.let { it.session.createPage(context) } ?: WebView(context)).apply {
                 // A percentage height in the document requires an exact viewport.
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -342,15 +341,6 @@ private fun SvgPage(
     if (cache == null) {
         AndroidView(modifier = modifier, factory = create, update = updatePage, onRelease = release)
     } else {
-        AndroidView(
-            modifier = modifier,
-            factory = { context -> FrameLayout(context).apply { addView(create(context)) } },
-            update = { updatePage(it.getChildAt(0) as WebView) },
-            onRelease = { frame ->
-                val view = frame.getChildAt(0) as WebView
-                frame.removeView(view)
-                release(view)
-            },
-        )
+        OpenUiPageHost(modifier = modifier, factory = create, update = updatePage, onRelease = release)
     }
 }

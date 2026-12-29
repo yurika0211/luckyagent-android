@@ -6,7 +6,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Build
 import android.view.MotionEvent
-import android.widget.FrameLayout
 import android.view.ViewConfiguration
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -1278,15 +1277,17 @@ internal fun OpenUiHtmlSandbox(
                 .fillMaxWidth()
                 .height(height),
         ) {
-            // The AndroidView holder owns its child even after composition disposal.
-            // Detach explicitly before transferring the page to the session.
-            AndroidView(
+            OpenUiPageHost(
                 modifier = Modifier.fillMaxSize().motionEventSpy(observeInlineTouch),
                 factory = { context ->
                     val cached = entry?.session?.take(entry)
                     val reuse = cached != null && (cached.tag as? SandboxWebTag)?.policy == policy
                     if (!reuse) cached?.destroy()
-                    val page = if (reuse) checkNotNull(cached) else WebView(context)
+                    val page = if (reuse) {
+                        checkNotNull(cached)
+                    } else {
+                        entry?.let { it.session.createPage(context) } ?: WebView(context)
+                    }
                     val tag = (page.tag as? SandboxWebTag) ?: SandboxWebTag(policy).also {
                         page.tag = it
                         it.awaitingInput.set(entry != null && !entry.session.firstLoad(entry.address))
@@ -1340,10 +1341,8 @@ internal fun OpenUiHtmlSandbox(
                             currentOnPageFinished()
                         }
                     }
-                    FrameLayout(context).apply { addView(page, -1, -1) }
                 },
-                update = { frame ->
-                    val view = frame.getChildAt(0) as WebView
+                update = { view ->
                     val tag = view.tag as SandboxWebTag
                     if (tag.document != document) {
                         touchCaptured.set(false)
@@ -1358,10 +1357,8 @@ internal fun OpenUiHtmlSandbox(
                         dispatchOpenUiPatch(view, tag, currentPatchJson)
                     }
                 },
-                onRelease = { frame ->
-                    val view = frame.getChildAt(0) as WebView
+                onRelease = { view ->
                     val tag = view.tag as SandboxWebTag
-                    frame.removeView(view)
                     tag.route.detach()
                     tag.awaitingInput.set(true)
                     touchCaptured.set(false)

@@ -1,12 +1,72 @@
 package com.luckyagent.android.ui.components
 
+import android.content.Context
+import android.widget.FrameLayout
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.RenderProcessGoneDetail
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.serialization.json.JsonPrimitive
+
+// LazyColumn can deactivate a slot long before AndroidView receives onRelease.
+// Reuse the empty frame only. A page always goes back to its own entry immediately.
+private class PageFrame(context: Context) : FrameLayout(context) {
+    var owner: PageOwner? = null
+    var release: ((WebView) -> Unit)? = null
+
+    fun detachPage() {
+        val page = getChildAt(0) as? WebView ?: return
+        removeView(page)
+        owner?.frame = null
+        owner = null
+        val done = checkNotNull(release)
+        release = null
+        done(page)
+    }
+}
+
+private class PageOwner {
+    var frame: PageFrame? = null
+}
+
+@Composable
+internal fun OpenUiPageHost(
+    modifier: Modifier,
+    factory: (Context) -> WebView,
+    update: (WebView) -> Unit,
+    onRelease: (WebView) -> Unit,
+) {
+    val owner = remember { PageOwner() }
+    DisposableEffect(owner) {
+        onDispose {
+            owner.frame?.detachPage()
+            owner.frame = null
+        }
+    }
+    AndroidView(
+        modifier = modifier,
+        factory = ::PageFrame,
+        onReset = { it.detachPage() },
+        onRelease = { it.detachPage() },
+        update = { frame ->
+            if (frame.owner !== owner) frame.detachPage()
+            owner.frame = frame
+            frame.owner = owner
+            frame.release = onRelease
+            val page = frame.getChildAt(0) as? WebView ?: factory(frame.context).also {
+                frame.addView(it, -1, -1)
+            }
+            update(page)
+        },
+    )
+}
 
 /**
  * addJavascriptInterface only takes effect on navigation. Keep the JS object stable

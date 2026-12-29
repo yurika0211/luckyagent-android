@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.components
 
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.res.Configuration
 import android.webkit.WebView
 import androidx.compose.runtime.Composable
@@ -54,7 +55,9 @@ internal class OpenUiEntry(
 }
 
 /** Owned by one chat composition. All mutations (including WebView callbacks) run on main. */
-internal class OpenUiSession : ComponentCallbacks2 {
+internal class OpenUiSession(
+    val createPage: (Context) -> WebView = ::WebView,
+) : ComponentCallbacks2 {
     private val entries = LinkedHashMap<OpenUiAddress, OpenUiEntry>(16, 0.75f, true)
     private val parked = LinkedHashSet<OpenUiEntry>()
     // Record attempts before navigation (a script can run before onPageFinished).
@@ -157,9 +160,10 @@ internal fun rememberOpenUiSession(
     sessionId: String,
     connection: Long,
     bubbles: List<ChatBubble>,
+    createPage: (Context) -> WebView = ::WebView,
 ): OpenUiSession {
     val context = LocalContext.current.applicationContext
-    val session = remember(sessionId, connection, context) { OpenUiSession() }
+    val session = remember(sessionId, connection, context) { OpenUiSession(createPage) }
     DisposableEffect(session) {
         context.registerComponentCallbacks(session)
         onDispose {
