@@ -343,7 +343,7 @@ internal fun OpenUiTree(
                     }
                     val actionsWaiting = tree.state == "waiting_input" && node.type == "Actions"
                     val body: @Composable () -> Unit = {
-                        CompositionLocalProvider(LocalOpenUiNativeState provides entry?.native) {
+                        CompositionLocalProvider(LocalOpenUiEntry provides entry) {
                             OpenUiNodeView(
                                 entry = entry,
                                 treeId = tree.treeId,
@@ -476,7 +476,7 @@ private fun OpenUiNodeView(
                 )
             }
             val cachedHeightDp = remember(svgKey, active) { LazyUiHeightCache.get(svgKey) }
-            val state = LocalOpenUiNativeState.current
+            val state = LocalOpenUiEntry.current?.native
             var document by remember(state, markup) { mutableStateOf(state?.svg?.get()) }
             var parsed by remember(state, markup) { mutableStateOf(document != null) }
             LaunchedEffect(state, markup, active) {
@@ -658,7 +658,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
     Box(
         Modifier
             .fillMaxWidth()
-            .horizontalScroll(LocalOpenUiNativeState.current?.tableScroll ?: rememberScrollState()),
+            .horizontalScroll(LocalOpenUiEntry.current?.native?.tableScroll ?: rememberScrollState()),
     ) {
         Column(Modifier.width(totalWidthDp)) {
             grid.forEachIndexed { row, cells ->

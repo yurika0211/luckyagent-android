@@ -1295,6 +1295,7 @@ internal fun OpenUiHtmlSandbox(
                         page.addJavascriptInterface(HtmlHeightBridge { px -> route.height?.invoke(px) }, "LuckyHtmlBridge")
                         page.addJavascriptInterface(it.route, "LuckyOpenUiBridge")
                     }
+                    if (reuse) tag.route.reattach()
                     tag.route.height = { px -> currentOnHeight(px) }
                     tag.route.current = newDocumentBridge(page, tag)
                     page.apply {
@@ -1368,7 +1369,7 @@ internal fun OpenUiHtmlSandbox(
                     if (entry != null && tag.pageLoaded && !showFull && !crashed) {
                         view.setOnTouchListener(null)
                         view.webViewClient = ParkedPageClient(entry)
-                        entry.capture(view, tag.lastDispatchedPatch)
+                        entry.capture(view, tag.lastDispatchedPatch, tag.route)
                         entry.session.park(entry, view)
                     } else {
                         view.stopLoading()

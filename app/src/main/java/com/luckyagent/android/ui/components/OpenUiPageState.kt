@@ -1,6 +1,8 @@
 package com.luckyagent.android.ui.components
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.widget.FrameLayout
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -14,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.concurrent.atomic.AtomicReference
 
 // LazyColumn can deactivate a slot long before AndroidView receives onRelease.
 // Reuse the empty frame only. A page always goes back to its own entry immediately.
@@ -84,6 +87,30 @@ internal class InlinePageBridge {
         current?.invoke(id, op, params)
     }
 
+    // A renderer may only request eviction of its own current parked generation.
+    // Never expose a session lookup or a way to affect an attached page.
+    private class Lease(val ticket: String, val release: () -> Unit)
+    private val parked = AtomicReference<Lease?>()
+
+    fun watchParked(entry: OpenUiEntry, view: WebView, ticket: Long) {
+        parked.set(Lease(ticket.toString()) {
+            if (entry.generation == ticket && entry.parked === view) {
+                entry.session.take(entry)?.destroy()
+            }
+        })
+    }
+
+    fun reattach() {
+        parked.set(null)
+    }
+
+    @JavascriptInterface
+    fun discardParked(ticket: String?) {
+        val lease = parked.get() ?: return
+        if (lease.ticket != ticket || !parked.compareAndSet(lease, null)) return
+        Handler(Looper.getMainLooper()).post { lease.release() }
+    }
+
     fun detach() {
         current?.invalidateDocument()
         current = null
@@ -103,11 +130,12 @@ internal class ParkedPageClient(private val entry: OpenUiEntry) : WebViewClient(
     }
 }
 
-internal fun OpenUiEntry.capture(view: WebView, patch: String?) {
+internal fun OpenUiEntry.capture(view: WebView, patch: String?, route: InlinePageBridge) {
     val ticket = ++generation
     snapshot = null
     snapshotPatch = patch
-    view.evaluateJavascript("window.__luckyPark && window.__luckyPark()") { json ->
+    route.watchParked(this, view, ticket)
+    view.evaluateJavascript("window.__luckyPark && window.__luckyPark('$ticket')") { json ->
         if (ticket == generation && json != null && json.startsWith("[") && json.length <= 16_384) {
             snapshot = json
         }
@@ -124,27 +152,81 @@ internal fun OpenUiEntry.restore(view: WebView, patch: String?) {
 // pause JavaScript. Do not use WebView.pauseTimers(), which affects every WebView.
 internal val OPEN_UI_PAGE_STATE = """
     (function () {
-        let parked = false;
+        // Only retain callbacks whose timers actually fired while detached.
+        // Keep native timer IDs so clearTimeout and clearInterval stay interchangeable.
+        const limit = 32, lifetime = 30000, batch = 4;
         const delayed = new Map();
         const timeout = window.setTimeout.bind(window);
         const interval = window.setInterval.bind(window);
         const clear = window.clearTimeout.bind(window);
+        let parked = false, expired = false, ticket, deadline = 0;
+        let drainId = null, expiryId = null;
+        function cancelExpiry() {
+            if (expiryId !== null) clear(expiryId);
+            expiryId = null;
+            if (!delayed.size) deadline = 0;
+        }
+        function expire() {
+            if (!parked || expired || !delayed.size) return;
+            expired = true;
+            delayed.clear();
+            cancelExpiry();
+            const bridge = window.LuckyOpenUiBridge;
+            if (bridge && bridge.discardParked) bridge.discardParked(ticket);
+        }
+        function armExpiry() {
+            if (!delayed.size || expiryId !== null) return;
+            if (!deadline) deadline = Date.now() + lifetime;
+            const wait = deadline - Date.now();
+            if (wait <= 0) return expire();
+            const id = timeout(() => { if (expiryId === id) expire(); }, wait);
+            expiryId = id;
+        }
+        function drain(delay) {
+            if (parked || expired || !delayed.size || drainId !== null) return;
+            const id = timeout(() => {
+                if (drainId !== id) return;
+                drainId = null;
+                try {
+                    for (let n=0; n<batch && !parked && delayed.size; n++) {
+                        const [key, run] = delayed.entries().next().value;
+                        delayed.delete(key);
+                        if (!delayed.size) deadline = 0;
+                        run();
+                    }
+                } finally {
+                    // A callback can cancel another, throw, or park this page again.
+                    drain(16);
+                }
+            }, delay);
+            drainId = id;
+        }
         window.setTimeout = function (fn, delay, ...args) {
             if (typeof fn !== 'function') return timeout(fn, delay, ...args);
-            const run = () => fn.apply(window, args);
-            const id = timeout(() => parked ? delayed.set(id, run) : run(), delay);
+            const id = timeout(() => {
+                if (!parked) return fn.apply(window, args);
+                if (expired) return;
+                if (delayed.size >= limit) return expire();
+                delayed.set(id, () => fn.apply(window, args));
+                armExpiry();
+            }, delay);
             return id;
         };
         window.setInterval = function (fn, delay, ...args) {
             if (typeof fn !== 'function') return interval(fn, delay, ...args);
             return interval(() => { if (!parked) fn.apply(window, args); }, delay);
         };
-        window.clearInterval = window.clearTimeout = id => { delayed.delete(id); clear(id); };
+        window.clearInterval = window.clearTimeout = id => {
+            const key = Number(id) | 0;
+            if (delayed.delete(key) && !delayed.size) cancelExpiry();
+            clear(key);
+        };
         window.__luckyResume = function () {
+            if (deadline && Date.now() >= deadline) expire();
+            cancelExpiry();
             parked = false;
-            delayed.forEach((run, id) => timeout(() => {
-                if (!parked && delayed.delete(id)) run();
-            }, 0));
+            expired = false;
+            drain(0);
         };
         function eligible(el) {
             return el.matches('details,select,textarea,input') &&
@@ -152,8 +234,12 @@ internal val OPEN_UI_PAGE_STATE = """
                 !el.closest('[autocomplete="off"],[autocomplete*="password"],[autocomplete="one-time-code"]');
         }
         function key(el) { return [el.localName, el.id, el.name, el.type].join('|'); }
-        window.__luckyPark = function () {
+        window.__luckyPark = function (generation) {
             parked = true;
+            ticket = generation;
+            if (drainId !== null) clear(drainId);
+            drainId = null;
+            armExpiry();
             // Release widgets waiting on a host promise, including writes without timeouts.
             if (window.__luckyRetireInvokes) window.__luckyRetireInvokes();
             const rows = [document.documentElement.hasAttribute('data-lucky-diff-original')];

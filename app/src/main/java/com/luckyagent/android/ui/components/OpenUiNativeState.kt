@@ -8,7 +8,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.luckyagent.android.data.openui.OpenUiTableSortMode
 import java.lang.ref.WeakReference
 
-internal val LocalOpenUiNativeState = staticCompositionLocalOf<OpenUiNativeState?> { null }
+internal val LocalOpenUiEntry = staticCompositionLocalOf<OpenUiEntry?> { null }
 
 /**
  * Presentation only, owned by a single version of a node in the chat session.
@@ -42,4 +42,4 @@ internal class OpenUiNativeState {
 
 @Composable
 internal fun rememberOpenUiNativeState(nodeId: String): OpenUiNativeState =
-    LocalOpenUiNativeState.current ?: remember(nodeId) { OpenUiNativeState() }
+    LocalOpenUiEntry.current?.native ?: remember(nodeId) { OpenUiNativeState() }

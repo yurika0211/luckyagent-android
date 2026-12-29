@@ -314,6 +314,83 @@ class OpenUiRetentionBenchmarkTest {
         assertEquals(listOf("choose"), submissions.toList())
     }
 
+    @Test
+    fun excessOffscreenTimersReleaseOnlyTheirPageAndRestoreWithoutReplaying() {
+        val rows = history()
+        showChat({ rows })
+        val before = visit(0)
+        assertEquals("true", js(EDIT))
+        awaitEdited()
+        leaveCard()
+        val tree = checkNotNull(rows.first().openUi)
+        val entry = compose.runOnIdle {
+            session.entry(OpenUiAddress(rows.first().id, tree.treeId, "card"), tree.nodes.single())
+        }
+        compose.waitUntil(5_000) { compose.runOnIdle { entry.snapshot != null } }
+        val page = compose.runOnIdle { checkNotNull(entry.parked) }
+        assertEquals("true", evaluate(page, """
+            window.LuckyOpenUiBridge.discardParked("old-ticket");
+            window.ran=0;
+            for (let i=0; i<256; i++) {
+                setTimeout(() => {
+                    window.ran++;
+                    window.LuckyOpenUi.sendAction({widget_id:'card',action_id:'delayed'});
+                }, 0);
+            }
+            true
+        """.trimIndent()))
+        compose.waitUntil(15_000) { compose.runOnIdle { live == 0 } }
+        compose.runOnIdle {
+            assertEquals(0, session.parkedCount)
+            assertTrue(entry.snapshot != null)
+        }
+        val restored = visit(0)
+        assertTrue(restored.getString("boot") != before.getString("boot"))
+        awaitEdited()
+        assertEquals("false", js("window.LuckyOpenUi.canSendAction()"))
+        assertEquals("true", js("typeof window.ran === 'undefined'"))
+        assertTrue(submissions.isEmpty())
+    }
+
+    @Test
+    fun parkedTimersDrainAcrossTurnsWithoutReplayingCancelledOrAutomaticActions() {
+        val rows = history()
+        showChat({ rows })
+        val original = visit(0)
+        leaveCard()
+        val tree = checkNotNull(rows.first().openUi)
+        val entry = compose.runOnIdle {
+            session.entry(OpenUiAddress(rows.first().id, tree.treeId, "card"), tree.nodes.single())
+        }
+        val parked = compose.runOnIdle { checkNotNull(entry.parked) }
+        assertEquals("true", evaluate(parked, """
+            window.ran=[]; window.firstTurn=-1;
+            window.ids=Array.from({length:12}, (_,n) => setTimeout(i=>{
+                window.ran.push(i);
+                if (i===0) {
+                    Promise.resolve().then(()=>window.firstTurn=window.ran.length);
+                    clearTimeout(window.ids[9]);
+                    window.LuckyOpenUi.sendAction({widget_id:'card',action_id:'delayed'});
+                }
+            },0,n));
+            clearInterval(window.ids[1]);
+            true
+        """.trimIndent()))
+        SystemClock.sleep(350)
+        assertEquals("[]", evaluate(parked, "window.ran"))
+        val returned = visit(0)
+        assertEquals(original.getString("boot"), returned.getString("boot"))
+        compose.waitUntil(5_000) { js("window.ran.length") == "10" }
+        assertEquals("[0,2,3,4,5,6,7,8,10,11]", js("window.ran"))
+        assertTrue(js("window.firstTurn")!!.toInt() in 1..4)
+        leaveCard()
+        val oldTicket = compose.runOnIdle { entry.generation - 1 }
+        evaluate(parked, "window.LuckyOpenUiBridge.discardParked('$oldTicket')")
+        assertEquals(original.getString("boot"), visit(0).getString("boot"))
+        assertEquals("10", js("window.ran.length"))
+        assertTrue(submissions.isEmpty())
+    }
+
     // Includes Compose scroll/settle and the first successful DOM query, not just JS execution.
     private fun visit(index: Int): JSONObject {
         val start = SystemClock.elapsedRealtime()
