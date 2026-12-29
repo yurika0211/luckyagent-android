@@ -338,6 +338,8 @@ import com.luckyagent.android.ui.util.canDownloadAttachment
 import com.luckyagent.android.ui.util.composerDownloadCaption
 import com.luckyagent.android.ui.components.HtmlPreviewDialog
 import com.luckyagent.android.ui.components.InAppBrowser
+import com.luckyagent.android.ui.components.BrowserWorkspace
+import com.luckyagent.android.ui.components.rememberBrowserTabs
 import com.luckyagent.android.ui.components.chatLinkOpener
 import com.luckyagent.android.ui.components.isHtmlAttachment
 import com.luckyagent.android.ui.util.quoteRoleLabel
@@ -1619,6 +1621,8 @@ private fun ChatConversation(
 ) {
     val palette = CloverTheme.colors
     val context = LocalContext.current
+    val browserTabs = rememberBrowserTabs(state.taskConnection)
+    BrowserWorkspace(browserTabs, visible && !trial.enabled)
     var browserUrl by remember { mutableStateOf<String?>(null) }
     DisposableEffect(Unit) {
         chatLinkOpener = { browserUrl = it }
@@ -1945,6 +1949,7 @@ private fun ChatConversation(
                 selectedSearchRowKey = null
             },
             onSearchStep = stepSessionSearch,
+            onOpenBrowser = browserTabs::create,
         )
         ConversationDeliveryCards(state, vm)
         val proactiveBanner = state.proactiveBanners.firstOrNull()
@@ -2938,23 +2943,10 @@ internal fun ChatTopBar(
     searchTab: com.luckyagent.android.ui.util.SessionSearchTab = com.luckyagent.android.ui.util.SessionSearchTab.Messages,
     onSearchTab: (com.luckyagent.android.ui.util.SessionSearchTab) -> Unit = {},
     onSearchStep: (Int) -> Unit = {},
+    onOpenBrowser: () -> Unit = {},
 ) {
     val palette = CloverTheme.colors
     var moreExpanded by rememberSaveable { mutableStateOf(false) }
-    var browserOpen by rememberSaveable { mutableStateOf(false) }
-    var browserDraft by rememberSaveable { mutableStateOf("") }
-    var browserError by remember { mutableStateOf<String?>(null) }
-    val browserContext = LocalContext.current
-    fun submitBrowser() {
-        val page = com.luckyagent.android.ui.components.typedBrowserUrl(browserDraft)
-        if (page == null) {
-            browserError = "这不是一个网页地址"
-        } else if (com.luckyagent.android.ui.components.openSystemBrowser(browserContext, page)) {
-            browserOpen = false
-        } else {
-            browserError = "没有可以打开网页的浏览器"
-        }
-    }
     val openNavigation = LocalOpenNavigationDrawer.current
     val hasWallpaper = state.settings.chatBackgroundFile.isNotBlank()
     Column(
@@ -3038,9 +3030,7 @@ internal fun ChatTopBar(
                     }
                     ChatMenuItem("打开网页", Icons.Outlined.Language) {
                         moreExpanded = false
-                        browserDraft = ""
-                        browserError = null
-                        browserOpen = true
+                        onOpenBrowser()
                     }
                     ChatMenuItem("新建会话", Icons.Outlined.Add) {
                         moreExpanded = false
@@ -3069,38 +3059,6 @@ internal fun ChatTopBar(
             }
         }
         if (!hasWallpaper) HorizontalDivider(color = palette.border.copy(alpha = .55f))
-    }
-    if (browserOpen) {
-        AlertDialog(
-            onDismissRequest = { browserOpen = false },
-            title = { Text("打开网页") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = browserDraft,
-                        onValueChange = {
-                            browserDraft = it
-                            browserError = null
-                        },
-                        singleLine = true,
-                        label = { Text("网址") },
-                        isError = browserError != null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { submitBrowser() }),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    browserError?.let {
-                        Text(it, color = palette.danger, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { submitBrowser() }) { Text("打开") }
-            },
-            dismissButton = {
-                TextButton(onClick = { browserOpen = false }) { Text("取消") }
-            },
-        )
     }
 }
 
