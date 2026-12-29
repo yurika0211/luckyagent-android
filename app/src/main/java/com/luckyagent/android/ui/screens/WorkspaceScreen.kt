@@ -27,12 +27,16 @@ import com.luckyagent.android.data.api.executionSession
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
+import com.luckyagent.android.ui.traceAttempt
+import com.luckyagent.android.ui.traceSuccess
 import com.luckyagent.android.ui.components.LocalPageSwitch
 import com.luckyagent.android.ui.components.ScreenHeader
 
 // TasksScreen owns its detail visit, including the Compose fallback.
 // Do not replace a config editor while it owns an unsaved draft.
 internal fun AppUiState.requiresNativeWorkspace(): Boolean = when (destination) {
+    // The optional legacy renderer supports only a binary success/failure flag.
+    AppDestination.Trajectory -> trajectory?.tools?.any { it.traceAttempt().traceSuccess == null } == true
     AppDestination.Tasks -> selectedTaskId != null
     AppDestination.Background -> selectedBackgroundTask != null && backgroundDetailSnapshot(this) == null
     AppDestination.RuntimeConfig -> runtimeConfigSaving || runtimeConfigDraft != runtimeConfig?.config
@@ -42,7 +46,7 @@ internal fun AppUiState.requiresNativeWorkspace(): Boolean = when (destination) 
 internal fun AppUiState.workspaceSnapshot(): Map<String, Any>? = when (destination) {
     AppDestination.Tasks -> if (selectedTaskId == null) workSnapshot(this) else null
     AppDestination.Background -> if (selectedBackgroundTask == null) workSnapshot(this) else backgroundDetailSnapshot(this)
-    AppDestination.Memory, AppDestination.Trajectory -> insightSnapshot(this)
+    AppDestination.Memory, AppDestination.Trajectory -> if (requiresNativeWorkspace()) null else insightSnapshot(this)
     AppDestination.Settings -> preferencesSnapshot(this)
     AppDestination.RuntimeConfig -> if (requiresNativeWorkspace()) null else editorSnapshot(this)
     AppDestination.Cron, AppDestination.Gateways, AppDestination.Skills, AppDestination.Plugins ->

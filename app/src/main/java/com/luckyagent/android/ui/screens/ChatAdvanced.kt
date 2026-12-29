@@ -223,6 +223,7 @@ internal fun flutterProcessDetail(
                 }).take(200),
                 "state" to when {
                     it.role != "tool" -> ""
+                    it.toolAttempt?.queued == true -> it.toolAttempt.preparationLabel
                     it.toolSuccess == false -> "失败"
                     it.toolDone -> "完成"
                     else -> "运行中"

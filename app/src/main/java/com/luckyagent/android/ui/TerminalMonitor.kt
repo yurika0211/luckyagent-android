@@ -18,7 +18,7 @@ internal fun rejectedToolOutput(output: String): Boolean {
 // Build a local OpenUI card from the real start receipt on both live and
 // history paths. No generated HTML or log data enters the model transcript.
 internal fun ChatBubble.terminalMonitor(allowCancel: Boolean = true): ChatBubble? {
-    if (role != "tool" || toolName != "terminal" || !toolDone || toolSuccess == false) return null
+    if (role != "tool" || toolName != "terminal" || !toolDone || toolSuccess == false || toolAttempt?.queued == true) return null
     val task = startedTerminal.matchEntire(toolOutput?.trim() ?: return null)?.groupValues?.get(1) ?: return null
     val args = runCatching { Json.parseToJsonElement(toolArgs.orEmpty()) as? JsonObject }.getOrNull()
     val background = args?.get("background") as? JsonPrimitive ?: return null

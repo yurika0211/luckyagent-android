@@ -274,7 +274,7 @@ internal fun normalizeAutoSessionTitle(raw: String): String? {
     return "$type(android): $summary".take(80).trimEnd()
 }
 
-enum class ProgressStatus { Active, Complete, Failed }
+enum class ProgressStatus { Active, Complete, Failed, NotExecuted }
 
 data class ChatProgressStep(
     val id: String,
@@ -296,6 +296,7 @@ data class ChatBubble(
     val toolOutput: String? = null,
     val toolDone: Boolean = false,
     val toolSuccess: Boolean? = null,
+    val toolAttempt: ToolAttempt? = null,
     val stepId: String? = null,
     val reasoningRound: Int? = null,
     val reasoningHasContent: Boolean = false,
@@ -1243,8 +1244,8 @@ class AppViewModel(
                             refreshSessions()
                             if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) refreshContextInspect()
                         }
-                        "tool_call", "tool" -> if (foreground) handleToolCall(env.data)
-                        "tool_result" -> if (foreground) handleToolResult(env.data)
+                        "tool_call", "tool" -> if (foreground) handleToolCall(env.runId, env.data)
+                        "tool_result" -> if (foreground) handleToolResult(env.runId, env.data)
                         "approval", "approval_required" -> handleApprovalEvent(event)
                         "approval_resolved" -> handleApprovalResolved(event)
                         "error" -> {
@@ -2308,7 +2309,7 @@ class AppViewModel(
         return historyMessageCount.coerceAtLeast(historyStartIndex + historyMessages.size)
     }
 
-    private fun handleToolCall(data: kotlinx.serialization.json.JsonElement?) {
+    private fun handleToolCall(runId: String?, data: kotlinx.serialization.json.JsonElement?) {
         foldAssistantRound()
         val name = extractToolName(data) ?: "tool"
         // The tree reaches the client as `ui_delta`; showing the raw call would
@@ -2316,9 +2317,9 @@ class AppViewModel(
         if (name == "present_ui") return
         val stepId = extractField(data, "step_id").orEmpty()
         val args = extractToolArgs(data)
-        val stepKey = "$currentTurnId:$stepId"
+        val stepKey = toolStepKey(currentTurnId, runId, stepId, extractField(data, "tool_call_id"))
         val id = when {
-            stepId.isNotBlank() -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
+            stepKey != null -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
             else -> "tool-$currentTurnId-${System.currentTimeMillis()}"
         }
         upsertToolBubble(
@@ -2333,7 +2334,7 @@ class AppViewModel(
         _ui.update { it.copy(activityLine = "正在使用$name") }
     }
 
-    private fun handleToolResult(data: kotlinx.serialization.json.JsonElement?) {
+    private fun handleToolResult(runId: String?, data: kotlinx.serialization.json.JsonElement?) {
         val name = extractToolName(data) ?: "tool"
         // Its acknowledgement is a rendering instruction, not a result to read.
         if (name == "present_ui") return
@@ -2355,22 +2356,16 @@ class AppViewModel(
             ?: extractField(data, "display")
             ?: extractText(data)
             ?: "")
-        val success = if (rejectedToolOutput(output)) false else when (val raw = (data as? JsonObject)?.get("success")) {
-            is JsonPrimitive -> when {
-                raw.isString -> raw.contentOrNull?.toBooleanStrictOrNull() ?: true
-                else -> runCatching { raw.content.toBooleanStrict() }.getOrElse {
-                    raw.contentOrNull?.toBooleanStrictOrNull() ?: true
-                }
-            }
-            else -> true
-        }
-        val attachments = distinctMedia(extractAttachments(data))
-        val stepKey = "$currentTurnId:$stepId"
-        val id = when {
-            stepId.isNotBlank() -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
+        val attempt = liveToolAttempt(runId, data)
+        val success = attempt.liveSuccess(data, output)
+        val attachments = if (attempt.queued) emptyList() else distinctMedia(extractAttachments(data))
+        val stepKey = toolStepKey(currentTurnId, runId, stepId, extractField(data, "tool_call_id"))
+        val originalId = when {
+            stepKey != null -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
             else -> _ui.value.bubbles.lastOrNull { it.role == "tool" && it.toolName == name && !it.toolDone }?.id
                 ?: "tool-${System.currentTimeMillis()}"
         }
+        val id = _ui.value.bubbles.toolResultId(originalId, attempt)
         upsertToolBubble(
             id = id,
             name = name,
@@ -2378,17 +2373,30 @@ class AppViewModel(
             done = true,
             success = success,
             output = output,
+            attempt = attempt,
             attachments = attachments,
         )
         upsertProgress(
             ChatProgressStep(
                 id = "tool-$id",
-                label = if (success) "$name finished" else "$name failed",
-                status = if (success) ProgressStatus.Complete else ProgressStatus.Failed,
+                label = when (success) {
+                    true -> "$name finished"
+                    false -> "$name failed"
+                    null -> "$name · ${attempt.preparationLabel}"
+                },
+                status = when (success) {
+                    true -> ProgressStatus.Complete
+                    false -> ProgressStatus.Failed
+                    null -> ProgressStatus.NotExecuted
+                },
             ),
         )
         _ui.update {
-            it.copy(activityLine = if (success) "已完成$name" else "${name}失败。回到聊天后重试这一条。")
+            it.copy(activityLine = when (success) {
+                true -> "已完成$name"
+                false -> "${name}失败。回到聊天后重试这一条。"
+                null -> "$name · ${attempt.preparationLabel}"
+            })
         }
     }
 
@@ -2540,6 +2548,7 @@ class AppViewModel(
         done: Boolean,
         success: Boolean?,
         output: String?,
+        attempt: ToolAttempt? = null,
         attachments: List<ChatMedia> = emptyList(),
     ) {
         val safeArgs = args
@@ -2550,20 +2559,23 @@ class AppViewModel(
             val idx = list.indexOfLast { it.id == id }
             if (idx >= 0) {
                 val old = list[idx]
+                val result = attempt ?: old.toolAttempt
                 list[idx] = old.copy(
                     role = "tool",
+                    toolAttempt = result,
                     toolName = name,
                     toolArgs = safeArgs?.takeIf { it.isNotBlank() } ?: old.toolArgs,
                     toolOutput = safeOutput?.takeIf { it.isNotBlank() } ?: old.toolOutput,
                     toolDone = done || old.toolDone,
-                    toolSuccess = success ?: old.toolSuccess,
+                    toolSuccess = if (done) success else old.toolSuccess,
                     attachments = if (safeAttachments.isNotEmpty()) safeAttachments else old.attachments,
                     content = buildToolContent(
                         name = name,
                         args = safeArgs?.takeIf { it.isNotBlank() } ?: old.toolArgs,
                         output = safeOutput?.takeIf { it.isNotBlank() } ?: old.toolOutput,
                         done = done || old.toolDone,
-                        success = success ?: old.toolSuccess,
+                        success = if (done) success else old.toolSuccess,
+                        preparation = result?.preparationLabel,
                     ),
                     searchText = null,
                     stepId = old.stepId,
@@ -2573,7 +2585,8 @@ class AppViewModel(
                     ChatBubble(
                         id = id,
                         role = "tool",
-                        content = buildToolContent(name, safeArgs, safeOutput, done, success),
+                        content = buildToolContent(name, safeArgs, safeOutput, done, success, attempt?.preparationLabel),
+                        toolAttempt = attempt,
                         toolName = name,
                         toolArgs = safeArgs,
                         toolOutput = safeOutput,
@@ -2584,6 +2597,7 @@ class AppViewModel(
                     ),
                 )
             }
+            if (done) list.annotateQueuedTools(currentTurnOnly = true)
             if (done && name == "terminal") {
                 list.firstOrNull { it.id == id }?.terminalMonitor()?.let { card ->
                     if (list.none { it.id == card.id }) list.insertBeforeStreamingAnswer(card)
