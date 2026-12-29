@@ -1,16 +1,11 @@
 package com.luckyagent.android.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,22 +24,32 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -63,6 +68,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.InstalledPlugin
 import com.luckyagent.android.ui.AppUiState
@@ -71,16 +77,17 @@ import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.components.DetailDisclosure
 import com.luckyagent.android.ui.components.EmptyState
-import com.luckyagent.android.ui.components.MetaChip
+import com.luckyagent.android.ui.components.LocalHasWallpaper
+import com.luckyagent.android.ui.components.LocalSurfaceOpacity
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.effectiveCardAlpha
 import com.luckyagent.android.ui.components.rememberCloverHaptics
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.tabularDigits
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
     val colors = CloverTheme.colors
@@ -88,6 +95,7 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
     var query by rememberSaveable(state.settings.apiBase) { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("全部") }
     var dialog by rememberSaveable(state.settings.apiBase) { mutableStateOf<String?>(null) }
+    var detailName by remember(state.taskConnection) { mutableStateOf<String?>(null) }
     var selectedName by rememberSaveable { mutableStateOf("") }
     var dialogChangeCount by rememberSaveable { mutableStateOf(0) }
     val busy = manager.operation != null
@@ -118,11 +126,11 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
         if (manager.changeCount > dialogChangeCount) dialog = null
     }
 
-    Column(Modifier.fillMaxSize()) {
+    val alpha = effectiveCardAlpha(LocalHasWallpaper.current, LocalSurfaceOpacity.current.card)
+    Column(Modifier.fillMaxSize().background(CloverTheme.colors.bg.copy(alpha = alpha))) {
         ScreenHeader(
             eyebrow = "扩展插件",
             title = appDestinationTitle(com.luckyagent.android.ui.AppDestination.Plugins),
-            subtitle = "管理当前 LuckyAgent 服务的扩展能力",
             actions = {
                 IconButton(onClick = vm::refreshPlugins, enabled = !manager.loading && !busy) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "刷新插件")
@@ -135,9 +143,9 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
         if (manager.loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.accent)
         LazyVerticalGrid(
             columns = GridCells.Adaptive(360.dp),
-            contentPadding = rememberScreenContentPadding(horizontal = 16.dp, top = 16.dp),
+            contentPadding = rememberScreenContentPadding(horizontal = 16.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
             modifier = Modifier.weight(1f),
         ) {
             if (manager.restartRequired) {
@@ -146,7 +154,6 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(CloverRadii.Nested),
                         color = colors.warningSoft,
-                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -160,7 +167,7 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
-                                "部分插件变更已保存，需重启电脑上的 LuckyAgent 服务后生效。",
+                                "变更已保存，重启电脑端服务后生效。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.warning,
                                 fontWeight = FontWeight.Medium,
@@ -224,15 +231,21 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                 item(span = { GridItemSpan(maxLineSpan) }) { Text(error, color = colors.danger) }
             }
             if (manager.plugins.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     CloverSearchField(
                         query = query,
                         onQueryChange = { query = it },
-                        placeholder = "搜索名称、说明、来源或版本",
+                        placeholder = "搜索插件、来源或版本",
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("全部", "已启用", "已停用", "异常").forEach { label ->
-                            FilterChip(selected = filter == label, onClick = { filter = label }, label = { Text(label) })
+                            FilterChip(
+                                selected = filter == label, onClick = { filter = label }, label = { Text(label) },
+                                leadingIcon = if (filter == label) {
+                                    { Icon(Icons.Outlined.Check, null, Modifier.size(16.dp)) }
+                                } else null,
+                                border = null,
+                            )
                         }
                     }
                 }
@@ -250,13 +263,23 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                 }
             }
             items(filtered, key = { it.name }) { plugin ->
-                InstalledPluginCard(
+                PluginListRow(
                     plugin = plugin, canManage = canManage,
                     onToggle = { vm.setPluginEnabled(plugin.name, it) },
-                    onUpdate = { openDialog("update", plugin.name) },
-                    onRemove = { openDialog("remove", plugin.name) },
+                    onDetails = { detailName = plugin.name },
                 )
             }
+        }
+    }
+    manager.plugins.firstOrNull { it.name == detailName }?.let { plugin ->
+        ModalBottomSheet(onDismissRequest = { detailName = null }, containerColor = colors.bg) {
+            PluginDetails(
+                plugin = plugin, canManage = canManage,
+                onToggle = { vm.setPluginEnabled(plugin.name, it) },
+                onUpdate = { detailName = null; openDialog("update", plugin.name) },
+                onRemove = { detailName = null; openDialog("remove", plugin.name) },
+            )
+            manager.operationError?.let { Text(it, color = colors.danger, modifier = Modifier.padding(16.dp)) }
         }
     }
     dialog?.let { kind ->
@@ -270,9 +293,66 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+// A plugin name is not evidence of a verified publisher. Use capability glyphs.
+private fun pluginGlyph(plugin: InstalledPlugin) = when (plugin.name.lowercase()) {
+    "github", "gitlab" -> Icons.Outlined.Code
+    "google-drive", "google_drive", "google drive" -> Icons.Outlined.FolderOpen
+    "google-calendar", "google_calendar", "google calendar" -> Icons.Outlined.CalendarMonth
+    "google-docs", "google_docs", "google docs" -> Icons.Outlined.Description
+    "google-sheets", "google_sheets", "google sheets" -> Icons.Outlined.GridOn
+    "weather", "weather-query" -> Icons.Outlined.Cloud
+    "timezone", "time" -> Icons.Outlined.Schedule
+    else -> when {
+        plugin.commands.isNotEmpty() -> Icons.Outlined.Terminal
+        plugin.mcpServers.isNotEmpty() -> Icons.Outlined.Cloud
+        plugin.skills.isNotEmpty() -> Icons.Outlined.Description
+        else -> Icons.Outlined.Widgets
+    }
+}
+
 @Composable
-private fun InstalledPluginCard(
+private fun PluginListRow(
+    plugin: InstalledPlugin,
+    canManage: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onDetails: (() -> Unit)? = null,
+) {
+    val colors = CloverTheme.colors
+    val haptics = rememberCloverHaptics()
+    val blocked = !plugin.error.isNullOrBlank() || plugin.requiresTrust && !plugin.trusted
+    val status = when {
+        !plugin.error.isNullOrBlank() -> "异常"
+        plugin.requiresTrust && !plugin.trusted -> "待授权执行"
+        plugin.enabled -> "已启用"
+        else -> "已停用"
+    }
+    val info = if (onDetails == null) Modifier else Modifier.clickable(onClickLabel = "查看插件详情", onClick = onDetails)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).then(info).heightIn(min = 68.dp).padding(vertical = 10.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(pluginGlyph(plugin), null, Modifier.size(30.dp), tint = colors.textSecondary)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(plugin.name, style = MaterialTheme.typography.bodyLarge, color = colors.text,
+                    maxLines = if (onDetails == null) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+                val version = plugin.version.takeIf { it.isNotBlank() }?.let { "v$it" }
+                Text(listOfNotNull(version, status).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall.tabularDigits(),
+                    color = if (blocked) colors.danger else colors.textSecondary)
+            }
+        }
+        Switch(
+            checked = plugin.enabled, enabled = canManage && (plugin.enabled || !blocked),
+            onCheckedChange = { haptics.toggle(it); onToggle(it) },
+            modifier = Modifier.semantics { contentDescription = "${plugin.name} 的启用设置" },
+        )
+    }
+    HorizontalDivider(color = colors.border)
+}
+
+@Composable
+private fun PluginDetails(
     plugin: InstalledPlugin,
     canManage: Boolean,
     onToggle: (Boolean) -> Unit,
@@ -280,89 +360,42 @@ private fun InstalledPluginCard(
     onRemove: () -> Unit,
 ) {
     val colors = CloverTheme.colors
-    val haptics = rememberCloverHaptics()
-    var details by rememberSaveable(plugin.name) { mutableStateOf(false) }
-    CloverCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Widgets, contentDescription = null, tint = colors.accent, modifier = Modifier.size(28.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(plugin.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
-                Text("v${plugin.version}", style = MaterialTheme.typography.bodySmall.tabularDigits(), color = colors.textSecondary)
-            }
-            Switch(
-                checked = plugin.enabled,
-                onCheckedChange = {
-                    haptics.toggle(it)
-                    onToggle(it)
-                },
-                enabled = canManage && (plugin.enabled || (plugin.error.isNullOrBlank() && (!plugin.requiresTrust || plugin.trusted))),
-                modifier = Modifier.semantics { contentDescription = "${plugin.name} 的启用设置" },
-            )
-        }
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("插件详情", style = MaterialTheme.typography.titleMedium)
+        PluginListRow(plugin, canManage, onToggle)
         if (plugin.description.isNotBlank()) Text(plugin.description, style = MaterialTheme.typography.bodyMedium, color = colors.text)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            StatusChip(
-                status = if (plugin.enabled) "enabled" else "disabled",
-                label = if (plugin.enabled) "已启用" else "已停用",
-            )
-            StatusChip(
-                status = when {
-                    !plugin.error.isNullOrBlank() -> "error"
-                    plugin.trusted -> "healthy"
-                    plugin.requiresTrust -> "warning"
-                    else -> "unknown"
-                },
-                label = when {
-                    !plugin.error.isNullOrBlank() -> "异常"
-                    plugin.trusted -> "已信任执行"
-                    plugin.requiresTrust -> "待授权执行"
-                    else -> "提示词组件"
-                },
-            )
-            if (plugin.skills.isNotEmpty()) MetaChip("${plugin.skills.size} 个技能")
-            if (plugin.commands.isNotEmpty()) MetaChip("${plugin.commands.size} 个命令")
-            if (plugin.agents.isNotEmpty()) MetaChip("${plugin.agents.size} 个智能体")
-            if (plugin.mcpServers.isNotEmpty()) MetaChip("${plugin.mcpServers.size} 个 MCP")
-            if (plugin.hookCount > 0) MetaChip("${plugin.hookCount} 个钩子")
-        }
-        plugin.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
-        if (plugin.requiresTrust && !plugin.trusted) Text(
-            "包含执行组件。请在更新时明确授予执行信任，再启用插件。",
-            style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { details = !details }) {
-                Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(if (details) "收起" else "详情")
-            }
+        plugin.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.danger) }
+        Text(when {
+            plugin.trusted -> "已信任执行"
+            plugin.requiresTrust -> "包含执行组件。请在更新时授予执行信任，再启用插件。"
+            else -> "提示词组件"
+        }, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        if (plugin.hookCount > 0) Text("${plugin.hookCount} 个钩子")
+        val metadata = buildString {
+            appendLine("来源：${plugin.source}")
+            if (plugin.ref.isNotBlank()) appendLine("版本引用：${plugin.ref}")
+            if (plugin.subdir.isNotBlank()) appendLine("子目录：${plugin.subdir}")
+            if (plugin.installedAt.isNotBlank()) appendLine("安装时间：${plugin.installedAt}")
+            if (plugin.revision.isNotBlank()) appendLine("提交：${plugin.revision}")
+        }.trim()
+        SelectionContainer { Text(metadata, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = colors.textSecondary) }
+        if (plugin.skills.isNotEmpty()) DetailDisclosure("技能", plugin.skills.joinToString("\n"), monospace = true)
+        if (plugin.commands.isNotEmpty()) DetailDisclosure("命令", plugin.commands.joinToString("\n") { "/${plugin.name}:$it" }, monospace = true)
+        if (plugin.agents.isNotEmpty()) DetailDisclosure("智能体", plugin.agents.joinToString("\n"), monospace = true)
+        if (plugin.mcpServers.isNotEmpty()) DetailDisclosure("MCP 服务", plugin.mcpServers.joinToString("\n"), monospace = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = onUpdate, enabled = canManage) {
-                Icon(Icons.Outlined.Update, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp)); Text("更新")
+                Icon(Icons.Outlined.Update, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("更新")
             }
             TextButton(onClick = onRemove, enabled = canManage) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp)); Text("卸载")
-            }
-        }
-        AnimatedVisibility(
-            visible = details,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val metadata = buildString {
-                    appendLine("来源：${plugin.source}")
-                    if (plugin.ref.isNotBlank()) appendLine("版本引用：${plugin.ref}")
-                    if (plugin.subdir.isNotBlank()) appendLine("子目录：${plugin.subdir}")
-                    if (plugin.installedAt.isNotBlank()) appendLine("安装时间：${plugin.installedAt}")
-                    if (plugin.revision.isNotBlank()) appendLine("提交：${plugin.revision}")
-                }.trim()
-                SelectionContainer { Text(metadata, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = colors.textSecondary) }
-                if (plugin.skills.isNotEmpty()) DetailDisclosure("技能", plugin.skills.joinToString("\n"), monospace = true)
-                if (plugin.commands.isNotEmpty()) DetailDisclosure("命令", plugin.commands.joinToString("\n") { "/${plugin.name}:$it" }, monospace = true)
-                if (plugin.agents.isNotEmpty()) DetailDisclosure("智能体", plugin.agents.joinToString("\n"), monospace = true)
-                if (plugin.mcpServers.isNotEmpty()) DetailDisclosure("MCP 服务", plugin.mcpServers.joinToString("\n"), monospace = true)
+                Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp), tint = colors.danger)
+                Spacer(Modifier.width(4.dp))
+                Text("卸载", color = colors.danger)
             }
         }
     }

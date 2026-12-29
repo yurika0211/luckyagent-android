@@ -1,8 +1,9 @@
 package com.luckyagent.android.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,16 +15,27 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,29 +44,29 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.GatewayStatus
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
-import com.luckyagent.android.ui.components.CardTitleRow
-import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
+import com.luckyagent.android.ui.components.LocalHasWallpaper
+import com.luckyagent.android.ui.components.LocalSurfaceOpacity
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.effectiveCardAlpha
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
@@ -86,19 +98,7 @@ internal val gatewayOptions = listOf(
 @Composable
 fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
     val colors = CloverTheme.colors
-    var telegramDialogOpen by rememberSaveable { mutableStateOf(false) }
-    var telegramToken by rememberSaveable { mutableStateOf("") }
-    var telegramTokenVisible by rememberSaveable { mutableStateOf(false) }
-    var telegramSubmitted by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.gatewayAction, state.gatewayActionError) {
-        if (telegramSubmitted && state.gatewayAction == null) {
-            telegramSubmitted = false
-            if (state.gatewayActionError == null) {
-                telegramToken = ""
-                telegramTokenVisible = false
-            }
-        }
-    }
+    var activeName by remember(state.taskConnection) { mutableStateOf<String?>(null) }
     val optionByName = gatewayOptions.associateBy { it.name }
     val configuredCards = state.gateways.map { gateway ->
         val key = gateway.name.trim().lowercase()
@@ -116,11 +116,11 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
         .filter { it.name !in configuredNames }
         .map { option -> option to GatewayStatus(name = option.name, platform = option.name) }
 
-    Column(Modifier.fillMaxSize()) {
+    val alpha = effectiveCardAlpha(LocalHasWallpaper.current, LocalSurfaceOpacity.current.card)
+    Column(Modifier.fillMaxSize().background(CloverTheme.colors.bg.copy(alpha = alpha))) {
         ScreenHeader(
             eyebrow = "消息渠道",
             title = appDestinationTitle(AppDestination.Gateways),
-            subtitle = "在已连接的电脑上启动或停止渠道",
             actions = {
                 IconButton(onClick = vm::refreshGateways, enabled = !state.gatewaysLoading && state.gatewayAction == null) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
@@ -133,14 +133,11 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
             Text("正在读取渠道", color = colors.textSecondary, modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp))
         }
         state.gatewaysError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
+        if (state.gatewayAction != null) {
+            Text("正在处理", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp))
+        }
         state.gatewayActionError?.let { ErrorLine(it, Modifier.windowInsetsPadding(horizontalInsets)) }
-        Text(
-            "启动使用电脑上已有的配置。Telegram 可以在这里填令牌；缺配置时会说明要去电脑上补哪一项。",
-            color = colors.textTertiary,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.windowInsetsPadding(horizontalInsets).padding(horizontal = 16.dp, vertical = 4.dp),
-        )
-
         when {
             !state.gatewaysLoaded && state.gatewaysLoading && state.gateways.isEmpty() -> {
                 Column(
@@ -163,70 +160,29 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
             else -> {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 420.dp),
-                    contentPadding = rememberScreenContentPadding(horizontal = 16.dp, top = 16.dp),
+                    contentPadding = rememberScreenContentPadding(horizontal = 16.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    if (configuredCards.isEmpty() && state.gatewaysLoaded) {
+                    if (configuredCards.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            EmptyGatewayStateCard(vm)
-                        }
-                    } else if (configuredCards.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Text(
-                                "已配置渠道（${configuredCards.size}）",
-                                style = MaterialTheme.typography.labelLarge.tabularDigits(),
-                                color = colors.textTertiary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                                Text("已配置 · ${configuredCards.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                                Text("${configuredCards.count { it.second.running }} 个运行中",
+                                    style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            }
                         }
                         items(configuredCards, key = { (_, gw) -> "configured-${gw.name}" }) { (option, gateway) ->
-                            GatewayCard(
-                                option = option,
-                                gateway = gateway,
-                                actionInFlight = state.gatewayAction == gateway.name.trim().lowercase(),
-                                anyActionInFlight = state.gatewayAction != null || state.gatewaysLoading,
-                                statusKnown = state.gatewaysLoaded,
-                                onStart = {
-                                    if (option.needsToken) {
-                                        telegramDialogOpen = true
-                                    } else {
-                                        vm.startGateway(option.name)
-                                    }
-                                },
-                                onStop = { vm.stopGateway(gateway.name.ifBlank { option.name }) },
-                            )
+                            GatewayListRow(option, gateway) { activeName = gateway.name }
                         }
                     }
-
                     if (templateCards.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            Text(
-                                "可选渠道模板",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.textTertiary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = if (configuredCards.isNotEmpty()) 6.dp else 0.dp),
-                            )
+                            Text("可添加 · ${templateCards.size}", style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
                         }
-                        items(templateCards, key = { (option, _) -> "template-${option.name}" }) { (option, gateway) ->
-                            GatewayCard(
-                                option = option,
-                                gateway = gateway,
-                                actionInFlight = state.gatewayAction == option.name,
-                                anyActionInFlight = state.gatewayAction != null || state.gatewaysLoading,
-                                statusKnown = state.gatewaysLoaded,
-                                isTemplate = true,
-                                onStart = {
-                                    if (option.needsToken) {
-                                        telegramDialogOpen = true
-                                    } else {
-                                        vm.startGateway(option.name)
-                                    }
-                                },
-                                onStop = { vm.stopGateway(option.name) },
-                            )
+                        items(templateCards, key = { (option, _) -> "template-${option.name}" }) { (option, _) ->
+                            GatewayListRow(option, null) { activeName = option.name }
                         }
                     }
                 }
@@ -234,144 +190,135 @@ fun GatewaysScreen(state: AppUiState, vm: AppViewModel) {
         }
     }
 
-    if (telegramDialogOpen) {
-        AlertDialog(
-            onDismissRequest = {
-                if (state.gatewayAction == null) {
-                    telegramDialogOpen = false
-                }
+    activeName?.let { name ->
+        val pair = configuredCards.firstOrNull { it.second.name == name }
+        val option = pair?.first ?: optionByName[name] ?: return@let
+        val gateway = pair?.second
+        GatewayManagement(
+            option = option, gateway = gateway,
+            busy = state.gatewayAction != null || state.gatewaysLoading || !state.gatewaysLoaded || state.gatewaysError != null,
+            onDismiss = { activeName = null },
+            onStart = { token ->
+                activeName = null
+                vm.startGateway(option.name, token.takeIf { option.needsToken && it.isNotBlank() })
             },
-            shape = RoundedCornerShape(CloverRadii.Sheet),
-            title = { Text("启动 Telegram") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "可以填一个机器人令牌，只发给已连接的电脑，手机不保存。不填就用电脑上已有的配置。",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    OutlinedTextField(
-                        value = telegramToken,
-                        onValueChange = { telegramToken = it },
-                        label = { Text("机器人令牌") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        visualTransformation = if (telegramTokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        trailingIcon = {
-                            IconButton(onClick = { telegramTokenVisible = !telegramTokenVisible }) {
-                                Icon(
-                                    imageVector = if (telegramTokenVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = if (telegramTokenVisible) "隐藏令牌" else "显示令牌",
-                                )
-                            }
-                        },
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        telegramSubmitted = true
-                        vm.startGateway("telegram", telegramToken.trim())
-                        telegramDialogOpen = false
-                        telegramTokenVisible = false
-                    },
-                    enabled = state.gatewayAction == null,
-                ) { Text("启动") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        telegramDialogOpen = false
-                        telegramSubmitted = false
-                        telegramToken = ""
-                        telegramTokenVisible = false
-                    },
-                    enabled = state.gatewayAction == null,
-                ) { Text("取消") }
+            onStop = {
+                activeName = null
+                vm.stopGateway(gateway?.name?.ifBlank { option.name } ?: option.name)
             },
         )
     }
 }
 
-@Composable
-private fun EmptyGatewayStateCard(vm: AppViewModel) {
-    val colors = CloverTheme.colors
-    CloverCard {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Outlined.LinkOff, contentDescription = null, tint = colors.textTertiary, modifier = Modifier.size(28.dp))
-            Column(Modifier.weight(1f)) {
-                Text("暂无已配置渠道", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.text)
-                Text("可从下方模板直接启动，或在电脑端补全配置后刷新。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = vm::refreshGateways) { Text("刷新") }
-            TextButton(onClick = { vm.navigate(com.luckyagent.android.ui.AppDestination.Settings) }) { Text("打开设置") }
-        }
-    }
+private fun gatewayLabel(gateway: GatewayStatus) = when {
+    !gateway.error.isNullOrBlank() -> "异常"
+    gateway.connected == true -> "已连接"
+    gateway.running -> "运行中"
+    else -> "已停止"
 }
 
 @Composable
-private fun GatewayCard(
+private fun GatewayListRow(option: GatewayOption, gateway: GatewayStatus?, show: () -> Unit) {
+    val colors = CloverTheme.colors
+    val glyph = when (option.name) {
+        "telegram" -> Icons.AutoMirrored.Outlined.Send
+        "qqofficial" -> Icons.Outlined.Group
+        "feishu" -> Icons.Outlined.WorkOutline
+        "napcat" -> Icons.Outlined.SmartToy
+        "weixin" -> Icons.Outlined.Forum
+        "openclawweixin" -> Icons.Outlined.Hub
+        else -> Icons.Outlined.ChatBubbleOutline
+    }
+    val action = if (gateway == null) "配置" else "管理"
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = action, onClick = show).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(glyph, null, Modifier.size(30.dp), tint = colors.textSecondary)
+        Column(Modifier.weight(1f)) {
+            Text(option.label, style = MaterialTheme.typography.bodyLarge, color = colors.text,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val status = when {
+                gateway != null -> gatewayLabel(gateway)
+                option.needsToken -> "机器人令牌或电脑配置"
+                else -> "需在电脑端配置"
+            }
+            Text(status, color = when {
+                !gateway?.error.isNullOrBlank() -> colors.danger
+                gateway?.running == true -> colors.success
+                else -> colors.textSecondary
+            }, style = MaterialTheme.typography.bodySmall)
+        }
+        Text(action, color = colors.text, style = MaterialTheme.typography.labelLarge)
+    }
+    HorizontalDivider(color = colors.border)
+}
+
+@Composable
+private fun GatewayManagement(
     option: GatewayOption,
-    gateway: GatewayStatus,
-    actionInFlight: Boolean,
-    anyActionInFlight: Boolean,
-    statusKnown: Boolean,
-    isTemplate: Boolean = false,
-    onStart: () -> Unit,
+    gateway: GatewayStatus?,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onStart: (String) -> Unit,
     onStop: () -> Unit,
 ) {
     val colors = CloverTheme.colors
-    CloverCard {
-        CardTitleRow(
-            title = option.label,
-            subtitle = listOfNotNull(
-                option.description,
-                if (gateway.connected == true) "已接通" else null,
-            ).joinToString(" · "),
-            trailing = {
-                // Until the host answers, a missing status is unknown, not stopped.
-                when {
-                    isTemplate -> StatusChip("unconfigured")
-                    statusKnown -> StatusChip(if (gateway.running) "running" else "stopped")
-                    else -> StatusChip("unknown")
+    // A missing row is not proof that the computer has no stored configuration.
+    // The management API supports start/stop only; never probe by starting.
+    var computerReady by remember(option.name, gateway != null) { mutableStateOf(false) }
+    var token by remember(option.name) { mutableStateOf("") }
+    var visible by remember(option.name) { mutableStateOf(false) }
+    val running = gateway?.running == true
+    val needsConfirmation = gateway == null && token.isBlank()
+    val canStart = !busy && (!needsConfirmation || computerReady)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(CloverRadii.Sheet),
+        title = { Text(option.label) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(listOfNotNull(option.description, gateway?.let(::gatewayLabel)).joinToString(" · "))
+                gateway?.stats?.let { stats ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Stat("发出", stats.messagesSent?.toString() ?: "—")
+                        Stat("收到", stats.messagesReceived?.toString() ?: "—")
+                        Stat("失败", stats.errors?.toString() ?: "—")
+                    }
                 }
-            },
-        )
-        Text(option.configHint, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
-        gateway.stats?.let { stats ->
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Stat("发出", stats.messagesSent?.toString() ?: "—")
-                Stat("收到", stats.messagesReceived?.toString() ?: "—")
-                Stat("失败", stats.errors?.toString() ?: "—")
-            }
-        }
-        if (!gateway.error.isNullOrBlank()) {
-            Text(gateway.error, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (actionInFlight) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accent)
-            }
-            if (gateway.running) {
-                OutlinedButton(onClick = onStop, enabled = statusKnown && !anyActionInFlight) {
-                    Text("停止")
+                gateway?.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.danger) }
+                Text(option.configHint, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                if (option.needsToken && !running) {
+                    OutlinedTextField(
+                        value = token, onValueChange = { token = it },
+                        label = { Text("机器人令牌") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { visible = !visible }) {
+                                Icon(if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (visible) "隐藏令牌" else "显示令牌")
+                            }
+                        },
+                    )
+                    Text("令牌仅发送给已连接的电脑，手机不保存。", style = MaterialTheme.typography.bodySmall)
                 }
-            } else {
-                Button(onClick = onStart, enabled = statusKnown && !anyActionInFlight) {
-                    Text("启动")
+                if (needsConfirmation) {
+                    Row(Modifier.toggleable(computerReady, role = Role.Checkbox) { computerReady = it }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Checkbox(checked = computerReady, onCheckedChange = null)
+                        Text("已在电脑端配置", style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
-            if (actionInFlight) {
-                Text("正在处理", color = colors.textSecondary, style = MaterialTheme.typography.labelSmall)
+        },
+        confirmButton = {
+            when {
+                running -> OutlinedButton(onClick = onStop, enabled = !busy) { Text("停止") }
+                !needsConfirmation || computerReady -> Button(onClick = { onStart(token.trim()) }, enabled = canStart) { Text("启动") }
+                else -> Unit
             }
-        }
-    }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
 }
 
 @Composable
