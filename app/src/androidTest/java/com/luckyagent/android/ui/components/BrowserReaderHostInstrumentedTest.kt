@@ -3,7 +3,6 @@ package com.luckyagent.android.ui.components
 import android.content.Context
 import android.util.AndroidRuntimeException
 import android.webkit.WebView
-import androidx.test.annotation.UiThreadTest
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -16,8 +15,8 @@ import org.junit.runner.RunWith
 class BrowserReaderHostInstrumentedTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    @Test @UiThreadTest
-    fun providerUnavailableLeavesAnEmptyReleasableHost() {
+    @Test
+    fun providerUnavailableLeavesAnEmptyReleasableHost() = onMain {
         val host = BrowserReaderHost(context)
         assertNull(host.attachReader { throw AndroidRuntimeException("missing provider") })
         assertNull(host.attachReader { throw UnsatisfiedLinkError("broken provider") })
@@ -25,8 +24,8 @@ class BrowserReaderHostInstrumentedTest {
         assertEquals(0, host.childCount)
     }
 
-    @Test @UiThreadTest
-    fun rendererLossDetachesBeforeDestroyAndDoesNotRunNormalTeardown() {
+    @Test
+    fun rendererLossDetachesBeforeDestroyAndDoesNotRunNormalTeardown() = onMain {
         assumeNotNull(WebView.getCurrentWebViewPackage())
         val host = BrowserReaderHost(context)
         val reader = RecordingReader(context)
@@ -36,6 +35,13 @@ class BrowserReaderHostInstrumentedTest {
         host.releaseReader(rendererGone = false)
         assertEquals(0, host.childCount)
         assertEquals(listOf("destroy"), reader.events)
+    }
+
+    // Propagate assertions and assumptions to the instrumentation runner, not the UI looper.
+    private fun onMain(block: () -> Unit) {
+        var outcome: Result<Unit>? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { outcome = runCatching(block) }
+        checkNotNull(outcome).getOrThrow()
     }
 
     private class RecordingReader(context: Context) : WebView(context) {
