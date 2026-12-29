@@ -3888,7 +3888,8 @@ private fun ApprovalCard(
     val palette = CloverTheme.colors
     val needsInput = approval.needsTextInput()
     val secure = approval.isSecureCredentialForm()
-    var draft by rememberSaveable(approval.id) { mutableStateOf("") }
+    var draft by remember(approval.id) { mutableStateOf("") }
+    val scoped = !needsInput && approval.options.any { it.id == "allow_session" }
     var expanded by rememberSaveable(approval.id) { mutableStateOf(needsInput) }
     val headline = when {
         secure -> "填写凭据"
@@ -3933,17 +3934,26 @@ private fun ApprovalCard(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                if (!needsInput && allow != null) {
+                if (!needsInput && !scoped && allow != null) {
                     TextButton(
                         onClick = { onDecision(approval, allow.id, "") },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) { Text(allow.label, style = MaterialTheme.typography.labelMedium) }
                 }
-                if (!needsInput && deny != null) {
+                if (!needsInput && !scoped && deny != null) {
                     TextButton(
                         onClick = { onDecision(approval, deny.id, "") },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) { Text(deny.label, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary) }
+                }
+            }
+            if (scoped) {
+                Text(summary, style = MaterialTheme.typography.bodySmall)
+                Text("仅匹配相同主体、凭据、操作与参数。会话授权最多一小时。", style = MaterialTheme.typography.labelSmall)
+                approval.options.forEach { option ->
+                    TextButton(onClick = { onDecision(approval, option.id, "") }, modifier = Modifier.fillMaxWidth()) {
+                        Text(option.label)
+                    }
                 }
             }
             if (expanded && !needsInput) {
