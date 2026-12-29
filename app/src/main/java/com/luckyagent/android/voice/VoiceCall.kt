@@ -49,7 +49,16 @@ internal data class CallState(
     val transcript: String = "",
     val reply: String = "",
     val error: String? = null,
+    val connectedAtNanos: Long? = null,
 )
+
+internal fun formatCallDuration(elapsedNanos: Long): String {
+    val seconds = TimeUnit.NANOSECONDS.toSeconds(elapsedNanos.coerceAtLeast(0L))
+    val hours = seconds / 3600
+    val minutes = (seconds / 60 % 60).toString().padStart(2, '0')
+    val remainder = (seconds % 60).toString().padStart(2, '0')
+    return if (hours > 0) "$hours:$minutes:$remainder" else "$minutes:$remainder"
+}
 
 internal fun voiceRequest(settings: ClientSettings): Request {
     val base = settings.apiBase.trim().toHttpUrl()
@@ -165,7 +174,9 @@ internal class VoiceCall(
         if (type == "fatal") return finish(errorText(code))
         if (type == "ready" && old.connecting) {
             val aec = audio.start(::sendMic) { finish("音频设备不可用或通话焦点丢失") }
-            if (!closed) current.value = CallState(active = true, status = "正在聆听", aec = aec)
+            if (!closed) current.value = CallState(
+                active = true, status = "正在聆听", aec = aec, connectedAtNanos = System.nanoTime(),
+            )
             return
         }
         if (!old.active) return
@@ -287,7 +298,9 @@ internal class VoiceCall(
         socket?.cancel()
         socket = null
         runCatching { audio.close() }
-        current.value = current.value.copy(active = false, connecting = false, status = "通话已结束", error = message)
+        current.value = current.value.copy(
+            active = false, connecting = false, status = "通话已结束", error = message, connectedAtNanos = null,
+        )
     }
 }
 

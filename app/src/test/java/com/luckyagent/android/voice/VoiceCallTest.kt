@@ -51,6 +51,13 @@ class VoiceCallTest {
         }
     }
 
+    @Test fun elapsedClockRollsOverMinutesAndHoursWithoutRoundingUp() {
+        assertEquals("00:00", formatCallDuration(0))
+        assertEquals("00:59", formatCallDuration(TimeUnit.SECONDS.toNanos(60) - 1))
+        assertEquals("01:00", formatCallDuration(TimeUnit.MINUTES.toNanos(1)))
+        assertEquals("1:01:07", formatCallDuration(TimeUnit.SECONDS.toNanos(3667)))
+    }
+
     @Test fun credentialsStayOnSecureApiOrigin() {
         val settings = ClientSettings(apiBase = "https://example.org/base/", apiKey = "test", wsUrl = "wss://elsewhere.invalid/ws")
         val request = voiceRequest(settings)
@@ -94,7 +101,11 @@ class VoiceCallTest {
                 fun pcm(id: Int, seq: Int) = ws.send(ByteBuffer.allocate(968).putInt(id).putInt(seq).array().toByteString())
                 assertTrue(controls.poll(5, TimeUnit.SECONDS)!!.contains("session_id"))
                 assertTrue(device.events.isEmpty())
+                assertNull(call.state.value.connectedAtNanos)
                 event("ready", 0)
+                until { call.state.value.active }
+                val connectedAt = checkNotNull(call.state.value.connectedAtNanos)
+                event("ready", 0) // duplicate ready must not reset elapsed time or reopen capture
                 event("speech", 1)
                 event("play", 1)
                 pcm(1, 0)
@@ -124,9 +135,12 @@ class VoiceCallTest {
                 assertEquals(1, device.events.count { it == "pcm1" })
                 assertTrue(device.events.indexOf("stop1") in 1 until device.events.indexOf("play2"))
                 call.interrupt()
+                assertEquals(connectedAt, call.state.value.connectedAtNanos)
+                assertEquals(1, device.events.count { it == "start" })
                 pcm(2, 1)
                 ws.close(1001, "gone")
                 until { !call.state.value.active }
+                assertNull(call.state.value.connectedAtNanos)
                 call.close()
                 device.capture(ByteArray(640))
                 device.lost()
