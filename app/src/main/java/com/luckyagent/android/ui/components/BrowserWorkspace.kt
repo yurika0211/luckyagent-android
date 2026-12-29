@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.components
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.RenderProcessGoneDetail
@@ -9,6 +10,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -212,7 +214,7 @@ private fun BrowserPage(tab: BrowserTab, entry: BrowserEntry) {
     val resolver = LocalContext.current.contentResolver
     val colors = CloverTheme.colors
     var article by remember { mutableStateOf<BrowserArticle?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(entry) {
         try {
             article = withContext(Dispatchers.IO) {
@@ -228,17 +230,15 @@ private fun BrowserPage(tab: BrowserTab, entry: BrowserEntry) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            failed = true
+            failure = if (entry is BrowserEntry.Web) "无法读取静态正文" else "请确认仍有文件访问权限，且文件不超过 2 MiB"
         }
     }
     val page = article
-    if (failed || page == null) {
+    val message = failure
+    if (message != null || page == null) {
         Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
-            when {
-                !failed -> CircularProgressIndicator()
-                entry is BrowserEntry.Web -> Text("无法读取静态正文。请点下方浏览器图标打开完整网页。")
-                else -> Text("无法读取静态正文。请确认仍有访问权限，且文件不超过 2 MiB。")
-            }
+            if (message == null) CircularProgressIndicator()
+            else Text(message + if (entry is BrowserEntry.Web) "。请点下方浏览器图标打开完整网页。" else "。")
         }
         return
     }
@@ -249,20 +249,53 @@ private fun BrowserPage(tab: BrowserTab, entry: BrowserEntry) {
             color = colors.textSecondary, style = MaterialTheme.typography.labelSmall,
             overflow = TextOverflow.Ellipsis, maxLines = 1,
         )
-        BrowserArticleView(page, tab, onFailure = { failed = true })
+        BrowserArticleView(page, tab, onFailure = { failure = it })
+    }
+}
+
+// The holder belongs to Compose. Drop its child immediately on renderer loss so
+// subsequent onRelease cannot call methods on a dead WebView or destroy it twice.
+internal class BrowserReaderHost(context: Context) : FrameLayout(context) {
+    fun attachReader(create: () -> WebView): WebView? {
+        val reader = try {
+            create()
+        } catch (_: RuntimeException) {
+            // Android wraps a missing or disabled WebView package in AndroidRuntimeException.
+            return null
+        } catch (_: LinkageError) {
+            return null
+        }
+        addView(reader)
+        return reader
+    }
+
+    fun releaseReader(rendererGone: Boolean) {
+        val reader = getChildAt(0) as? WebView ?: return
+        removeView(reader)
+        if (!rendererGone) {
+            reader.setOnScrollChangeListener(null)
+            reader.webViewClient = WebViewClient()
+            reader.stopLoading()
+            reader.onPause()
+        }
+        reader.destroy()
     }
 }
 
 // Only a cleaned reader document reaches this view. It has no bridge and cannot
 // fetch, upload, run scripts, access a provider, or handle a URL on its own.
 @Composable
-private fun BrowserArticleView(page: BrowserArticle, tab: BrowserTab, onFailure: () -> Unit) {
+private fun BrowserArticleView(page: BrowserArticle, tab: BrowserTab, onFailure: (String) -> Unit) {
     val revision = tab.revision
     val scroll = remember { tab.scrollY }
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { context ->
-            WebView(context).apply {
+            val host = BrowserReaderHost(context)
+            val reader = host.attachReader { WebView(context) }
+            if (reader == null) {
+                onFailure("系统 WebView 不可用，请安装或启用后重试")
+            } else reader.apply {
                 settings.apply {
                     javaScriptEnabled = false
                     allowFileAccess = false
@@ -293,11 +326,12 @@ private fun BrowserArticleView(page: BrowserArticle, tab: BrowserTab, onFailure:
                     }
 
                     override fun onPageFinished(view: WebView, url: String) {
-                        if (scroll > 0 && tab.revision == revision) view.scrollTo(0, scroll)
+                        if (view.parent === host && scroll > 0 && tab.revision == revision) view.scrollTo(0, scroll)
                     }
 
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                        onFailure()
+                        host.releaseReader(rendererGone = true)
+                        onFailure("网页渲染进程已退出，请重新打开")
                         return true
                     }
                 }
@@ -310,14 +344,9 @@ private fun BrowserArticleView(page: BrowserArticle, tab: BrowserTab, onFailure:
                 """.trimIndent()
                 loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
             }
+            host
         },
         onReset = null,
-        onRelease = { view ->
-            view.setOnScrollChangeListener(null)
-            view.webViewClient = WebViewClient()
-            view.stopLoading()
-            view.onPause()
-            view.destroy()
-        },
+        onRelease = { host -> host.releaseReader(rendererGone = false) },
     )
 }
