@@ -313,7 +313,10 @@ private fun pagesMatch(stored: MessagePage, incoming: MessagePage): Boolean =
 fun messageIdentity(message: ProviderMessage): String {
     message.clientMessageId?.trim()?.takeIf { it.isNotEmpty() }?.let { return "client:$it" }
     val toolId = message.toolCallId?.trim().orEmpty()
-    if (toolId.isNotEmpty()) return "tool:$toolId"
+    if (toolId.isNotEmpty()) {
+        val run = message.runId
+        return if (run.isNullOrBlank()) "tool:$toolId" else "run:${run.length}:$run:tool:$toolId"
+    }
     return listOf(
         message.createdAt.orEmpty(),
         message.role.orEmpty(),
@@ -330,6 +333,7 @@ internal fun sameHistoryRow(stored: ProviderMessage, incoming: ProviderMessage):
     if (messagesEquivalent(stored, incoming)) return true
     if (stored.createdAt != incoming.createdAt || stored.role != incoming.role) return false
     if (stored.name != incoming.name || stored.toolCallId != incoming.toolCallId) return false
+    if (!stored.toolCallId.isNullOrBlank() && stored.runId != incoming.runId) return false
     return previewOf(stored.content, incoming.content, incoming.contentTruncated) ||
         previewOf(incoming.content, stored.content, stored.contentTruncated)
 }

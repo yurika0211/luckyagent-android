@@ -163,6 +163,7 @@ data class ProviderMessage(
     /** Stable client id used to reconcile a local outbox bubble with server history. */
     @SerialName("client_message_id") val clientMessageId: String? = null,
     val status: String? = null,
+    @SerialName("run_id") val runId: String? = null,
 )
 
 @Serializable
@@ -662,10 +663,12 @@ data class ToolTraceRecord(
     val name: String = "",
     val arguments: String? = null,
     val result: String? = null,
-    val success: Boolean = true,
+    val success: Boolean? = null,
     val error: String? = null,
     @SerialName("duration_ms") val durationMs: Long? = null,
     val annotation: String? = null,
+    val status: String? = null,
+    @SerialName("run_id") val runId: String? = null,
 )
 
 @Serializable
