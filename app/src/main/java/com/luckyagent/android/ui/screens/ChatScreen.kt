@@ -1156,6 +1156,9 @@ fun ChatScreen(
         kotlinx.coroutines.delay(2500)
         if (captureHint == hint) captureHint = null
     }
+    LaunchedEffect(state.settings.sessionId, state.taskConnection, state.settings.mainReturnMode) {
+        vm.visitConversation()
+    }
     LaunchedEffect(state.settings.sessionId) {
         if (state.contextInspect == null && !state.contextInspectLoading && state.contextInspectError == null) {
             vm.refreshContextInspect()
@@ -1935,6 +1938,7 @@ private fun ChatConversation(
             },
             onSearchStep = stepSessionSearch,
         )
+        ConversationDeliveryCards(state, vm)
         val proactiveBanner = state.proactiveBanners.firstOrNull()
         if (proactiveBanner != null) {
             ProactiveBannerCard(
@@ -7003,6 +7007,12 @@ private fun SessionDrawer(
             }
         }
         HorizontalDivider(color = colors.border)
+        state.mainSessionId?.let { mainId ->
+            TextButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onSelect(mainId) },
+            ) { Text("打开主会话") }
+        }
         if (trial.enabled && drawerOpen) {
             key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
                 state.settings.standaloneApiBase, state.settings.standaloneApiKey) {

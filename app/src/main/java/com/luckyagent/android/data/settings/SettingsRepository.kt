@@ -54,6 +54,8 @@ data class ClientSettings(
     val notifyOnBackground: Boolean = true,
     /** Off: only finished, failed, or blocked work alerts. On: progress updates a quiet notice. */
     val notifyOnProgress: Boolean = false,
+    val mainReturnMode: String = "quiet",
+    val mainReturnLowFrequency: Boolean = false,
     /** Opt-in local performance capture and periodic upload. */
     val performanceDiagnosticsEnabled: Boolean = false,
     /** Restrict performance diagnostic uploads to unmetered networks. */
@@ -213,6 +215,10 @@ class SettingsRepository internal constructor(
             notifyOnSubagent = values.boolean(KEY_NOTIFY_ON_SUBAGENT, true),
             notifyOnBackground = values.boolean(KEY_NOTIFY_ON_BACKGROUND, true),
             notifyOnProgress = values.boolean(KEY_NOTIFY_ON_PROGRESS, false),
+            mainReturnMode = values.string(KEY_MAIN_RETURN_MODE)?.takeIf {
+                it == "quiet" || it == "brief" || it == "off"
+            } ?: "quiet",
+            mainReturnLowFrequency = values.boolean(KEY_MAIN_RETURN_LOW_FREQUENCY, false),
             performanceDiagnosticsEnabled = values.boolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, false),
             performanceDiagnosticsWifiOnly = values.boolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, false),
             chatBackgroundFile = values.string(KEY_CHAT_BACKGROUND).orEmpty(),
@@ -313,6 +319,8 @@ class SettingsRepository internal constructor(
         if (force || next.notifyOnSubagent != previous.notifyOnSubagent) putBoolean(KEY_NOTIFY_ON_SUBAGENT, next.notifyOnSubagent)
         if (force || next.notifyOnBackground != previous.notifyOnBackground) putBoolean(KEY_NOTIFY_ON_BACKGROUND, next.notifyOnBackground)
         if (force || next.notifyOnProgress != previous.notifyOnProgress) putBoolean(KEY_NOTIFY_ON_PROGRESS, next.notifyOnProgress)
+        if (force || next.mainReturnMode != previous.mainReturnMode) putString(KEY_MAIN_RETURN_MODE, next.mainReturnMode)
+        if (force || next.mainReturnLowFrequency != previous.mainReturnLowFrequency) putBoolean(KEY_MAIN_RETURN_LOW_FREQUENCY, next.mainReturnLowFrequency)
         if (force || next.performanceDiagnosticsEnabled != previous.performanceDiagnosticsEnabled) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, next.performanceDiagnosticsEnabled)
         if (force || next.performanceDiagnosticsWifiOnly != previous.performanceDiagnosticsWifiOnly) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, next.performanceDiagnosticsWifiOnly)
         if (force || next.chatBackgroundFile != previous.chatBackgroundFile) putString(KEY_CHAT_BACKGROUND, next.chatBackgroundFile)
@@ -658,6 +666,8 @@ class SettingsRepository internal constructor(
         private const val KEY_NOTIFY_ON_SUBAGENT = "notify_on_subagent"
         private const val KEY_NOTIFY_ON_BACKGROUND = "notify_on_background"
         private const val KEY_NOTIFY_ON_PROGRESS = "notify_on_progress"
+        private const val KEY_MAIN_RETURN_MODE = "main_return_mode"
+        private const val KEY_MAIN_RETURN_LOW_FREQUENCY = "main_return_low_frequency"
         private const val KEY_PERFORMANCE_DIAGNOSTICS_ENABLED = "performance_diagnostics_enabled"
         private const val KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY = "performance_diagnostics_wifi_only"
         private const val KEY_CHAT_BACKGROUND = "chat_background_file"

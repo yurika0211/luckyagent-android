@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -1521,6 +1522,83 @@ class LuckyAgentApi(
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("${resp.code}: $body")
                 body
+            }
+        }
+    }
+
+    suspend fun mainConversation(origin: ClientSettings): Result<MainConversationResponse> =
+        conversationCall(origin, MainConversationResponse.serializer(), "main")
+
+    suspend fun defaultConversationAbsent(origin: ClientSettings): Result<Boolean> =
+        withManagementConnection(origin) { connection ->
+            runApiCatching {
+                val request = connection.managementRequest("/api/v1/sessions", "android-main")
+                    .head().build()
+                // Older servers use GET for the history route. A missing ID is
+                // consistently rejected before the method is dispatched.
+                managementClient.newCall(request).readResponse { it.code == 404 }
+            }
+        }
+
+    suspend fun conversationInbox(id: String, origin: ClientSettings): Result<ConversationInbox> =
+        conversationCall(origin, ConversationInbox.serializer(), id, "delivery")
+
+    suspend fun ackConversationInbox(id: String, through: Long, origin: ClientSettings): Result<ConversationMutation> =
+        conversationCall(origin, ConversationMutation.serializer(), id, "delivery", "read",
+            payload = JsonObject(mapOf("through" to JsonPrimitive(through))))
+
+    suspend fun cancelConversationTask(id: String, taskId: String, origin: ClientSettings): Result<ConversationMutation> =
+        conversationCall(origin, ConversationMutation.serializer(), id, "delivery", "cancel",
+            payload = JsonObject(mapOf("task_id" to JsonPrimitive(taskId))))
+
+    suspend fun claimConversationReturn(id: String, deviceId: String, origin: ClientSettings): Result<ConversationReturnResponse> =
+        conversationCall(origin, ConversationReturnResponse.serializer(), id, "return", "claim",
+            payload = JsonObject(mapOf(
+                "device_id" to JsonPrimitive(deviceId),
+                "mode" to JsonPrimitive(origin.mainReturnMode),
+                "low_frequency" to JsonPrimitive(origin.mainReturnLowFrequency),
+            )))
+
+    suspend fun ackConversationReturn(
+        id: String,
+        deviceId: String,
+        ticket: String,
+        show: Boolean,
+        origin: ClientSettings,
+    ): Result<ConversationMutation> =
+        conversationCall(origin, ConversationMutation.serializer(), id, "return", "ack",
+            payload = JsonObject(mapOf(
+                "device_id" to JsonPrimitive(deviceId),
+                "ticket" to JsonPrimitive(ticket),
+                "show" to JsonPrimitive(show),
+            )))
+
+    suspend fun conversationReturnFeedback(
+        id: String,
+        ticket: String,
+        helpful: Boolean?,
+        intrusive: Boolean?,
+        origin: ClientSettings,
+    ): Result<ConversationMutation> =
+        conversationCall(origin, ConversationMutation.serializer(), id, "return", "feedback",
+            payload = JsonObject(buildMap {
+                put("ticket", JsonPrimitive(ticket))
+                helpful?.let { put("helpful", JsonPrimitive(it)) }
+                intrusive?.let { put("intrusive", JsonPrimitive(it)) }
+            }))
+
+    private suspend fun <T> conversationCall(
+        origin: ClientSettings,
+        serializer: kotlinx.serialization.KSerializer<T>,
+        vararg path: String,
+        payload: JsonObject? = null,
+    ): Result<T> = withManagementConnection(origin) { connection ->
+        runApiCatching {
+            val request = connection.managementRequest("/api/v1/sessions", *path)
+            if (payload != null) request.post(payload.toString().toRequestBody(jsonMedia))
+            managementClient.newCall(request.build()).readResponse { response ->
+                if (!response.isSuccessful) error("conversation request " + response.code)
+                json.decodeFromString(serializer, response.body?.string().orEmpty())
             }
         }
     }
