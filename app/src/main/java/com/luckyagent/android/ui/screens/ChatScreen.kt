@@ -182,6 +182,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1647,6 +1648,18 @@ private fun ChatConversation(
     }
     val snackbarHostState = remember { SnackbarHostState() }
     var showModelSheet by rememberSaveable { mutableStateOf(false) }
+    val tabs = remember(vm, state.taskConnection, state.settings.connectionMode) {
+        vm.tabOwner.forConnection(state.taskConnection, state.settings.connectionMode)
+    }
+    var deckOpen by remember(tabs, visible) { mutableStateOf(false) }
+    var scaleOpen by remember(tabs, state.settings.sessionId) { mutableStateOf(false) }
+    val sessionKey = state.settings.sessionId
+    val fixedIds = remember(state.sessions) {
+        state.sessions.filter(::isFixedRoleSession).mapTo(mutableSetOf()) { it.id }
+    }
+    LaunchedEffect(tabs, sessionKey, fixedIds) {
+        if (sessionKey !in fixedIds) tabs.visit(sessionKey)
+    }
     var showThinkingSheet by rememberSaveable(state.settings.sessionId) { mutableStateOf(false) }
     var selectedThinkingSteps by remember(state.settings.sessionId) { mutableStateOf<List<ChatBubble>>(emptyList()) }
     LaunchedEffect(state.snackbarMessage) {
@@ -1731,12 +1744,10 @@ private fun ChatConversation(
             ),
             rows.lastIndex,
         )
-    var followLatest by remember(state.settings.apiBase, state.settings.sessionId) {
-        // A reopened session always starts at the current tail and stays fixed
-        // until the user explicitly taps “回到最新”.
+    var followLatest by remember(tabs, sessionKey) {
         mutableStateOf(false)
     }
-    val listState = remember(state.settings.apiBase, state.settings.sessionId) { LazyListState() }
+    val listState = remember(tabs, sessionKey) { LazyListState() }
     LaunchedEffect(state.performanceDiagnosticsActive, listState) {
         if (!state.performanceDiagnosticsActive) return@LaunchedEffect
         snapshotFlow { listState.isScrollInProgress }
@@ -1760,6 +1771,7 @@ private fun ChatConversation(
     val scrollScope = rememberCoroutineScope()
     val openSessionSearch: () -> Unit = {
         if (!sessionSearchOpen) {
+            scaleOpen = false
             searchReturnIndex = listState.firstVisibleItemIndex
             searchReturnOffset = listState.firstVisibleItemScrollOffset
             searchReturnRowKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
@@ -1910,6 +1922,14 @@ private fun ChatConversation(
             onMenu = onOpenSessions,
             showMenu = showSessionMenu,
             onNewSession = onNewSession,
+            deckCount = tabs.visible(state.mainSessionId, sessionKey).count { it !in fixedIds },
+            onDeck = { deckOpen = true },
+            showScale = scaleOpen,
+            onScale = if (remember(layoutTimeline) {
+                layoutTimeline.any { it is ChatTimelineItem.Message && it.bubble.role.equals("user", true) }
+            }) {
+                { scaleOpen = !scaleOpen }
+            } else null,
             onOpenSettings = onOpenSettings,
             onOpenModel = { showModelSheet = true },
             onOpenCanvas = { vm.navigate(AppDestination.Background) },
@@ -1938,6 +1958,18 @@ private fun ChatConversation(
             },
             onSearchStep = stepSessionSearch,
         )
+        if (deckOpen) {
+            SessionDeck(
+                state, tabs, fixedIds,
+                onOpen = { target ->
+                    if (vm.chatCurrent(state) && target != sessionKey) vm.selectSession(target)
+                    deckOpen = false
+                },
+                onHistory = { deckOpen = false; onOpenSessions() },
+                onCreate = { deckOpen = false; onNewSession() },
+                onDismiss = { deckOpen = false },
+            )
+        }
         ConversationDeliveryCards(state, vm)
         val proactiveBanner = state.proactiveBanners.firstOrNull()
         if (proactiveBanner != null) {
@@ -1985,35 +2017,25 @@ private fun ChatConversation(
                 },
             )
         }
-        // The composer plus menu decides whether the card exists at all; the
-        // delete key still removes it for this session only.
-        if (
-            state.settings.showSessionCard &&
-            !hiddenSessionCard(state.hiddenSessionCards, state.settings.sessionId, SessionCardKind.Panel, SESSION_PANEL_CARD_ID)
+        // Keep the full session actions in a sheet. A quiet session needs no status panel.
+        if (state.settings.showSessionCard &&
+            !hiddenSessionCard(state.hiddenSessionCards, sessionKey, SessionCardKind.Panel, SESSION_PANEL_CARD_ID)
         ) {
-            SessionNavigationCard(
-                sessionId = state.settings.sessionId,
-                tasks = state.tasks,
-                background = state.backgroundTasks,
-                hiddenCards = state.hiddenSessionCards,
-                tasksError = state.tasksError,
-                backgroundError = state.backgroundError,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                onHideCard = { kind, id -> vm.hideSessionCard(state.settings.sessionId, kind, id) },
-                onHidePanel = {
-                    vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Panel, SESSION_PANEL_CARD_ID)
-                },
-                onOpenTask = { taskId ->
-                    if (taskId != null) vm.selectTask(taskId)
-                    vm.navigate(AppDestination.Tasks)
-                },
-                onOpenBackground = { taskId ->
-                    if (taskId != null) vm.selectBackgroundTask(taskId)
-                    vm.navigate(AppDestination.Background)
-                },
-                onOpenTrace = { vm.navigate(AppDestination.Trajectory) },
-                onOpenMemory = { vm.navigate(AppDestination.Memory) },
-            )
+            val activeTask = remember(state.tasks, sessionKey) { sessionNavigationTask(tasksForSession(state.tasks, sessionKey)) }
+            val activeJob = remember(state.backgroundTasks, sessionKey) { sessionNavigationBackground(backgroundForSession(state.backgroundTasks, sessionKey)) }
+            val label = when {
+                state.tasksError != null || state.backgroundError != null -> "任务状态读取失败"
+                activeTask?.status?.taskIsActive() == true || activeTask?.status?.taskNeedsAttention() == true ||
+                    activeJob?.state?.taskIsActive() == true || activeJob?.state?.taskNeedsAttention() == true ->
+                    sessionProgressLabel(activeTask, activeJob)
+                else -> null
+            }
+            if (label != null) {
+                val open = LocalSessionTools.current
+                TextButton(onClick = { open(SessionTool.Details) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
 
         val scrollScope = rememberCoroutineScope()
@@ -2096,6 +2118,13 @@ private fun ChatConversation(
             onDispose {
                 if (restoredSession == sessionId) {
                     val searchPosition = if (sessionSearchOpen) searchReturnPosition(latestDisplayRows) else null
+                    tabs.save(sessionId, com.luckyagent.android.ui.util.ScrollAnchor(
+                        messageId = if (sessionSearchOpen) searchReturnRowKey.orEmpty() else
+                            listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String ?: "",
+                        index = searchPosition?.first ?: listState.firstVisibleItemIndex,
+                        offset = searchPosition?.second ?: listState.firstVisibleItemScrollOffset,
+                        followLatest = if (sessionSearchOpen) searchReturnFollowLatest else followLatest,
+                    ))
                     vm.saveScrollAnchor(
                         sessionId,
                         searchPosition?.first ?: listState.firstVisibleItemIndex,
@@ -2143,7 +2172,7 @@ private fun ChatConversation(
             historyLoading = state.historyLoading,
             historyReady = vm.historyReadyFor(state.settings.sessionId, state.settings.apiBase, state.settings.apiKey),
             hasMessages = timeline.isNotEmpty(),
-            anchor = null,
+            anchor = tabs.anchor(sessionKey),
             followLatest = followLatest,
             restored = restoredSession == state.settings.sessionId,
             onRestored = { restoredSession = state.settings.sessionId },
@@ -2213,12 +2242,15 @@ private fun ChatConversation(
             }.toMap()
         }
         SearchHitNavigationEffect(listState, displayRows, activeHitId, sessionSearchOpen, expectedItemCount)
+        val turns = remember(scaleOpen, displayRows, layoutTimeline) {
+            if (scaleOpen) loadedTurns(layoutTimeline, displayRows) else emptyList()
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             PullToRefreshBox(
                 state = refreshState,
                 isRefreshing = state.historyLoading || state.historyRefreshing,
                 onRefresh = { vm.loadHistory(reset = true) },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().padding(end = if (turns.isEmpty()) 0.dp else 48.dp),
                 indicator = {
                     PullToRefreshDefaults.Indicator(
                         state = refreshState,
@@ -2409,6 +2441,13 @@ private fun ChatConversation(
                     item(key = "chat-tail") { Spacer(Modifier.height(1.dp)) }
                 }
             }
+            if (turns.isNotEmpty()) {
+                TurnScale(turns, listState, onJump = { turn ->
+                    followLatest = false
+                    val index = latestDisplayRows.indexOfFirst { it.key == turn.rowKey }
+                    if (index >= 0) listState.requestScrollToItem(index)
+                }, modifier = Modifier.matchParentSize())
+            }
             ChatFloatingDate(
                 listState, displayRows, dayByMessageId,
                 Modifier.align(Alignment.TopCenter),
@@ -2547,6 +2586,7 @@ private fun ChatConversation(
             onVoiceCapture = onVoiceCapture,
             onVisualPick = onVisualPick,
             onFilePick = onFilePick,
+            onPickModel = { onToggleAttachment(); showModelSheet = true },
             onExpandDraft = onExpandDraft,
             expandingDraft = state.composerExpanding,
             expandError = state.composerExpandError,
@@ -2688,6 +2728,53 @@ private fun WorkReturnCard(
                 Button(onClick = onOpenResult) { Text("打开结果") }
             }
             TextButton(onClick = onOpenDetail) { Text("打开详情") }
+        }
+    }
+}
+
+@Composable
+internal fun SessionToolSheet(tool: SessionTool, vm: AppViewModel, close: () -> Unit) {
+    val state by vm.ui.collectAsState()
+    if (tool == SessionTool.Models) {
+        LaunchedEffect(state.taskConnection) {
+            vm.loadModels()
+            vm.loadModelEffort()
+        }
+        ModelSwitchSheet(
+            state = state, onDismiss = close,
+            onRetry = { vm.loadModels(force = true) },
+            onRetryEffort = { vm.loadModelEffort(force = true) },
+            onSetEffort = vm::setModelEffort,
+            onSelect = { vm.switchModel(it); close() },
+        )
+    } else {
+        ModalBottomSheet(onDismissRequest = close, containerColor = CloverTheme.colors.surface) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                SessionNavigationCard(
+                    sessionId = state.settings.sessionId,
+                    tasks = state.tasks,
+                    background = state.backgroundTasks,
+                    hiddenCards = state.hiddenSessionCards,
+                    tasksError = state.tasksError,
+                    backgroundError = state.backgroundError,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    onHideCard = { kind, id -> vm.hideSessionCard(state.settings.sessionId, kind, id) },
+                    onHidePanel = {
+                        vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Panel, SESSION_PANEL_CARD_ID)
+                        close()
+                    },
+                    onOpenTask = { taskId ->
+                        if (taskId != null) vm.selectTask(taskId)
+                        close(); vm.navigate(AppDestination.Tasks)
+                    },
+                    onOpenBackground = { taskId ->
+                        if (taskId != null) vm.selectBackgroundTask(taskId)
+                        close(); vm.navigate(AppDestination.Background)
+                    },
+                    onOpenTrace = { close(); vm.navigate(AppDestination.Trajectory) },
+                    onOpenMemory = { close(); vm.navigate(AppDestination.Memory) },
+                )
+            }
         }
     }
 }
@@ -2906,6 +2993,10 @@ internal fun ChatTopBar(
     state: AppUiState,
     onMenu: () -> Unit,
     showMenu: Boolean,
+    deckCount: Int = 0,
+    onDeck: (() -> Unit)? = null,
+    showScale: Boolean = false,
+    onScale: (() -> Unit)? = null,
     onNewSession: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenModel: () -> Unit,
@@ -2939,23 +3030,15 @@ internal fun ChatTopBar(
         }
     }
     val openNavigation = LocalOpenNavigationDrawer.current
-    val hasWallpaper = state.settings.chatBackgroundFile.isNotBlank()
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(palette.bg.copy(alpha = state.settings.chromeOpacity.coerceIn(0, 100) / 100f)),
-    ) {
-        if (!hasWallpaper) HorizontalDivider(color = palette.border.copy(alpha = .55f))
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 10.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (showMenu) {
-                IconButton(onClick = onMenu) {
-                    Icon(Icons.Outlined.Menu, contentDescription = "打开会话", tint = palette.textSecondary)
+            if (!searching && (openNavigation != null || showMenu)) {
+                IconButton(onClick = openNavigation ?: onMenu) {
+                    Icon(Icons.Outlined.Menu, contentDescription = if (openNavigation != null) "打开导航" else "打开会话",
+                        tint = palette.text)
                 }
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -2970,16 +3053,6 @@ internal fun ChatTopBar(
                             if (searchQuery.isEmpty()) Text("搜索此会话", color = palette.textTertiary)
                             inner()
                         },
-                    )
-                } else when (chatTopBarLead(state.settings.connectionMode, state.socketState)) {
-                    ChatTopBarLead.Connect -> ConnectLead(
-                        state = state,
-                        onConnect = onConnect,
-                        onOpenSettings = onOpenSettings,
-                    )
-                    ChatTopBarLead.Model -> ModelSwitchButton(
-                        state = state,
-                        onClick = onOpenModel,
                     )
                 }
             }
@@ -2999,10 +3072,22 @@ internal fun ChatTopBar(
                     onDismissRequest = { moreExpanded = false },
                     shape = RoundedCornerShape(CloverRadii.Media),
                     containerColor = palette.surface,
-                    tonalElevation = 3.dp,
-                    shadowElevation = 6.dp,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
                     border = BorderStroke(1.dp, palette.border.copy(alpha = .65f)),
                 ) {
+                    if (onDeck != null) {
+                        ChatMenuItem("会话总览 · $deckCount", Icons.Outlined.GridOn) {
+                            moreExpanded = false
+                            onDeck()
+                        }
+                    }
+                    if (onScale != null && !searching) {
+                        ChatMenuItem(if (showScale) "隐藏轮次刻度" else "轮次刻度", Icons.Outlined.Timeline) {
+                            moreExpanded = false
+                            onScale()
+                        }
+                    }
                     if (com.luckyagent.android.BuildConfig.FLUTTER_TASK_DETAIL && trial != null) {
                         ChatMenuItem(if (trial.enabled) "切回原版聊天" else "试用 Flutter 聊天", Icons.Outlined.Apps) {
                             moreExpanded = false
@@ -3029,8 +3114,11 @@ internal fun ChatTopBar(
                         moreExpanded = false
                         onNewSession()
                     }
+                    if (chatTopBarLead(state.settings.connectionMode, state.socketState) == ChatTopBarLead.Connect) {
+                        ConnectLead(state, onConnect, onOpenSettings)
+                    }
                     MenuDivider()
-                    openNavigation?.let { onOpen ->
+                    openNavigation?.takeIf { onDeck == null }?.let { onOpen ->
                         ChatMenuItem("这台电脑", Icons.Outlined.Apps) {
                             moreExpanded = false
                             onOpen()
@@ -3699,44 +3787,35 @@ private fun MessageMetadata(bubble: ChatBubble) {
     val summary = messageRunSummary(bubble)
     if (summary.isBlank()) return
 
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Row(
-            Modifier
-                .fillMaxWidth()
+            Modifier.heightIn(min = if (usage != null) 44.dp else 28.dp)
                 .clickable(enabled = usage != null) { expanded = !expanded },
-            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "运行详情 · $summary",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
+            Text("运行详情 · $summary", style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary, modifier = Modifier.weight(1f, fill = false))
+            if (usage != null) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                if (expanded) "收起运行详情" else "展开运行详情", Modifier.size(17.dp), tint = palette.textSecondary)
         }
         if (expanded && usage != null) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalAlignment = Alignment.End,
-            ) {
-                Text("输入 ${formatTokenCount(usage.inputTokens)}", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-                if (usage.cachedInputTokens > 0) {
-                    Text(
-                        "缓存 ${formatTokenCount(usage.cachedInputTokens)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textTertiary,
-                    )
-                }
-                Text("输出 ${formatTokenCount(usage.outputTokens)}", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-                Text("总计 ${formatTokenCount(usage.totalTokens)}", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-                usage.model?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            Column(Modifier.widthIn(max = 260.dp).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                RunStat("输入", formatTokenCount(usage.inputTokens))
+                if (usage.cachedInputTokens > 0) RunStat("缓存", formatTokenCount(usage.cachedInputTokens))
+                RunStat("输出", formatTokenCount(usage.outputTokens))
+                RunStat("总计", formatTokenCount(usage.totalTokens))
+                usage.model?.takeIf(String::isNotBlank)?.let { RunStat("模型", it) }
             }
         }
+    }
+}
+
+@Composable
+private fun RunStat(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(label, color = CloverTheme.colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        Text(value, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            color = CloverTheme.colors.text, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -4459,6 +4538,7 @@ private fun ComposerBar(
     onChange: (String) -> Unit,
     onDraftChanged: () -> Unit = {},
     onSend: () -> Unit,
+    onPickModel: () -> Unit,
     showAttachmentOptions: Boolean,
     onToggleAttachment: () -> Unit,
     onCameraCapture: () -> Unit,
@@ -4605,6 +4685,9 @@ private fun ComposerBar(
                         onToggleAttachment()
                     },
                 )
+                if (chatTopBarLead(state.settings.connectionMode, state.socketState) == ChatTopBarLead.Model) {
+                    ModelSwitchButton(state = state, onClick = onPickModel)
+                }
                 Spacer(Modifier.height(6.dp))
             }
         }
@@ -5635,7 +5718,7 @@ private fun ModelSwitchButton(
 }
 
 @Composable
-private fun ModelSwitchSheet(
+internal fun ModelSwitchSheet(
     state: AppUiState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,

@@ -613,6 +613,7 @@ class AppViewModel(
 ) : ViewModel() {
     /** Survives configuration and layout changes; see [SessionSearchUiState]. */
     val sessionSearch = com.luckyagent.android.ui.screens.SessionSearchUiState()
+    internal val tabOwner = com.luckyagent.android.ui.screens.TabOwner()
     private val _ui = MutableStateFlow(
         AppUiState(
             settingsReady = false,
@@ -4574,7 +4575,7 @@ class AppViewModel(
             maxEdge = 512,
             apply = { settings, savedName -> settings.copy(avatarFile = savedName) },
             cleared = "已恢复默认头像",
-            saved = "头像已更换，对话页顶栏和助手消息旁会显示",
+            saved = "头像已更换",
             failed = "这张图片没能换成头像，换一张 JPG 或 PNG 再试",
         )
     }
