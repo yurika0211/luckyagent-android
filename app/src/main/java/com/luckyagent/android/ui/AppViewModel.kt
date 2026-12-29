@@ -1006,10 +1006,7 @@ class AppViewModel(
                 ApprovalOption(id = "cancel", label = "取消", kind = "cancel"),
             )
         } else {
-            listOf(
-                ApprovalOption(id = "allow", label = "允许", kind = "allow_once"),
-                ApprovalOption(id = "deny", label = "拒绝", kind = "deny"),
-            )
+            approvalDecisions(text("action"))
         }
         val approval = PendingApproval(
             provider = text("provider") ?: "runtime",
