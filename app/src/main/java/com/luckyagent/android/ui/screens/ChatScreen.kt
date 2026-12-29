@@ -289,7 +289,9 @@ import com.luckyagent.android.ui.components.LoadShareLinks
 import com.luckyagent.android.ui.components.RevokeShareLink
 import com.luckyagent.android.ui.components.MarkdownText
 import com.luckyagent.android.ui.OpenUiHostCall
+import com.luckyagent.android.ui.components.OpenUiSession
 import com.luckyagent.android.ui.components.OpenUiTree
+import com.luckyagent.android.ui.components.rememberOpenUiSession
 import com.luckyagent.android.ui.components.bundleDeliverableTargets
 import com.luckyagent.android.ui.components.shouldHideRawFileSendToolOutput
 import com.luckyagent.android.data.openui.OpenUiAction
@@ -1692,6 +1694,9 @@ private fun ChatConversation(
     val timeline = remember(state.bubbles) { timelineCache.update(state.bubbles) }
     val layoutTimeline = timelineCache.layoutTimeline
     val layoutBubbles = timelineCache.layoutBubbles
+    val openUiSession = androidx.compose.runtime.key(searchIdentity) {
+        rememberOpenUiSession(state.settings.sessionId, state.taskConnection, state.bubbles)
+    }
     val days = remember(layoutTimeline) {
         layoutTimeline.map { item ->
             val created = (item as? ChatTimelineItem.Message)?.bubble?.createdAt
@@ -2316,6 +2321,8 @@ private fun ChatConversation(
                                 imageHeaders = imageHeaders,
                                 imageBaseUrl = state.settings.apiBase,
                                 surfaceActive = bubbleSurfaceActive(settledVisibleKeys, item.key),
+                                openUiSession = openUiSession,
+                                openUiVisible = { listState.layoutInfo.visibleItemsInfo.any { it.key == item.key } },
                                 onDownload = onDownloadAction,
                                 onCancelDownload = onCancelDownloadAction,
                                 onOpenFile = onOpenFileAction,
@@ -3218,6 +3225,8 @@ internal fun BubbleRow(
     flatTop: Boolean = false,
     flatBottom: Boolean = false,
     showAvatar: Boolean = true,
+    openUiSession: OpenUiSession? = null,
+    openUiVisible: (() -> Boolean)? = null,
 ) {
     val palette = CloverTheme.colors
     var menuExpanded by remember(bubble.id) { mutableStateOf(false) }
@@ -3352,6 +3361,9 @@ internal fun BubbleRow(
                             }
                             OpenUiTree(
                                 tree = tree,
+                                session = openUiSession,
+                                messageId = bubble.id,
+                                visible = openUiVisible,
                                 interactive = !bubble.streaming && tree.state != "streaming",
                                 selectedWidgetIds = openUiSelection,
                                 onNodeAction = { nodeId, widgetId, label ->
