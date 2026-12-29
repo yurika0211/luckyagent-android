@@ -1749,7 +1749,7 @@ private fun ChatConversation(
             rows.lastIndex,
         )
     var followLatest by remember(tabs, sessionKey) {
-        mutableStateOf(false)
+        mutableStateOf(tabs.anchor(sessionKey)?.followLatest == true)
     }
     val listState = remember(tabs, sessionKey) { LazyListState() }
     LaunchedEffect(state.performanceDiagnosticsActive, listState) {
@@ -2256,8 +2256,8 @@ private fun ChatConversation(
             }.toMap()
         }
         SearchHitNavigationEffect(listState, displayRows, activeHitId, sessionSearchOpen, expectedItemCount)
-        val turns = remember(scaleOpen, displayRows, layoutTimeline) {
-            if (scaleOpen) loadedTurns(layoutTimeline, displayRows) else emptyList()
+        val turns = remember(scaleOpen, sessionSearchOpen, displayRows, layoutTimeline) {
+            if (scaleOpen && !sessionSearchOpen) loadedTurns(layoutTimeline, displayRows) else emptyList()
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             PullToRefreshBox(
@@ -2507,7 +2507,7 @@ private fun ChatConversation(
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = 12.dp)
+                        .padding(end = if (turns.isEmpty()) 12.dp else 60.dp, bottom = 12.dp)
                         .clip(RoundedCornerShape(CloverRadii.Pill))
                         .background(palette.surface.copy(alpha = .96f))
                         .border(0.5.dp, palette.border.copy(alpha = .45f), RoundedCornerShape(CloverRadii.Pill)),
@@ -2637,6 +2637,7 @@ private fun ChatConversation(
             ModelSwitchSheet(
                 state = state,
                 onDismiss = { showModelSheet = false },
+                quick = true,
                 onRetry = { vm.loadModels(force = true) },
                 onRetryEffort = { vm.loadModelEffort(force = true) },
                 onSetEffort = vm::setModelEffort,
@@ -2824,9 +2825,7 @@ private fun SessionNavigationCard(
     val featured = remember(mine) { sessionNavigationTask(mine) }
     val featuredBoard = remember(board) { sessionNavigationBackground(board) }
     val quiet = featured == null && featuredBoard == null
-    // The task and background entries are gone from the drawer, so this card must
-    // open them unconditionally. Otherwise a session with no task of its own has
-    // no way to reach the global task list or the board.
+    // Session details also open the global lists when this session has no task of its own.
     val failure = when {
         tasksError != null && backgroundError != null -> "任务和后台列表读取失败"
         tasksError != null -> "任务列表读取失败"
@@ -3040,7 +3039,8 @@ internal fun ChatTopBar(
     val palette = CloverTheme.colors
     var moreExpanded by rememberSaveable { mutableStateOf(false) }
     val openNavigation = LocalOpenNavigationDrawer.current
-    Column(Modifier.fillMaxWidth()) {
+    val wallpaper = com.luckyagent.android.ui.components.LocalHasWallpaper.current
+    Column(Modifier.fillMaxWidth().then(if (wallpaper) Modifier else Modifier.background(palette.bg))) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -3173,8 +3173,8 @@ private fun MenuDivider() {
 }
 
 @Composable
-private fun ChatBackground(settings: com.luckyagent.android.data.settings.ClientSettings) {
-    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile)
+internal fun ChatBackground(settings: com.luckyagent.android.data.settings.ClientSettings) {
+    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile, version = settings.chatBackgroundVersion)
     if (model == null) {
         Box(Modifier.fillMaxSize().background(CloverTheme.colors.bg))
         return
@@ -5696,6 +5696,7 @@ internal fun ModelSwitchSheet(
     onRetryEffort: () -> Unit,
     onSetEffort: (String) -> Unit,
     onSelect: (ModelRef) -> Unit,
+    quick: Boolean = false,
 ) {
     val palette = CloverTheme.colors
     val sections = remember(state.models) { modelSheetSections(state.models) }
@@ -5705,13 +5706,13 @@ internal fun ModelSwitchSheet(
     var showEffortOptions by rememberSaveable { mutableStateOf(false) }
     val effort = state.modelEffort
     val effortSupported = effort?.supported == true
-    val effortOptions = effort?.options.orEmpty().filter { it.isNotBlank() }
+    val effortOptions = availableEfforts(effort?.options.orEmpty())
     val effortLabel = when {
         state.modelEffortLoading && effort == null -> "加载中…"
         effort == null -> "不可用"
         effort != null && !effortSupported -> "暂不支持"
         effort?.effort.isNullOrBlank() || effort?.effort.equals("auto", ignoreCase = true) -> "自动"
-        else -> effort?.effort.orEmpty()
+        else -> effortTitle(effort?.effort.orEmpty())
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -5730,7 +5731,7 @@ internal fun ModelSwitchSheet(
             ) {
                 Spacer(Modifier.width(48.dp))
                 Text(
-                    "选择功能模型",
+                    if (quick) "切换模型" else "模型管理",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
@@ -5803,7 +5804,7 @@ internal fun ModelSwitchSheet(
                     }
                 }
             }
-            if (functionSections.isNotEmpty()) {
+            if (!quick && functionSections.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 ModelPickerLink(
                     icon = Icons.Outlined.MoreHoriz,
@@ -5812,7 +5813,7 @@ internal fun ModelSwitchSheet(
                     onClick = { showFunctionModels = !showFunctionModels },
                 )
             }
-            if (showFunctionModels) {
+            if (!quick && showFunctionModels) {
                 functionSections.forEach { (kind, models) ->
                     val active = state.activeModels[kind] ?: models.firstOrNull { it.current }
                     Text(
@@ -5899,7 +5900,7 @@ internal fun ModelSwitchSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(option, style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                                    Text(effortTitle(option), style = MaterialTheme.typography.bodyMedium, color = palette.text)
                                     if (selected) Text("当前选择", style = MaterialTheme.typography.labelSmall, color = palette.accent)
                                 }
                                 if (selected) Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
@@ -5932,20 +5933,6 @@ private fun ModelPickerCardRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(CloverRadii.Nested))
-                .background(palette.surfaceAlt),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                (model.provider ?: model.id).trim().firstOrNull()?.uppercase() ?: "M",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = palette.textSecondary,
-            )
-        }
         Column(Modifier.weight(1f)) {
             Text(
                 model.displayName?.takeIf { it.isNotBlank() } ?: model.id,
@@ -5954,14 +5941,10 @@ private fun ModelPickerCardRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                ModelCapabilityChip("GF")
-                if (model.capabilities?.toString()?.contains("vision", ignoreCase = true) == true ||
-                    model.capabilities?.toString()?.contains("image", ignoreCase = true) == true ||
-                    model.capabilities?.toString()?.contains("multimodal", ignoreCase = true) == true
-                ) {
-                    ModelCapabilityChip("多模态")
-                }
+            val subtitle = modelSubtitle(model)
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         when {
@@ -5971,16 +5954,36 @@ private fun ModelPickerCardRow(
     }
 }
 
-@Composable
-private fun ModelCapabilityChip(label: String) {
-    val palette = CloverTheme.colors
-    Surface(
-        shape = RoundedCornerShape(CloverRadii.Pill),
-        color = palette.surfaceAlt,
-        border = BorderStroke(1.dp, palette.border.copy(alpha = .7f)),
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+internal fun availableEfforts(options: List<String>) =
+    options.filter { it.isNotBlank() && !it.trim().equals("ultra", true) }.distinctBy { it.trim().lowercase() }
+
+private fun effortTitle(option: String): String = when (option.trim().lowercase()) {
+    "low" -> "Low"
+    "medium" -> "Medium"
+    "high" -> "High"
+    "xhigh", "x_high", "x-high" -> "X High"
+    "max" -> "Max"
+    "auto" -> "自动"
+    "ultra" -> "由服务端设置"
+    else -> option
+}
+
+internal fun modelSubtitle(model: ModelRef): String {
+    val features = setOf("vision", "image", "multimodal")
+    val multimodal = when (val data = model.capabilities) {
+        is kotlinx.serialization.json.JsonObject -> data.any { (key, value) ->
+            key.lowercase() in features && value == kotlinx.serialization.json.JsonPrimitive(true)
+        }
+        is kotlinx.serialization.json.JsonArray -> data.any {
+            it is kotlinx.serialization.json.JsonPrimitive && it.content.lowercase() in features
+        }
+        is kotlinx.serialization.json.JsonPrimitive -> data.content.lowercase() in features
+        else -> false
     }
+    return listOfNotNull(
+        model.provider?.trim()?.takeIf { it.isNotEmpty() && !it.equals(model.displayName ?: model.id, true) },
+        "多模态".takeIf { multimodal },
+    ).joinToString(" · ")
 }
 
 @Composable

@@ -23,6 +23,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.components.LocalHasWallpaper
+import com.luckyagent.android.ui.components.effectiveChromeAlpha
+import com.luckyagent.android.ui.components.effectiveCardAlpha
 import com.luckyagent.android.ui.util.ScrollAnchor
 import com.luckyagent.android.ui.util.TimelineRow
 import kotlinx.coroutines.delay
@@ -175,14 +178,19 @@ internal fun SessionDeck(
     browserRows: @Composable () -> Unit = {},
 ) {
     val colors = CloverTheme.colors
+    val wallpaper = LocalHasWallpaper.current
+    val chromeAlpha = effectiveChromeAlpha(wallpaper, state.settings.chromeOpacity / 100f)
+    val cardAlpha = effectiveCardAlpha(wallpaper, state.settings.cardOpacity / 100f)
     val main = state.mainSessionId
     val current = state.settings.sessionId
     val ids = tabs.visible(main, current).filterNot { it in fixedIds }
     val sessions = remember(state.sessions) { state.sessions.associateBy { it.id } }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = colors.bg) {
+        Box(Modifier.fillMaxSize().background(colors.bg)) {
+            if (wallpaper) ChatBackground(state.settings)
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().background(colors.surface.copy(alpha = chromeAlpha), RoundedCornerShape(14.dp))
+                    .padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("会话总览", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = colors.text)
                     if (state.settings.connectionMode != "standalone") {
                         TextButton(onClick = onCreate) { Icon(Icons.Outlined.Add, null); Text("新建") }
@@ -206,7 +214,8 @@ internal fun SessionDeck(
                                 val label = item?.title ?: if (id == main) "主会话" else id
                                 Column(
                                     Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(14.dp))
-                                        .background(if (selected) colors.text.copy(alpha = .10f) else colors.surfaceAlt)
+                                        .background((if (wallpaper) colors.surface else colors.surfaceAlt).copy(alpha = cardAlpha))
+                                        .background(colors.text.copy(alpha = if (selected) .09f else 0f))
                                         .semantics { this.selected = selected }
                                         .clickable(role = Role.Button) { onOpen(id) }.padding(start = 10.dp),
                                 ) {
@@ -232,7 +241,7 @@ internal fun SessionDeck(
                                         style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
                                         maxLines = 3, overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (selected) Text("✓ 当前会话", Modifier.padding(bottom = 8.dp),
+                                    if (selected) Text("当前会话", Modifier.padding(bottom = 8.dp),
                                         color = colors.text, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
