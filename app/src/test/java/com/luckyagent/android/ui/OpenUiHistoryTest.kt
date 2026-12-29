@@ -61,6 +61,7 @@ class OpenUiHistoryTest {
                 content = "",
                 toolCalls = listOf(HistoryToolCall(id = "call-3", name = "present_ui", arguments = tree)),
             ),
+            ProviderMessage(role = "tool", name = "present_ui", content = "OpenUI tree t1 accepted", toolCallId = "call-3"),
             ProviderMessage(role = "assistant", content = "第一轮答案"),
             ProviderMessage(role = "user", content = "第二轮"),
             ProviderMessage(role = "assistant", content = "第二轮答案"),
