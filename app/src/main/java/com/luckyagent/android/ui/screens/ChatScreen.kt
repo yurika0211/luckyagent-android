@@ -16,7 +16,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -165,7 +164,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.luckyagent.android.ui.components.CloverCard
-import com.luckyagent.android.ui.components.CloverMark
+import com.luckyagent.android.ui.components.CloverFrames
 import com.luckyagent.android.ui.components.StartupPhase
 import com.luckyagent.android.ui.components.StartupReconcileBar
 import com.luckyagent.android.ui.components.StartupWait
@@ -2593,6 +2592,8 @@ private fun ChatConversation(
         }
         ComposerBar(
             state = state,
+            animateActivity = visible && !deckOpen && browserTabs.selected == null &&
+                browserUrl == null && (!callOpen || callMinimized),
             vm = vm,
             onChange = vm::updateComposer,
             onDraftChanged = vm::persistComposerDraft,
@@ -4509,6 +4510,7 @@ private fun MonoBlock(text: String) {
 @Composable
 private fun ComposerBar(
     state: AppUiState,
+    animateActivity: Boolean,
     vm: AppViewModel,
     onChange: (String) -> Unit,
     onDraftChanged: () -> Unit = {},
@@ -4847,8 +4849,7 @@ private fun ComposerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                CloverPulseIndicator()
-                StreamingDots()
+                CloverFrames(animate = animateActivity)
                 Text(
                     if (activityLabel == ComposerActivityLabel.Executing) "执行中" else "生成中",
                     style = MaterialTheme.typography.labelSmall,
@@ -5605,11 +5606,7 @@ private fun ConnectLead(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when {
-            connecting -> CircularProgressIndicator(
-                modifier = Modifier.size(15.dp),
-                strokeWidth = 1.6.dp,
-                color = palette.warning,
-            )
+            connecting -> CloverFrames(size = 18.dp)
             failed -> Icon(
                 Icons.Outlined.ErrorOutline,
                 contentDescription = null,
@@ -6196,32 +6193,6 @@ private fun CloverPulseIndicator(
         drawCircle(tint.copy(alpha = pulse), radius, androidx.compose.ui.geometry.Offset(x2, y1))
         drawCircle(tint.copy(alpha = pulse), radius, androidx.compose.ui.geometry.Offset(x1, y2))
         drawCircle(tint.copy(alpha = pulse), radius, androidx.compose.ui.geometry.Offset(x2, y2))
-    }
-}
-
-@Composable
-private fun StreamingDots() {
-    val transition = rememberInfiniteTransition(label = "streaming-dots")
-    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        repeat(3) { index ->
-            val alpha = transition.animateFloat(
-                initialValue = .22f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    keyframes {
-                        durationMillis = 1200
-                        .22f at 0
-                        .22f at (index * 150)
-                        1f at (index * 150 + 180)
-                        .22f at (index * 150 + 430)
-                        .22f at 1200
-                    },
-                    RepeatMode.Restart,
-                ),
-                label = "dot-$index",
-            ).value
-            Box(Modifier.size(4.dp).clip(CircleShape).background(CloverTheme.colors.success.copy(alpha = alpha)))
-        }
     }
 }
 
@@ -7084,7 +7055,7 @@ private fun SessionDrawer(
                     }
                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                         if (state.sessionsLoading && sessions.isNotEmpty()) {
-                            CloverMark(size = 18.dp, contentDescription = StartupPhase.Sessions)
+                            CloverFrames(size = 18.dp, contentDescription = StartupPhase.Sessions)
                         } else {
                             IconButton(onClick = onRefresh) {
                                 Icon(Icons.Outlined.Refresh, contentDescription = "刷新会话列表", tint = colors.text)
