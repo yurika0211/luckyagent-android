@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.screens
 
 import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -60,10 +61,19 @@ class ChatVoiceCallInstrumentedTest {
         compose.waitUntil(timeoutMillis = 6_000) {
             val root = automation.rootInActiveWindow ?: return@waitUntil false
             val frame = Rect().also { root.getBoundsInScreen(it) }
-            root.findAccessibilityNodeInfosByText("拨打").any { node ->
-                val hit = Rect().also { node.getBoundsInScreen(it) }
-                node.text?.toString() == "拨打" && node.isVisibleToUser && !hit.isEmpty && frame.contains(hit)
+            // Compose exposes virtual children but does not implement the platform text search.
+            fun visibleDial(node: AccessibilityNodeInfo): Boolean {
+                if (node.text?.toString() == "拨打") {
+                    val hit = Rect().also { node.getBoundsInScreen(it) }
+                    return node.isVisibleToUser && !hit.isEmpty && frame.contains(hit)
+                }
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i) ?: continue
+                    if (visibleDial(child)) return true
+                }
+                return false
             }
+            visibleDial(root)
         }
         compose.onNodeWithText("拨打").assertIsDisplayed().performClick()
         compose.runOnIdle { waiting = true }
