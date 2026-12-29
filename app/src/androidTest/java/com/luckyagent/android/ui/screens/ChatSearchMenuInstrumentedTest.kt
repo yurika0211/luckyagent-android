@@ -107,9 +107,12 @@ class ChatSearchMenuInstrumentedTest {
     }
 
     @Test fun openPageRejectsAnAddressThatIsNotAWebPage() {
+        val tabs = com.luckyagent.android.ui.components.BrowserTabs()
         compose.setContent {
             CloverTheme {
+                com.luckyagent.android.ui.components.BrowserWorkspace(tabs, visible = true)
                 ChatTopBar(
+                    onOpenBrowser = tabs::create,
                     state = AppUiState(),
                     onMenu = {},
                     showMenu = false,
@@ -125,8 +128,8 @@ class ChatSearchMenuInstrumentedTest {
         compose.onNodeWithContentDescription("更多").performClick()
         compose.onNodeWithText("打开网页").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("javascript:alert(1)")
-        compose.onNodeWithText("打开").performClick()
-        compose.onNodeWithText("这不是一个网页地址").assertIsDisplayed()
+        compose.onNodeWithContentDescription("打开").performClick()
+        compose.onNodeWithText("请输入有效的公开 HTTPS 网址").assertIsDisplayed()
         compose.onNodeWithText("打开网页").assertIsDisplayed()
     }
 }
