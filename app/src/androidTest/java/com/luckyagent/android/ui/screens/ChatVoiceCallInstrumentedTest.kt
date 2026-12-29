@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.screens
 
+import android.graphics.Rect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.luckyagent.android.data.api.ApprovalOption
 import com.luckyagent.android.data.api.PendingApproval
 import com.luckyagent.android.data.settings.ClientSettings
@@ -53,7 +55,17 @@ class ChatVoiceCallInstrumentedTest {
         compose.onNodeWithText("语音通话").assertIsDisplayed().performClick()
         compose.onNodeWithText("服务器配置的语音服务", substring = true).assertIsDisplayed()
         compose.runOnIdle { assertEquals(0, dials) }
-        compose.onNodeWithText("拨打").performClick()
+        // A semantics click alone succeeds even when the system clips the entire button.
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        compose.waitUntil(timeoutMillis = 6_000) {
+            val root = automation.rootInActiveWindow ?: return@waitUntil false
+            val frame = Rect().also { root.getBoundsInScreen(it) }
+            root.findAccessibilityNodeInfosByText("拨打").any { node ->
+                val hit = Rect().also { node.getBoundsInScreen(it) }
+                node.text?.toString() == "拨打" && node.isVisibleToUser && !hit.isEmpty && frame.contains(hit)
+            }
+        }
+        compose.onNodeWithText("拨打").assertIsDisplayed().performClick()
         compose.runOnIdle { waiting = true }
         compose.onNodeWithText("拨打").assertIsNotEnabled()
         compose.runOnIdle { waiting = false; denied = true }

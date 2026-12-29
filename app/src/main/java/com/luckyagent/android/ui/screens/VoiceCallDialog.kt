@@ -60,12 +60,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.luckyagent.android.ui.components.FullWindowDialog
 import com.luckyagent.android.data.api.PendingApproval
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
@@ -241,12 +240,7 @@ internal fun VoiceCallPanel(
         return
     }
 
-    Dialog(
-        onDismissRequest = onHangUp,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false,
-        ),
-    ) {
+    FullWindowDialog(onDismissRequest = onHangUp, dismissOnClickOutside = false) {
         Surface(Modifier.fillMaxSize(), color = colors.surface, contentColor = colors.text) {
             Column(
                 Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 12.dp),

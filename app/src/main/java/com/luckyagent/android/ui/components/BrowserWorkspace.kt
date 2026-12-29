@@ -41,8 +41,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.luckyagent.android.ui.theme.CloverTheme
 import java.io.IOException
@@ -97,9 +95,8 @@ internal fun BrowserWorkspace(tabs: BrowserTabs, visible: Boolean) {
     }
     val tab = tabs.selected ?: return
     key(tab.id) {
-        Dialog(
+        FullWindowDialog(
             onDismissRequest = { if (tab.canGoBack) tab.back() else tabs.minimize() },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             BrowserPanel(tabs, tab)
         }

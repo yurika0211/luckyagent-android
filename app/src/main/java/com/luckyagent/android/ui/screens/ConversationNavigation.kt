@@ -19,8 +19,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.luckyagent.android.ui.components.FullWindowDialog
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.components.LocalHasWallpaper
@@ -185,7 +184,7 @@ internal fun SessionDeck(
     val current = state.settings.sessionId
     val ids = tabs.visible(main, current).filterNot { it in fixedIds }
     val sessions = remember(state.sessions) { state.sessions.associateBy { it.id } }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FullWindowDialog(onDismissRequest = onDismiss) {
         Box(Modifier.fillMaxSize().background(colors.bg)) {
             if (wallpaper) ChatBackground(state.settings)
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {

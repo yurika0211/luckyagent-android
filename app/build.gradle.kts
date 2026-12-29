@@ -42,8 +42,8 @@ android {
         buildConfigField("boolean", "FLUTTER_TASK_DETAIL", flutterTrial.toString())
         minSdk = 26
         targetSdk = 35
-        versionCode = 74
-        versionName = "0.1.87"
+        versionCode = 75
+        versionName = "0.1.88"
         buildConfigField("String", "DEFAULT_API_BASE", "\"http://10.0.2.2:9090\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
