@@ -100,8 +100,7 @@ internal fun DirectoryRow(
 }
 
 @Composable
-internal fun ProjectStrip(projects: Map<String, List<RuntimeSession>>) {
-    val open = LocalSessionTools.current
+internal fun ProjectStrip(projects: Map<String, List<RuntimeSession>>, open: (SessionTool.Projects) -> Unit) {
     val c = CloverTheme.colors
     Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable { open(SessionTool.Projects()) }.padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -121,7 +120,13 @@ internal fun ProjectStrip(projects: Map<String, List<RuntimeSession>>) {
 }
 
 @Composable
-internal fun ProjectDirectory(tool: SessionTool.Projects, state: AppUiState, vm: AppViewModel, close: () -> Unit) {
+internal fun ProjectDirectory(
+    tool: SessionTool.Projects,
+    state: AppUiState,
+    vm: AppViewModel,
+    close: () -> Unit,
+    onChatOpened: () -> Unit = {},
+) {
     val c = CloverTheme.colors
     val groups = remember(state.sessions) { projectSessions(state.sessions) }
     var current by remember(tool) { mutableStateOf(tool.name) }
@@ -131,6 +136,7 @@ internal fun ProjectDirectory(tool: SessionTool.Projects, state: AppUiState, vm:
     fun back() { if (active != null && tool.name == null) current = null else close() }
     fun returnToChat() {
         close()
+        onChatOpened()
         if (state.destination != AppDestination.Chat) vm.navigate(AppDestination.Chat)
     }
     FullWindowDialog(onDismissRequest = ::back) {
@@ -172,9 +178,6 @@ internal fun ProjectDirectory(tool: SessionTool.Projects, state: AppUiState, vm:
                                     returnToChat()
                                 }
                             })
-                        }
-                        if (rows.isNotEmpty()) item {
-                            TextButton(onClick = { title = "" }, modifier = Modifier.fillMaxWidth()) { Text("在此项目新建会话") }
                         }
                     }
                 }

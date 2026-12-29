@@ -1183,6 +1183,16 @@ fun ChatScreen(
             maxWidth >= 900.dp &&
                 (maxWidth - sessionPaneWidth - (if (railOccupied) AppNavRailWidth else 0.dp)) >= MinMainContentWidth
 
+        // Keep a project opened from history on that navigation stack. Back returns
+        // to the directory, but choosing or creating a chat must also leave the pager.
+        var historyProject by remember(state.taskConnection) { mutableStateOf<SessionTool.Projects?>(null) }
+        historyProject?.let { project ->
+            ProjectDirectory(project, state, vm, close = { historyProject = null }, onChatOpened = {
+                if (!usePermanentSessionPane) {
+                    compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                }
+            })
+        }
         val sessionDrawer: @Composable (Boolean) -> Unit = { showClose ->
             val drawerOpen = usePermanentSessionPane && sessionPaneExpanded ||
                 !usePermanentSessionPane && compactPagerState.currentPage == sessionsPage
@@ -1206,6 +1216,7 @@ fun ChatScreen(
                 },
                 state = state,
                 drawerOpen = drawerOpen,
+                onOpenProjects = { historyProject = it },
                 listState = sessionListState,
                 onClose = {
                     if (usePermanentSessionPane) sessionPaneExpanded = false
@@ -2513,10 +2524,8 @@ private fun ChatConversation(
                         .border(0.5.dp, palette.border.copy(alpha = .45f), RoundedCornerShape(CloverRadii.Pill)),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .padding(horizontal = 14.dp)
                             .clickable {
                                 scrollScope.launch {
                                     val target = com.luckyagent.android.ui.util.jumpTargetIndex(displayRows, jumpSawUnread)
@@ -2530,8 +2539,11 @@ private fun ChatConversation(
                                     // reply grew while the scroll animated. Jumping to the unread line is not.
                                     followLatest = !sessionSearchOpen && (!unreadTarget || !listState.canScrollForward)
                                 }
-                            },
-                        contentAlignment = Alignment.Center,
+                            }
+                            .heightIn(min = 44.dp)
+                            .padding(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             Icons.Outlined.ExpandMore,
@@ -2547,7 +2559,6 @@ private fun ChatConversation(
                                 unreadCount.toString(),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.accent,
-                                modifier = Modifier.padding(start = 18.dp),
                             )
                         }
                     }
@@ -6789,6 +6800,7 @@ private fun SessionDrawer(
     isCurrent: () -> Boolean,
     state: AppUiState,
     drawerOpen: Boolean = true,
+    onOpenProjects: (SessionTool.Projects) -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     onClose: () -> Unit,
     onSelect: (String) -> Unit,
@@ -6994,7 +7006,7 @@ private fun SessionDrawer(
                             }
                         }
                     }
-                    if (projects.isNotEmpty() && query.isEmpty()) item(key = "project-strip") { ProjectStrip(projects) }
+                    if (projects.isNotEmpty() && query.isEmpty()) item(key = "project-strip") { ProjectStrip(projects, onOpenProjects) }
                     groups.forEach { (name, records) ->
                         item(key = "group:$name") {
                             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
