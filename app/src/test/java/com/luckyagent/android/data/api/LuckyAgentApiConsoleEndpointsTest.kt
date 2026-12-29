@@ -1,8 +1,12 @@
 package com.luckyagent.android.data.api
 
 import android.content.SharedPreferences
+import com.luckyagent.android.data.openui.openUiTreeFromToolArguments
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.data.settings.SettingsRepository
+import com.luckyagent.android.ui.ChatBubble
+import com.luckyagent.android.ui.CompletedReply
+import com.luckyagent.android.ui.projectHistoryBubbles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +82,34 @@ class LuckyAgentApiConsoleEndpointsTest {
     fun tearDown() {
         settingsJob.cancel()
         server.shutdown()
+    }
+
+    @Test
+    fun onlineHistoryRefreshRetainsTheWidgetAfterReplacingTheLiveAnswer() = runBlocking {
+        val args = """{"id":"tool:present_ui","arguments":{"tree":{"tree_id":"chart","state":"complete","nodes":[{"id":"w","type":"WebWidget","props":{"html":"<div>synthetic</div>"}}]}}}"""
+        val encoded = kotlinx.serialization.json.JsonPrimitive(args)
+        server.enqueue(MockResponse().setBody(
+            """{"id":"s1","message_count":4,"messages":[
+              {"role":"user","client_message_id":"req","content":"demo"},
+              {"role":"assistant","run_id":"r","tool_calls":[{"id":"c","name":"capability_execute","arguments":$encoded}]},
+              {"role":"tool","name":"capability_execute","run_id":"r","tool_call_id":"c","status":"ok","content":"OpenUI tree chart accepted (1 nodes, state complete)."},
+              {"role":"assistant","content":"done","run_id":"r"}
+            ]}""",
+        ))
+        val history = requireNotNull(api.sessionHistory("s1").getOrThrow().history)
+        assertEquals("/api/v1/sessions/s1", server.takeRequest().requestUrl?.encodedPath)
+        val stored = projectHistoryBubbles(history.messages)
+        val live = listOf(
+            ChatBubble("req", "user", "demo", outboundId = "req"),
+            ChatBubble("live", "assistant", "done", openUi = openUiTreeFromToolArguments(
+                """{"tree_id":"chart","state":"complete","nodes":[{"id":"w","type":"WebWidget","props":{"html":"<div>synthetic</div>"}}]}""",
+            )),
+        )
+        val recent = CompletedReply("s1", "req", "live", 0).missingRows("s1", live, stored)
+        assertTrue(recent.isEmpty())
+        assertEquals("chart", live.last().openUi?.treeId)
+        assertEquals(live.last().openUi, (stored + recent).last().openUi)
+        assertEquals(listOf("user", "assistant"), stored.map { it.role })
     }
 
     @Test

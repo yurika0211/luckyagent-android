@@ -1,8 +1,23 @@
 package com.luckyagent.android.data.api
 
 import com.luckyagent.android.data.openui.OpenUiAction
+import com.luckyagent.android.data.openui.asOpenUiDelta
+import com.luckyagent.android.data.openui.htmlSource
 import com.luckyagent.android.data.settings.ClientSettings
+import com.luckyagent.android.ui.ChatBubble
+import com.luckyagent.android.ui.InboundEventGate
+import com.luckyagent.android.ui.attachOpenUiDeltaToBubbles
+import com.luckyagent.android.ui.finalizeAssistantBubbles
+import com.luckyagent.android.ui.shouldAcceptOpenUiDelta
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
@@ -21,8 +36,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 
 class LuckyAgentWsClientOpenUiTest {
     private lateinit var server: MockWebServer
@@ -68,6 +81,50 @@ class LuckyAgentWsClientOpenUiTest {
         transport.dispatcher.executorService.shutdownNow()
         transport.connectionPool.evictAll()
         server.shutdown()
+    }
+
+    @Test
+    fun canonicalPresentationSurvivesTerminalFrameAndReplay() = runBlocking {
+        val peer = Peer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(peer))
+        assertTrue(client.awaitConnected("s1", 5_000))
+        peer.nextFrame()
+        val socket = peer.sockets.poll(5, TimeUnit.SECONDS)!!
+        val frames = listOf(
+            "tool_call" to """{"name":"present_ui","tool_call_id":"c"}""",
+            "ui_delta" to """{"tree_id":"chart","state":"complete","nodes":[{"id":"w","type":"WebWidget","props":{"html":"<div>synthetic</div>"}}]}""",
+            "tool_result" to """{"name":"present_ui","tool_call_id":"c","success":true}""",
+            "stream_end" to """{"response":"done"}""",
+        )
+        val receive = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(8_000) { client.events.filter { it.envelope.runId == "r" }.take(4).toList() }
+        }
+        frames.forEachIndexed { i, (type, data) ->
+            assertTrue(socket.send("""{"type":"$type","event_id":"e$i","parent_id":"req","session_id":"s1","run_id":"r","data":$data}"""))
+        }
+        val events = receive.await()
+        val gate = InboundEventGate()
+        assertEquals(frames.map { it.first }, events.map { it.envelope.type })
+        assertTrue(events.all { it.envelope.parentId == "req" && gate.admit(it, client::isSupersededConnection) })
+        assertTrue(events.none { gate.admit(it, client::isSupersededConnection) })
+        val delta = events[1]
+        val tree = requireNotNull(delta.envelope.data.asOpenUiDelta())
+        assertTrue(shouldAcceptOpenUiDelta(delta.sessionId, "s1", true, "req", tree, emptyMap()))
+        assertFalse(shouldAcceptOpenUiDelta(delta.sessionId, "s1", false, "wrong", tree, emptyMap()))
+        val user = ChatBubble("req", "user", "demo")
+        val end = events.last().envelope.data!!.jsonObject["response"]!!.jsonPrimitive.content
+        // A delta before any text waits for the final answer. A streamed answer already owns it.
+        for (streaming in listOf(false, true)) {
+            val id = if (streaming) "answer" else null
+            val rows = if (id == null) listOf(user) else listOf(user, ChatBubble(id, "assistant", "d", streaming = true))
+            val attached = attachOpenUiDeltaToBubbles(rows, tree)
+            val final = finalizeAssistantBubbles(
+                attached ?: rows, id, "", end, null, null, emptyList(),
+                tree.takeIf { attached == null }, 2048, 4, "answer",
+            ) { false }
+            assertEquals(listOf("demo", "done"), final.map { it.content })
+            assertEquals("<div>synthetic</div>", final.mapNotNull { it.openUi }.single().nodes.single().htmlSource())
+        }
     }
 
     @Test
