@@ -108,7 +108,9 @@ import com.luckyagent.android.ui.screens.needsConnectionSetup
 import com.luckyagent.android.ui.screens.WorkspaceScreen
 import com.luckyagent.android.ui.screens.decodeQrUri
 import com.luckyagent.android.ui.screens.flutterPresentation
+import com.luckyagent.android.ui.components.CloverFrames
 import com.luckyagent.android.ui.components.CloverMark
+import com.luckyagent.android.ui.components.LocalCloverLaunch
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import java.net.URI
@@ -223,6 +225,7 @@ private fun StandaloneComputerPage(dest: AppDestination, vm: AppViewModel) {
 @Composable
 fun LuckyAgentAppRoot(vm: AppViewModel) {
     val state by vm.shellUi.collectAsStateWithLifecycle()
+    val launchedAt = rememberSaveable { android.os.SystemClock.elapsedRealtime() }
     if (!state.settingsReady) {
         Box(Modifier.fillMaxSize().background(CloverTheme.colors.bg)) {
             if (state.settingsLoadFailed) {
@@ -231,6 +234,10 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
                     body = "请重新打开应用后再试。",
                     centered = true,
                 )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CloverFrames(size = 108.dp, launchAt = launchedAt)
+                }
             }
         }
         return
@@ -242,6 +249,7 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
         ?.let { com.luckyagent.android.ui.components.rememberAppearanceImageRequest(it, version = state.settings.chatBackgroundVersion) != null } == true
     var tool by remember(state.taskConnection, state.settings.sessionId) { mutableStateOf<SessionTool?>(null) }
     CompositionLocalProvider(
+        LocalCloverLaunch provides launchedAt,
         LocalFlutterPresentation provides state.settings.flutterPresentation(wallpaper),
         com.luckyagent.android.ui.components.LocalHasWallpaper provides wallpaper,
         LocalSessionTools provides { tool = it },
