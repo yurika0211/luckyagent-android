@@ -138,7 +138,9 @@ private val navItems = listOf(
 
 private fun nav(dest: AppDestination) = navItems.first { it.dest == dest }
 
-private val computerNavItems = computerNavDestinations.map(::nav)
+private val computerNavItems = computerNavDestinations
+    .filterNot { it == AppDestination.Gateways || it == AppDestination.RuntimeConfig }
+    .map(::nav)
 private val sessionDestinations = listOf(
     NavSpec(AppDestination.Tasks, "任务", Icons.Outlined.Checklist),
     NavSpec(AppDestination.Background, "后台黑板", Icons.Outlined.Storage),

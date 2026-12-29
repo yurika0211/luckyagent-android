@@ -3019,7 +3019,7 @@ class AppViewModel(
             clearSelectedBackgroundTask()
             return true
         }
-        if (_ui.value.destination == AppDestination.RuntimeConfig) {
+        if (_ui.value.destination == AppDestination.RuntimeConfig || _ui.value.destination == AppDestination.Gateways) {
             navigate(AppDestination.Settings)
             return true
         }

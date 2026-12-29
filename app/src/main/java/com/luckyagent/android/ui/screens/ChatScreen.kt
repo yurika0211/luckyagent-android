@@ -1981,6 +1981,7 @@ private fun ChatConversation(
                 onHistory = { deckOpen = false; onOpenSessions() },
                 onCreate = { deckOpen = false; onNewSession() },
                 onDismiss = { deckOpen = false },
+                browserRows = { com.luckyagent.android.ui.components.BrowserTabRows(browserTabs) { deckOpen = false } },
             )
         }
         ConversationDeliveryCards(state, vm)
@@ -3146,7 +3147,6 @@ internal fun ChatTopBar(
                 }
             }
         }
-        if (!hasWallpaper) HorizontalDivider(color = palette.border.copy(alpha = .55f))
     }
 }
 
@@ -4641,10 +4641,6 @@ private fun ComposerBar(
         AnimatedVisibility(visible = showAttachmentOptions && !isRecordingVoice) {
             Column {
                 AttachmentActionRow(
-                    showSessionCard = state.settings.showSessionCard,
-                    onToggleSessionCard = { shown ->
-                        vm.updateSettings { it.copy(showSessionCard = shown) }
-                    },
                     onCameraCapture = onCameraCapture,
                     onVoiceCapture = onVoiceCapture,
                     onVisualPick = onVisualPick,
@@ -6111,8 +6107,6 @@ private fun ModelOptionRow(
 
 @Composable
 private fun AttachmentActionRow(
-    showSessionCard: Boolean,
-    onToggleSessionCard: (Boolean) -> Unit,
     onCameraCapture: () -> Unit,
     onVoiceCapture: () -> Unit,
     onVisualPick: () -> Unit,
@@ -6147,36 +6141,6 @@ private fun AttachmentActionRow(
                 )
             }
         }
-        SessionCardToggle(showSessionCard, onToggleSessionCard)
-    }
-}
-
-@Composable
-private fun SessionCardToggle(
-    shown: Boolean,
-    onToggle: (Boolean) -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("当前会话卡", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                if (shown) "显示在聊天顶部" else "已隐藏",
-                style = MaterialTheme.typography.labelSmall,
-                color = CloverTheme.colors.textTertiary,
-            )
-        }
-        Switch(
-            checked = shown,
-            onCheckedChange = onToggle,
-            modifier = Modifier.semantics { contentDescription = "显示当前会话卡" },
-        )
     }
 }
 
