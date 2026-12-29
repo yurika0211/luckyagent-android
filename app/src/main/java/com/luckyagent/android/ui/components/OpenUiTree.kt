@@ -44,6 +44,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +59,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -242,6 +250,8 @@ internal fun openUiActionsAreChips(node: OpenUiNode, allItems: List<OpenUiAction
     }
 }
 
+private val webSurfaceTypes = setOf("Html", "WebWidget", "Svg")
+
 @Composable
 internal fun OpenUiTree(
     tree: OpenUiDelta,
@@ -268,10 +278,15 @@ internal fun OpenUiTree(
     writeWidgetState: (widgetId: String, stateJson: String) -> Boolean = { _, _ -> true },
     onStructuredAction: (OpenUiAction) -> Boolean = { false },
     onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
+    session: OpenUiSession? = null,
+    messageId: String = "",
+    visible: (() -> Boolean)? = null,
 ) {
     if (tree.nodes.isEmpty()) return
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val ion = ionPalette(CloverTheme.isDark)
     val isStreaming = streaming || tree.state.equals("streaming", ignoreCase = true)
+    val measureNodes = session != null && tree.nodes.count { it.type in webSurfaceTypes } > 1
     val canAct = interactive && !isStreaming && wsConnected
     Column(
         Modifier.fillMaxWidth(),
@@ -299,8 +314,26 @@ internal fun OpenUiTree(
                 inFlightAction = inFlightAction,
                 node = node,
             )
-            key(tree.treeId, node.id) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val entry = remember(session, messageId, tree.treeId, node) {
+                if (session == null || messageId.isBlank() || tree.treeId.isBlank() || node.id.isBlank()) null
+                else session.entry(OpenUiAddress(messageId, tree.treeId, node.id), node)
+            }
+            if (entry != null) SideEffect { entry.session.register(entry) }
+            // Let an already-rendered row rejoin even during a fling. New heavy content
+            // still waits for the settled visibility signal, including lazy prefetch.
+            val inViewport by remember(visible) { derivedStateOf { visible?.invoke() ?: true } }
+            key(session, messageId, tree.treeId, node.id, entry) {
+                // A single list item can itself contain many screens of WebWidgets.
+                val trackBounds = measureNodes && node.type in webSurfaceTypes
+                var onScreen by remember(trackBounds) { mutableStateOf(!trackBounds) }
+                val surfaceLive = lifecycle.isAtLeast(Lifecycle.State.STARTED) && onScreen &&
+                    if (visible != null && entry?.loaded == true) inViewport else active
+                Column(
+                    modifier = if (trackBounds) Modifier.onGloballyPositioned {
+                        onScreen = !it.boundsInWindow().isEmpty
+                    } else Modifier,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     if (shouldRenderOuterNodeHeading(node)) {
                         NodeHeading(node, ion)
                     }
@@ -310,29 +343,32 @@ internal fun OpenUiTree(
                     }
                     val actionsWaiting = tree.state == "waiting_input" && node.type == "Actions"
                     val body: @Composable () -> Unit = {
-                        OpenUiNodeView(
-                            treeId = tree.treeId,
-                            treeState = tree.state,
-                            node = node,
-                            interactive = canAct,
-                            selectedWidgetId = resolvedSelectedId,
-                            onAction = { widgetId, label -> onNodeAction(node.id, widgetId, label) },
-                            imageHeaders = imageHeaders,
-                            imageBaseUrl = imageBaseUrl,
-                            ion = ion,
-                            onNotice = onNotice,
-                            onChartApply = onChartApply,
-                            chartServerError = resolvedChartError,
-                            active = active,
-                            isHistoricalTurn = isHistoricalTurn,
-                            inFlightAction = inFlightAction,
-                            streaming = isStreaming,
-                            actionBlockReason = resolvedBlockReason,
-                            readWidgetState = readWidgetState,
-                            writeWidgetState = writeWidgetState,
-                            onStructuredAction = onStructuredAction,
-                            onOpenUiInvoke = onOpenUiInvoke,
-                        )
+                        CompositionLocalProvider(LocalOpenUiEntry provides entry) {
+                            OpenUiNodeView(
+                                entry = entry,
+                                treeId = tree.treeId,
+                                treeState = tree.state,
+                                node = node,
+                                interactive = canAct,
+                                selectedWidgetId = resolvedSelectedId,
+                                onAction = { widgetId, label -> onNodeAction(node.id, widgetId, label) },
+                                imageHeaders = imageHeaders,
+                                imageBaseUrl = imageBaseUrl,
+                                ion = ion,
+                                onNotice = onNotice,
+                                onChartApply = onChartApply,
+                                chartServerError = resolvedChartError,
+                                active = surfaceLive,
+                                isHistoricalTurn = isHistoricalTurn,
+                                inFlightAction = inFlightAction,
+                                streaming = isStreaming,
+                                actionBlockReason = resolvedBlockReason,
+                                readWidgetState = readWidgetState,
+                                writeWidgetState = writeWidgetState,
+                                onStructuredAction = onStructuredAction,
+                                onOpenUiInvoke = onOpenUiInvoke,
+                            )
+                        }
                     }
                     if (actionsWaiting) {
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = 8.dp)) {
@@ -372,6 +408,7 @@ private fun NodeHeading(node: OpenUiNode, ion: IonPalette) {
 
 @Composable
 private fun OpenUiNodeView(
+    entry: OpenUiEntry?,
     treeId: String,
     treeState: String,
     node: OpenUiNode,
@@ -439,11 +476,13 @@ private fun OpenUiNodeView(
                 )
             }
             val cachedHeightDp = remember(svgKey, active) { LazyUiHeightCache.get(svgKey) }
-            var parsed by remember(markup) { mutableStateOf(false) }
-            var document by remember(markup) { mutableStateOf<SvgDocument?>(null) }
-            LaunchedEffect(markup, active) {
+            val state = LocalOpenUiEntry.current?.native
+            var document by remember(state, markup) { mutableStateOf(state?.svg?.get()) }
+            var parsed by remember(state, markup) { mutableStateOf(document != null) }
+            LaunchedEffect(state, markup, active) {
                 if (active && !parsed) {
                     document = withContext(Dispatchers.Default) { staticSvgDocument(markup) }
+                    state?.svg = document?.let { java.lang.ref.WeakReference(it) }
                     parsed = true
                 }
             }
@@ -457,7 +496,7 @@ private fun OpenUiNodeView(
                         .padding(8.dp),
                 ) {
                     if (svg != null && active) {
-                        InlineSvgPreview(source = markup, svg = svg, cacheScope = "openui")
+                        InlineSvgPreview(source = markup, svg = svg, cacheScope = "openui", entry = entry)
                     } else if (svg != null) {
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
                             val widthDp = maxWidth.value.takeIf { it > 0f } ?: 320f
@@ -520,6 +559,7 @@ private fun OpenUiNodeView(
                     }
                 }
             OpenUiHtmlSandbox(
+                entry = entry,
                 treeId = treeId,
                 nodeId = node.id,
                 source = node.htmlSource(),
@@ -533,8 +573,8 @@ private fun OpenUiNodeView(
                 streaming = streaming,
                 actionBlockReason = actionBlockReason,
                 headers = imageHeaders,
-                readWidgetState = readWidgetState,
-                writeWidgetState = writeWidgetState,
+                readWidgetState = { id -> readWidgetState(entry?.storageKey ?: id) },
+                writeWidgetState = { id, raw -> writeWidgetState(entry?.storageKey ?: id, raw) },
                 onStructuredAction = { action ->
                     if (OpenUiHostRpcDispatcher.isDeterministicAction(action)) {
                         if (onOpenUiInvoke == null || !canWrite || action.widgetId != node.id) {
@@ -599,9 +639,10 @@ private class CardConfirmation {
 @Composable
 private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
     val columns = node.props.stringList("columns")
-    var expanded by remember(node.id) { mutableStateOf(false) }
-    var sortColumn by remember(node.id) { mutableStateOf(-1) }
-    var sortMode by remember(node.id) { mutableStateOf(OpenUiTableSortMode.None) }
+    val state = rememberOpenUiNativeState(node.id)
+    var expanded by state.expanded
+    var sortColumn by state.sortColumn
+    var sortMode by state.sortMode
     val (rawGrid, extra) = node.tableGrid(if (expanded) OpenUiTableExpandedRows else OpenUiTableCollapsedRows)
     val grid = openUiTableSort(rawGrid, headerRow = columns.isNotEmpty(), column = sortColumn, mode = sortMode)
     if (grid.isEmpty()) return
@@ -617,7 +658,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
     Box(
         Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+            .horizontalScroll(LocalOpenUiEntry.current?.native?.tableScroll ?: rememberScrollState()),
     ) {
         Column(Modifier.width(totalWidthDp)) {
             grid.forEachIndexed { row, cells ->
@@ -684,8 +725,9 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
 
 @Composable
 private fun OpenUiList(node: OpenUiNode, ion: IonPalette) {
-    var expanded by remember(node.id) { mutableStateOf(false) }
-    var openDetail by remember(node.id) { mutableStateOf(setOf<Int>()) }
+    val state = rememberOpenUiNativeState(node.id)
+    var expanded by state.expanded
+    var openDetail by state.openDetails
     val (items, extra) = node.listItems(if (expanded) OpenUiListExpandedItems else OpenUiListCollapsedItems)
     val details = node.props["items"]?.jsonArray.orEmpty()
     Column {
@@ -820,15 +862,16 @@ private fun OpenUiChart(
     val sliceCount = rawSeries.firstOrNull()?.values?.size ?: 0
     val pieSum = rawSeries.firstOrNull()?.values?.sum() ?: 0f
     val resolvedKind = openUiChartKind(node.props.string("kind").orEmpty(), sliceCount, pieSum)
-    var chosenKind by remember(node.id) { mutableStateOf(resolvedKind) }
     val usable = rawSeries.any { ser -> ser.values.any { !it.isNaN() && it != 0f } }
     if (rawSeries.isEmpty() || pointCount == 0 || !usable) {
         Text("没有可显示的数据", color = ion.text2, style = MaterialTheme.typography.bodySmall)
         return
     }
     val range = node.chartRange()
-    var window by remember(node.id) { mutableStateOf(range?.value ?: pointCount.toFloat()) }
-    var brushOrigin by remember(node.id) { mutableStateOf<Int?>(null) }
+    val display = rememberOpenUiNativeState(node.id).chart(resolvedKind, range?.value ?: pointCount.toFloat())
+    var chosenKind by display.chosenKind
+    var window by display.window
+    var brushOrigin by display.brushOrigin
     val windowSize = window.toInt().coerceIn(1, pointCount)
     val tailStart = (brushOrigin ?: (pointCount - windowSize)).coerceIn(0, (pointCount - windowSize).coerceAtLeast(0))
     val cropped = rawSeries.map { ser ->
@@ -836,7 +879,7 @@ private fun OpenUiChart(
         ser.copy(values = values, xs = ser.xs.drop(tailStart).take(values.size))
     }
     val labels = List(windowSize) { i -> fullLabels.getOrElse(tailStart + i) { "" } }
-    var hidden by remember(node.id) { mutableStateOf(setOf<Int>()) }
+    var hidden by display.hidden
     val visible = cropped.mapIndexedNotNull { index, ser -> if (index in hidden) null else index to ser }
     val drawSliceCount = visible.firstOrNull()?.second?.values?.size ?: 0
     val drawPieSum = visible.firstOrNull()?.second?.values?.sum() ?: 0f
@@ -846,8 +889,9 @@ private fun OpenUiChart(
     val pieIsolated = drawKinds.size == 1 && drawKinds.first() == "pie" &&
         (chosenKind == "pie" || visible.any { it.second.kind == "pie" } || chosenKind == "mix")
     val cartesian = drawKinds.none { it == "pie" }
-    var readout by remember(node.id, windowSize, hidden, chosenKind) { mutableStateOf<String?>(null) }
-    var hit by remember(node.id, windowSize, hidden, chosenKind) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var readout by display.readout
+    var hit by display.hit
+    // Only a completed selection survives recycling, never a drag in progress.
     var brush by remember(node.id, windowSize, chosenKind) { mutableStateOf<Pair<Int, Int>?>(null) }
     val colors = ion.series
     Column(
@@ -1551,8 +1595,9 @@ private fun OpenUiMap(node: OpenUiNode, ion: IonPalette) {
         Text("地图", color = ion.text2, style = MaterialTheme.typography.bodySmall)
         return
     }
-    var selected by remember(node.id) { mutableStateOf<Int?>(null) }
-    var expanded by remember(node.id) { mutableStateOf(false) }
+    val state = rememberOpenUiNativeState(node.id)
+    var selected by state.selectedPoint
+    var expanded by state.expanded
     val located = points.mapIndexedNotNull { index, point ->
         if (point.lat != null && point.lng != null) index to point else null
     }
@@ -1707,7 +1752,7 @@ private fun OpenUiActions(
     onAction: (String, String) -> Unit,
     ion: IonPalette,
 ) {
-    var expanded by remember(node.id) { mutableStateOf(false) }
+    var expanded by rememberOpenUiNativeState(node.id).expanded
     val allItems = node.actionItems()
     val (items, extra) = openUiActionItems(allItems, if (expanded) OpenUiActionExpandedItems else OpenUiActionCollapsedItems)
     val isQuickReply = node.actionsVariant() == "quick_reply"
