@@ -172,6 +172,7 @@ private fun skillStatus(skill: SkillSummary): String = when {
     skill.state.equals("disabled", true) -> "已停用"
     skill.available == false -> "不可用"
     skill.state.equals("enabled", true) -> "已启用"
+    skill.state.equals("ready", true) -> "可用"
     else -> skill.state.orEmpty().ifBlank { if (skill.available == true) "可用" else "" }
 }
 

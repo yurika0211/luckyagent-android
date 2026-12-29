@@ -176,29 +176,12 @@ fun PluginsScreen(state: AppUiState, vm: AppViewModel) {
                     }
                 }
             }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                CloverCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Widgets, contentDescription = null, tint = colors.accent)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("已安装插件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
-                            Text(
-                                when {
-                                    !manager.loaded -> "正在读取服务端安装列表…"
-                                    manager.loadError != null && manager.plugins.isEmpty() -> "未能获取安装列表"
-                                    else -> "${manager.plugins.size} 个插件 · ${manager.plugins.count { it.enabled }} 个设为启用"
-                                },
-                                style = MaterialTheme.typography.bodySmall.tabularDigits(),
-                                color = colors.textSecondary,
-                            )
-                        }
-                        TextButton(onClick = { openDialog("install") }, enabled = canManage) { Text("安装") }
-                    }
-                    Text("插件可提供技能、命令、子智能体和 MCP 服务。", style = MaterialTheme.typography.bodyMedium, color = colors.text)
+            if (!manager.restartRequired && manager.plugins.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(
-                        "这里显示已保存的启用设置。安装、更新、启停或卸载后，需要重启 LuckyAgent 服务才能生效。",
-                        style = MaterialTheme.typography.bodySmall,
+                        "${manager.plugins.count { it.enabled }} / ${manager.plugins.size} 设为启用 · 更改后需重启服务",
+                        modifier = Modifier.padding(bottom = 6.dp),
+                        style = MaterialTheme.typography.bodySmall.tabularDigits(),
                         color = colors.textSecondary,
                     )
                 }
@@ -310,6 +293,8 @@ private fun pluginGlyph(plugin: InstalledPlugin) = when (plugin.name.lowercase()
     }
 }
 
+private val MissingCredentialErrors = setOf("缺少凭据", "missing credentials", "missing_credentials")
+
 @Composable
 private fun PluginListRow(
     plugin: InstalledPlugin,
@@ -321,6 +306,9 @@ private fun PluginListRow(
     val haptics = rememberCloverHaptics()
     val blocked = !plugin.error.isNullOrBlank() || plugin.requiresTrust && !plugin.trusted
     val status = when {
+        // Only label a credential error when the service actually reports it.
+        plugin.error?.trim()?.lowercase().orEmpty() in MissingCredentialErrors ->
+            if (plugin.enabled) "缺少凭据，暂不可用" else "缺少凭据，无法启用"
         !plugin.error.isNullOrBlank() -> "异常"
         plugin.requiresTrust && !plugin.trusted -> "待授权执行"
         plugin.enabled -> "已启用"

@@ -2731,40 +2731,39 @@ private fun WorkReturnCard(
     onOpenDetail: () -> Unit,
 ) {
     val palette = CloverTheme.colors
-    CloverCard(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).clickable(onClickLabel = "打开详情", onClick = onOpenDetail)
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    card.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (card.loading) {
-                    Text(
-                        "列表还没回来。可以打开详情，或先关掉这张卡。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary,
-                    )
+                Text(card.title, style = MaterialTheme.typography.bodyMedium, color = palette.text,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!card.loading && card.terminal && card.sessionId.isNullOrBlank()) {
+                    Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
                 }
             }
-            if (!card.loading) StatusChip(card.status, workCardStatusLabel(card.status))
-            IconButton(onClick = onClose) {
-                Icon(Icons.Outlined.Close, contentDescription = "关闭卡片", tint = palette.textTertiary)
+            if (card.loading) {
+                Text("读取中", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+            } else {
+                StatusChip(card.status, workCardStatusLabel(card.status))
             }
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "打开详情",
+                modifier = Modifier.size(18.dp), tint = palette.textSecondary)
         }
-        if (card.terminal && card.sessionId.isNullOrBlank()) {
-            Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+        if (!card.loading && workCardCanCancel(card)) {
+            TextButton(onClick = onCancel) { Text("取消") }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!card.loading && workCardCanCancel(card)) {
-                OutlinedButton(onClick = onCancel) { Text("取消") }
-            }
-            if (!card.loading && card.terminal && !card.sessionId.isNullOrBlank()) {
-                Button(onClick = onOpenResult) { Text("打开结果") }
-            }
-            TextButton(onClick = onOpenDetail) { Text("打开详情") }
+        if (!card.loading && card.terminal && !card.sessionId.isNullOrBlank()) {
+            TextButton(onClick = onOpenResult) { Text("打开结果") }
+        }
+        IconButton(onClick = onClose) {
+            Icon(Icons.Outlined.Close, contentDescription = "关闭卡片", tint = palette.textTertiary)
         }
     }
 }

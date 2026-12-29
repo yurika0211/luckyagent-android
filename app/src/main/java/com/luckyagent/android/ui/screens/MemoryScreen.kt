@@ -383,13 +383,14 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
 private fun memoryCategory(raw: String?): String = when (raw?.lowercase()) {
     "project" -> "项目"
     "preference" -> "偏好"
+    "event" -> "事件"
     else -> raw?.takeIf { it.isNotBlank() } ?: "默认分类"
 }
 
 private fun memoryTier(raw: String): String = when (raw.lowercase()) {
-    "short" -> "短期"
-    "medium" -> "中期"
-    "long" -> "长期"
+    "short", "short_term" -> "短期"
+    "medium", "medium_term" -> "中期"
+    "long", "long_term" -> "长期"
     else -> raw
 }
 
