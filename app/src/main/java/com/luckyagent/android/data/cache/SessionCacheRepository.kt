@@ -425,6 +425,7 @@ class SessionCacheRepository private constructor(
         if (raw.contains("\"blob_bytes\"")) return true
         if (raw.contains("\"client_message_id\"")) return true
         if (raw.contains("\"name\"")) return true
+        if (raw.contains("\"status\"") || raw.contains("\"run_id\"")) return true
         return false
     }
 

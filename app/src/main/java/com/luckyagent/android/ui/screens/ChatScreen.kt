@@ -4354,7 +4354,11 @@ private fun ToolPart(
             } else {
                 Box(
                     Modifier.size(7.dp).clip(CircleShape).background(
-                        if (bubble.toolSuccess == false) palette.danger else palette.success,
+                        when {
+                            bubble.toolAttempt?.queued == true -> palette.textTertiary
+                            bubble.toolSuccess == false -> palette.danger
+                            else -> palette.success
+                        },
                     ),
                 )
             }
@@ -4369,6 +4373,7 @@ private fun ToolPart(
             )
             Text(
                 when {
+                    bubble.toolAttempt?.queued == true -> bubble.toolAttempt.preparationLabel.orEmpty()
                     !bubble.toolDone -> "运行中"
                     bubble.toolSuccess == false -> "失败"
                     bubble.toolName == "terminal" && bubble.toolOutput?.contains("\nbackground terminal started") == true -> "已启动"
@@ -4405,7 +4410,12 @@ private fun ToolPart(
             )
             if (!hideRawFileSend) {
                 bubble.toolOutput?.takeIf { it.isNotBlank() }?.let {
-                    Text(if (bubble.toolSuccess == false) "错误" else "结果", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                    val heading = when {
+                        bubble.toolAttempt?.queued == true -> "准备说明"
+                        bubble.toolSuccess == false -> "错误"
+                        else -> "结果"
+                    }
+                    Text(heading, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
                     MarkdownText(
                         markdown = it,
                         color = palette.textSecondary,
