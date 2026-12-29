@@ -40,7 +40,7 @@ class ConversationNavigationInstrumentedTest {
         compose.onNodeWithText("草稿 · unsent").assertDoesNotExist()
         compose.runOnIdle { tabs.visit("side") }
         compose.onNodeWithText("草稿 · unsent").assertIsDisplayed()
-        compose.onNodeWithText("历史会话与项目").performClick()
+        compose.onNodeWithText("历史会话").performClick()
         compose.runOnIdle { assertEquals(1, history) }
     }
 

@@ -207,6 +207,11 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -258,7 +263,6 @@ import com.luckyagent.android.data.api.FunctionalModelKinds
 import com.luckyagent.android.data.api.ModelRef
 import com.luckyagent.android.data.api.modelKindLabel
 import com.luckyagent.android.data.api.modelSheetSections
-import com.luckyagent.android.data.api.ContextBucketUsage
 import com.luckyagent.android.data.api.ContextInspectResponse
 import com.luckyagent.android.data.api.ContextSection
 import com.luckyagent.android.data.api.CompactTraceRecord
@@ -1168,8 +1172,9 @@ fun ChatScreen(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val drawerBackground = CloverTheme.colors.surfaceAlt.copy(
-            alpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f,
+        val drawerBackground = CloverTheme.colors.surface.copy(
+            alpha = if (com.luckyagent.android.ui.components.LocalHasWallpaper.current)
+                state.settings.drawerOpacity.coerceIn(0, 100) / 100f else 1f,
         )
         // Fixed session pane only when the remaining chat area stays usable.
         val usePermanentSessionPane =
@@ -1971,6 +1976,7 @@ private fun ChatConversation(
             onOpenBrowser = browserTabs::create,
         )
         if (deckOpen) {
+            val openDrawer = LocalOpenNavigationDrawer.current
             SessionDeck(
                 state, tabs, fixedIds,
                 onOpen = { target ->
@@ -1981,6 +1987,7 @@ private fun ChatConversation(
                 onCreate = { deckOpen = false; onNewSession() },
                 onDismiss = { deckOpen = false },
                 browserRows = { com.luckyagent.android.ui.components.BrowserTabRows(browserTabs) { deckOpen = false } },
+                onNavigation = openDrawer?.let { open -> { deckOpen = false; open() } },
             )
         }
         ConversationDeliveryCards(state, vm)
@@ -2468,19 +2475,6 @@ private fun ChatConversation(
                 listState, displayRows, dayByMessageId,
                 Modifier.align(Alignment.TopCenter),
             )
-            if ((state.showingOfflineCache || state.activityLine == SessionCachePolicy.REFRESH_FAILED_LABEL) && state.bubbles.isNotEmpty()) {
-                Text(
-                    state.activityLine ?: SessionCachePolicy.OFFLINE_LABEL,
-                    color = palette.textTertiary,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 36.dp)
-                        .clip(RoundedCornerShape(CloverRadii.Pill))
-                        .background(palette.surface.copy(alpha = .94f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
             if (state.historyLoading && timeline.isEmpty()) {
                 StartupWait(
                     phase = StartupPhase.History,
@@ -2760,7 +2754,9 @@ private fun WorkReturnCard(
 @Composable
 internal fun SessionToolSheet(tool: SessionTool, vm: AppViewModel, close: () -> Unit) {
     val state by vm.ui.collectAsState()
-    if (tool == SessionTool.Models) {
+    if (tool is SessionTool.Projects) {
+        ProjectDirectory(tool, state, vm, close)
+    } else if (tool == SessionTool.Models) {
         LaunchedEffect(state.taskConnection) {
             vm.loadModels()
             vm.loadModelEffort()
@@ -2844,22 +2840,10 @@ private fun SessionNavigationCard(
             },
         )
     }
-    CloverCard(modifier = modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "当前会话",
-style = MaterialTheme.typography.labelMedium,
-                color = palette.textTertiary,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = { confirmHidePanel = true }, modifier = Modifier.size(28.dp)) {
-                Icon(
-                    Icons.Outlined.DeleteOutline,
-                    contentDescription = "删除当前会话卡片",
-                    modifier = Modifier.size(16.dp),
-                    tint = palette.textTertiary,
-                )
-            }
+            Text("会话详情", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = palette.text)
+            SessionHideMenu("当前会话卡片") { confirmHidePanel = true }
         }
         when {
             featured != null -> Text(
@@ -2876,7 +2860,7 @@ style = MaterialTheme.typography.labelMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            else -> Text("这轮还没有单独的任务。轨迹和记忆从这里进入。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+            else -> Unit
         }
         if (failure != null) {
             Text(failure, color = palette.warning, style = MaterialTheme.typography.labelMedium)
@@ -2903,7 +2887,7 @@ style = MaterialTheme.typography.labelMedium,
                 },
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column {
             SessionCardLink(
                 label = "任务",
                 icon = Icons.AutoMirrored.Outlined.Assignment,
@@ -2944,24 +2928,27 @@ private fun SessionCardLink(
     onOpen: () -> Unit,
     onHide: (() -> Unit)?,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(
-            onClick = onOpen,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-        ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(label)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClick = onOpen),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Icon(icon, null, Modifier.size(20.dp), CloverTheme.colors.textSecondary)
+            Text(label, Modifier.weight(1f))
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp))
         }
-        if (!hidden && onHide != null) {
-            IconButton(onClick = onHide, modifier = Modifier.size(28.dp)) {
-                Icon(
-                    Icons.Outlined.DeleteOutline,
-                    contentDescription = "删除$label",
-                    modifier = Modifier.size(15.dp),
-                    tint = CloverTheme.colors.textTertiary,
-                )
-            }
+        if (!hidden && onHide != null) SessionHideMenu(label, onHide)
+    }
+}
+
+@Composable
+private fun SessionHideMenu(label: String, onHide: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Outlined.MoreHoriz, "${label}选项", Modifier.size(18.dp))
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }, shadowElevation = 0.dp,
+            border = BorderStroke(1.dp, CloverTheme.colors.border)) {
+            DropdownMenuItem(text = { Text("隐藏$label") }, onClick = { expanded = false; onHide() })
         }
     }
 }
@@ -3088,17 +3075,18 @@ internal fun ChatTopBar(
                     border = BorderStroke(1.dp, palette.border.copy(alpha = .65f)),
                 ) {
                     if (onDeck != null) {
-                        ChatMenuItem("会话总览 · $deckCount", Icons.Outlined.GridOn) {
-                            moreExpanded = false
-                            onDeck()
-                        }
+                        DropdownMenuItem(
+                            text = { Text("会话总览", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = { TabCountIcon(deckCount) },
+                            onClick = { moreExpanded = false; onDeck() },
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                        )
                     }
-                    if (onScale != null && !searching) {
-                        ChatMenuItem(if (showScale) "隐藏轮次刻度" else "轮次刻度", Icons.Outlined.Timeline) {
-                            moreExpanded = false
-                            onScale()
-                        }
+                    ChatMenuItem("新建会话", Icons.Outlined.Add) {
+                        moreExpanded = false
+                        onNewSession()
                     }
+                    MenuDivider()
                     if (com.luckyagent.android.BuildConfig.FLUTTER_TASK_DETAIL && trial != null) {
                         ChatMenuItem(if (trial.enabled) "切回原版聊天" else "试用 Flutter 聊天", Icons.Outlined.Apps) {
                             moreExpanded = false
@@ -3115,35 +3103,42 @@ internal fun ChatTopBar(
                         moreExpanded = false
                         onOpenSearch()
                     }
+                    if (onScale != null && !searching) {
+                        ChatMenuItem(if (showScale) "隐藏轮次刻度" else "轮次刻度", Icons.Outlined.FormatListNumbered) {
+                            moreExpanded = false
+                            onScale()
+                        }
+                    }
                     ChatMenuItem("打开网页", Icons.Outlined.Language) {
                         moreExpanded = false
                         onOpenBrowser()
                     }
-                    ChatMenuItem("新建会话", Icons.Outlined.Add) {
-                        moreExpanded = false
-                        onNewSession()
-                    }
-                    if (chatTopBarLead(state.settings.connectionMode, state.socketState) == ChatTopBarLead.Connect) {
+                    if (state.settings.connectionMode == "runtime" &&
+                        chatTopBarLead(state.settings.connectionMode, state.socketState) == ChatTopBarLead.Connect
+                    ) {
                         ConnectLead(state, onConnect, onOpenSettings)
                     }
-                    MenuDivider()
-                    openNavigation?.takeIf { onDeck == null }?.let { onOpen ->
-                        ChatMenuItem("这台电脑", Icons.Outlined.Apps) {
-                            moreExpanded = false
-                            onOpen()
+                    // Other hosts can embed the toolbar without a native drawer.
+                    if (onDeck == null) {
+                        MenuDivider()
+                        openNavigation?.let { onOpen ->
+                            ChatMenuItem("这台电脑", Icons.Outlined.Apps) {
+                                moreExpanded = false
+                                onOpen()
+                            }
                         }
-                    }
-                    ChatMenuItem("设置", Icons.Outlined.Settings) {
-                        moreExpanded = false
-                        onOpenSettings()
-                    }
-                    ChatMenuItem("重新连接", Icons.Outlined.Refresh) {
-                        moreExpanded = false
-                        onReconnect()
-                    }
-                    ChatMenuItem("多 agent 画布", Icons.Outlined.AccountTree) {
-                        moreExpanded = false
-                        onOpenCanvas()
+                        ChatMenuItem("设置", Icons.Outlined.Settings) {
+                            moreExpanded = false
+                            onOpenSettings()
+                        }
+                        ChatMenuItem("重新连接", Icons.Outlined.Refresh) {
+                            moreExpanded = false
+                            onReconnect()
+                        }
+                        ChatMenuItem("多 agent 画布", Icons.Outlined.AccountTree) {
+                            moreExpanded = false
+                            onOpenCanvas()
+                        }
                     }
                 }
             }
@@ -3159,7 +3154,7 @@ private fun ChatMenuItem(
 ) {
     DropdownMenuItem(
         text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = CloverTheme.colors.textSecondary) },
+        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = CloverTheme.colors.textSecondary) },
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
     )
@@ -3319,8 +3314,8 @@ internal fun BubbleRow(
             }
             else -> {
                 Column(
-                    Modifier
-                        .widthIn(max = 520.dp)
+                    Modifier.widthIn(max = if (isUser) 520.dp else 720.dp)
+                        .then(if (isUser) Modifier.fillMaxWidth(.89f) else Modifier.fillMaxWidth())
                         .padding(vertical = 2.dp),
                     horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
                 ) {
@@ -3332,17 +3327,17 @@ internal fun BubbleRow(
                         )
                         Spacer(Modifier.height(4.dp))
                     }
-                    Column {
+                    Column(horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
                         bubble.quote?.let { quote ->
                             QuoteCard(quote = quote, compact = true)
                             Spacer(Modifier.height(8.dp))
                         }
                         if (bubble.content.isNotBlank()) {
                             val shape = RoundedCornerShape(
-                                topStart = if (flatTop && !isUser) 4.dp else 18.dp,
-                                topEnd = if (flatTop && isUser) 4.dp else 18.dp,
-                                bottomStart = if (flatBottom && !isUser) 4.dp else 18.dp,
-                                bottomEnd = if (flatBottom && isUser) 4.dp else 18.dp,
+                                topStart = if (flatTop && !isUser) 4.dp else 16.dp,
+                                topEnd = if (flatTop && isUser) 4.dp else 16.dp,
+                                bottomStart = if (flatBottom && !isUser) 4.dp else 16.dp,
+                                bottomEnd = if (isUser) 5.dp else 16.dp,
                             )
                             Box(
                                 Modifier
@@ -3519,32 +3514,21 @@ internal fun BubbleRow(
                                 }
                             }
                         }
-                        if (showActions && !isUser && bubble.content.isNotBlank()) {
-                            MessageActionRow(
-                                onCopy = { onCopy(bubble) },
-                                onSpeak = { onSpeak(bubble) },
-                                onRetry = onRetry,
-                                showRetry = canRetry,
-                                onQuote = { onQuote(bubble) },
-                                onInfo = { infoExpanded = true },
-                                onDelete = { deleteConfirm = true },
-                            )
-                        }
-                        if (bubble.createdAt != null || bubble.usage != null) {
+                        if (!isUser && (bubble.createdAt != null || bubble.usage != null)) {
                             MessageMetadata(bubble)
                         }
                     }
-                    if (!showActions) {
-                        MessageActionMenu(
-                            expanded = menuExpanded,
-                            onDismiss = { menuExpanded = false },
-                            onQuote = { onQuote(bubble) },
-                            onCopy = { onCopy(bubble) },
-                            onSelectText = { selectingText = true },
-                            onInfo = { infoExpanded = true },
-                            onDelete = { deleteConfirm = true },
-                        )
-                    }
+                    MessageActionMenu(
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onQuote = { onQuote(bubble) },
+                        onCopy = { onCopy(bubble) },
+                        onSelectText = { selectingText = true },
+                        onInfo = { infoExpanded = true },
+                        onDelete = { deleteConfirm = true },
+                        onSpeak = if (showActions && !isUser) ({ onSpeak(bubble) }) else null,
+                        onRetry = if (showActions && canRetry) onRetry else null,
+                    )
                 }
             }
         }
@@ -3572,45 +3556,6 @@ internal fun BubbleRow(
 }
 
 @Composable
-private fun MessageActionRow(
-    onCopy: () -> Unit,
-    onSpeak: () -> Unit,
-    onRetry: () -> Unit,
-    showRetry: Boolean,
-    onQuote: () -> Unit,
-    onInfo: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val palette = CloverTheme.colors
-    Row(
-        Modifier.padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-        }
-        IconButton(onClick = onSpeak, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.VolumeUp, contentDescription = "朗读", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
-        }
-        if (showRetry) {
-            IconButton(onClick = onRetry, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Outlined.Replay, contentDescription = "重试", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
-            }
-        }
-        IconButton(onClick = onQuote, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = "引用", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
-        }
-        IconButton(onClick = onInfo, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.Info, contentDescription = "信息", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
-        }
-        IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除", tint = palette.danger, modifier = Modifier.size(19.dp))
-        }
-    }
-}
-
-
-@Composable
 private fun MessageActionMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
@@ -3619,6 +3564,8 @@ private fun MessageActionMenu(
     onSelectText: (() -> Unit)? = null,
     onInfo: () -> Unit = {},
     onDelete: () -> Unit = {},
+    onSpeak: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val itemPad = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
@@ -3628,8 +3575,17 @@ private fun MessageActionMenu(
         shape = MaterialTheme.shapes.small,
         containerColor = colors.surface,
         tonalElevation = 0.dp,
-        shadowElevation = 6.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, CloverTheme.colors.border),
     ) {
+        if (onSpeak != null) MessageMenuItem("朗读", Icons.Outlined.VolumeUp, colors.onSurface, itemPad) {
+            onDismiss()
+            onSpeak()
+        }
+        if (onRetry != null) MessageMenuItem("重试", Icons.Outlined.Replay, colors.onSurface, itemPad) {
+            onDismiss()
+            onRetry()
+        }
         MessageMenuItem("引用", Icons.AutoMirrored.Outlined.Reply, colors.onSurface, itemPad) {
             onQuote()
             onDismiss()
@@ -3667,7 +3623,7 @@ private fun MessageMenuItem(
         text = { Text(label, color = tint, style = MaterialTheme.typography.bodyMedium) },
         onClick = onClick,
         contentPadding = padding,
-        modifier = Modifier.heightIn(min = 40.dp, max = 40.dp),
+        modifier = Modifier.heightIn(min = 44.dp),
         leadingIcon = {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
         },
@@ -3761,20 +3717,22 @@ private fun MessageMetadata(bubble: ChatBubble) {
     var expanded by remember(bubble.id) { mutableStateOf(false) }
     val usage = bubble.usage
     val summary = messageRunSummary(bubble)
-    if (summary.isBlank()) return
+    if (summary.isBlank() && bubble.streaming) return
 
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Row(
-            Modifier.heightIn(min = if (usage != null) 44.dp else 28.dp)
-                .clickable(enabled = usage != null) { expanded = !expanded },
+            Modifier.heightIn(min = 44.dp).clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("运行详情 · $summary", style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary, modifier = Modifier.weight(1f, fill = false))
-            if (usage != null) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                if (expanded) "收起运行详情" else "展开运行详情", Modifier.size(17.dp), tint = palette.textSecondary)
+            Text(listOf("运行详情", summary).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall, color = palette.textTertiary,
+                modifier = Modifier.weight(1f, fill = false))
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                if (expanded) "收起运行详情" else "展开运行详情", Modifier.size(16.dp), tint = palette.textTertiary)
         }
-        if (expanded && usage != null) {
+        if (expanded && usage == null) {
+            Text("暂无运行统计", style = MaterialTheme.typography.bodySmall, color = palette.textTertiary)
+        } else if (expanded && usage != null) {
             Column(Modifier.widthIn(max = 260.dp).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 RunStat("输入", formatTokenCount(usage.inputTokens))
                 if (usage.cachedInputTokens > 0) RunStat("缓存", formatTokenCount(usage.cachedInputTokens))
@@ -4517,6 +4475,16 @@ private fun MonoBlock(text: String) {
     )
 }
 
+internal fun composerNotice(state: AppUiState): String? {
+    val notice = activityStatusLine(state.activityLine)
+    return when {
+        state.activityLine == SessionCachePolicy.REFRESH_FAILED_LABEL -> SessionCachePolicy.REFRESH_FAILED_LABEL
+        state.showingOfflineCache && (notice == null || notice == "已读到这轮对话") -> SessionCachePolicy.OFFLINE_LABEL
+        notice == "已读到这轮对话" -> null
+        else -> notice
+    }
+}
+
 @Composable
 private fun ComposerBar(
     state: AppUiState,
@@ -4573,14 +4541,14 @@ private fun ComposerBar(
     val activityWorking = activityLabel != ComposerActivityLabel.Hidden
     val hasInput = state.composer.isNotBlank() || state.pendingMedia.isNotEmpty() || state.pendingQuote != null
     val isStopCommand = state.composer.trim().equals("/stop", ignoreCase = true)
-    val shownActivity = activityStatusLine(state.activityLine)
+    val shownActivity = composerNotice(state)
     LaunchedEffect(showContextSheet) {
         if (showContextSheet) vm.refreshContextInspect()
     }
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         state.pendingQuote?.let { quote ->
             QuoteCard(
@@ -4650,28 +4618,46 @@ private fun ComposerBar(
                 )
             }
         }
-        AnimatedVisibility(visible = showAttachmentOptions && !isRecordingVoice) {
-            Column {
-                AttachmentActionRow(
-                    onCameraCapture = onCameraCapture,
-                    onVoiceCapture = onVoiceCapture,
-                    onVisualPick = onVisualPick,
-                    onFilePick = onFilePick,
-                    onExpandDraft = onExpandDraft,
-                    expandingDraft = expandingDraft,
-                    expandEnabled = state.settings.connectionMode != "standalone" &&
-                        state.composer.isNotBlank() && !expandingDraft,
-                    showLuckyStart = showsLuckyComposer(state.settings.connectionMode, state.socketState) &&
-                        !state.luckyActive,
-                    onLuckyStart = {
-                        vm.runLuckyCommand("/lucky on")
-                        onToggleAttachment()
-                    },
-                )
-                if (chatTopBarLead(state.settings.connectionMode, state.socketState) == ChatTopBarLead.Model) {
-                    ModelSwitchButton(state = state, onClick = onPickModel)
+        if (showAttachmentOptions && !isRecordingVoice) {
+            ModalBottomSheet(
+                onDismissRequest = onToggleAttachment,
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = palette.surface,
+            ) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("添加内容", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        IconButton(onClick = onToggleAttachment) { Icon(Icons.Outlined.Close, "关闭附件选项") }
+                    }
+                    Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AttachmentTile(Icons.Outlined.CameraAlt, "拍照", onCameraCapture)
+                        AttachmentTile(Icons.Outlined.Mic, "录音", onVoiceCapture)
+                        AttachmentTile(Icons.Outlined.PhotoLibrary, "相册", onVisualPick)
+                        AttachmentTile(Icons.Outlined.AttachFile, "文件", onFilePick)
+                    }
+                    if (chatTopBarLead(state.settings.connectionMode, state.socketState) == ChatTopBarLead.Model) {
+                        val current = state.activeModels["chat"] ?: state.models.firstOrNull { it.kind.equals("chat", true) && it.current }
+                        ComposerOption(Icons.Outlined.GridOn, "对话模型", onPickModel,
+                            value = current?.displayName?.takeIf { it.isNotBlank() } ?: current?.id,
+                            enabled = state.modelSwitchingKey?.startsWith("chat|") != true)
+                    }
+                    val standalone = state.settings.connectionMode == "standalone"
+                    ComposerOption(Icons.Outlined.AutoAwesome, "扩写", onExpandDraft,
+                        enabled = !standalone && state.composer.isNotBlank() && !expandingDraft,
+                        hint = when {
+                            standalone -> "请先连接电脑"
+                            expandingDraft -> "正在扩写"
+                            state.composer.isBlank() -> "请先输入草稿"
+                            else -> "根据草稿补全要求，发送前可修改"
+                        })
+                    if (showsLuckyComposer(state.settings.connectionMode, state.socketState) && !state.luckyActive) {
+                        ComposerOption(Icons.Outlined.EnergySavingsLeaf, "开始收集", {
+                            vm.runLuckyCommand("/lucky on")
+                            onToggleAttachment()
+                        })
+                    }
+                    Spacer(Modifier.height(16.dp))
                 }
-                Spacer(Modifier.height(6.dp))
             }
         }
         if (isRecordingVoice) {
@@ -4880,7 +4866,7 @@ private fun ComposerBar(
             modifier = Modifier.fillMaxWidth().imePadding(),
             color = palette.surface.copy(alpha = state.settings.composerOpacity.coerceIn(0, 100) / 100f),
             shape = RoundedCornerShape(CloverRadii.ComposerPill),
-            border = BorderStroke(1.dp, palette.border.copy(alpha = .4f)),
+            border = BorderStroke(1.dp, palette.borderStrong.copy(alpha = .32f)),
             shadowElevation = 0.dp,
         ) {
         Row(
@@ -4889,16 +4875,16 @@ private fun ComposerBar(
                 .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
-                onClick = onToggleAttachment,
-                modifier = Modifier.size(44.dp),
-            ) {
-                Icon(
-                    if (showAttachmentOptions) Icons.Outlined.Close else Icons.Outlined.Add,
-                    contentDescription = if (showAttachmentOptions) "关闭附件选项" else "添加附件",
-                    tint = palette.textSecondary,
-                )
-            }
+            HoldTalkButton(
+                recording = isRecordingVoice,
+                locked = voiceLocked,
+                cancelArmed = holdPhase == HoldTalkPhase.CancelArmed,
+                micGranted = micGranted,
+                onGesture = onHoldTalk,
+                onRelease = onHoldRelease,
+                onNeedPermission = onVoiceCapture,
+                onAdd = onToggleAttachment,
+            )
             BasicTextField(
                 value = state.composer,
                 onValueChange = onChange,
@@ -4947,16 +4933,6 @@ private fun ComposerBar(
                         tint = palette.danger,
                     )
                 }
-            } else {
-                HoldTalkButton(
-                    recording = isRecordingVoice,
-                    locked = voiceLocked,
-                    cancelArmed = holdPhase == HoldTalkPhase.CancelArmed,
-                    micGranted = micGranted,
-                    onGesture = onHoldTalk,
-                    onRelease = onHoldRelease,
-                    onNeedPermission = onVoiceCapture,
-                )
             }
             // Same source of truth as the label above; recomputing the condition
             // here is how the text and the spinner drift apart.
@@ -5084,22 +5060,30 @@ private fun HoldTalkButton(
     onGesture: (HoldTalkPhase, Float, Boolean) -> Unit,
     onRelease: (HoldTalkPhase, Boolean) -> Unit,
     onNeedPermission: () -> Unit,
+    onAdd: () -> Unit,
 ) {
     val palette = CloverTheme.colors
     val viewConfiguration = LocalViewConfiguration.current
+    val release by rememberUpdatedState(onRelease)
+    val gesture by rememberUpdatedState(onGesture)
+    val tap by rememberUpdatedState(onAdd)
+    val requestVoice by rememberUpdatedState(onNeedPermission)
     Box(
-        Modifier
-            .size(42.dp)
+        Modifier.size(44.dp)
+            .semantics {
+                role = Role.Button
+                contentDescription = "添加附件"
+                onClick { tap(); true }
+                onLongClick("录音") { requestVoice(); true }
+            }
             .pointerInput(locked, micGranted) {
                 val slop = viewConfiguration.touchSlop
                 val cancelPx = 72.dp.toPx()
                 val lockPx = 96.dp.toPx()
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    if (!micGranted) {
-                        onNeedPermission()
-                        return@awaitEachGesture
-                    }
+                    val down = awaitFirstDown()
+                    if (locked) return@awaitEachGesture
+                    down.consume()
                     var dx = 0f
                     var dy = 0f
                     var pastSlop = false
@@ -5118,32 +5102,49 @@ private fun HoldTalkButton(
                         }
                         if (event == null) {
                             heldLong = true
+                            if (!micGranted) {
+                                requestVoice()
+                                return@awaitEachGesture
+                            }
                             if (phase == HoldTalkPhase.Idle) phase = HoldTalkPhase.Holding
-                            onGesture(phase, holdTalkLockProgress(dy, lockPx), true)
+                            gesture(phase, holdTalkLockProgress(dy, lockPx), true)
                             continue
                         }
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
+                        if (!change.pressed) {
+                            if (!heldLong && !pastSlop) {
+                                change.consume()
+                                tap()
+                                return@awaitEachGesture
+                            }
+                            break
+                        }
+                        if (change.isConsumed && !heldLong) return@awaitEachGesture
                         lastUptime = change.uptimeMillis
                         val delta = change.positionChange()
                         dx += delta.x
                         dy += delta.y
-                        if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) >= slop) pastSlop = true
+                        if (!heldLong && kotlin.math.hypot(dx.toDouble(), dy.toDouble()) >= slop) {
+                            // A navigation swipe on + must never record or send audio.
+                            return@awaitEachGesture
+                        }
+                        if (!heldLong) continue
+                        pastSlop = true
                         phase = holdTalkPhase(
                             HoldTalkGesture(dx, dy, slop, cancelPx, lockPx),
                             locked = locked,
                         )
-                        onGesture(phase, holdTalkLockProgress(dy, lockPx), pastSlop || heldLong)
+                        gesture(phase, holdTalkLockProgress(dy, lockPx), true)
                         change.consume()
                     }
-                    onRelease(phase, pastSlop || heldLong)
+                    if (heldLong) release(phase, pastSlop || heldLong)
                 }
             },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            Icons.Outlined.Mic,
-            contentDescription = "按住说话",
+            if (recording) Icons.Outlined.Mic else Icons.Outlined.Add,
+            contentDescription = null,
             tint = when {
                 cancelArmed -> palette.danger
                 recording -> palette.accent
@@ -5164,7 +5165,7 @@ private fun SendButton(
         Modifier
                 .size(44.dp)
             .clip(CircleShape)
-            .background(if (enabled) CloverTheme.colors.accent else CloverTheme.colors.surfaceAlt)
+            .background(if (enabled) CloverTheme.colors.text else CloverTheme.colors.surfaceAlt)
             .combinedClickable(
                 enabled = true,
                 onClick = { if (enabled) onClick() },
@@ -5175,7 +5176,7 @@ private fun SendButton(
         Icon(
             Icons.AutoMirrored.Outlined.Send,
             contentDescription = contentDescription,
-            tint = if (enabled) MaterialTheme.colorScheme.onPrimary else CloverTheme.colors.textTertiary,
+            tint = if (enabled) CloverTheme.colors.surface else CloverTheme.colors.textTertiary,
         )
     }
 }
@@ -5261,13 +5262,9 @@ private fun ContextUsageButton(
         usage == null -> "—"
         else -> TokenFormat.compact(usage.totalTokens)
     }
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(CloverRadii.Pill))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(44.dp).semantics { contentDescription = "上下文用量 · $label" },
     ) {
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             if (state.contextInspectLoading && usage == null) {
@@ -5280,12 +5277,6 @@ private fun ContextUsageButton(
                 ContextUsageRing(ratio = ratio.coerceAtMost(1f), color = tint)
             }
         }
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = tint,
-            maxLines = 1,
-        )
     }
 }
 
@@ -5365,17 +5356,11 @@ internal fun ContextInspectSheet(
             state.contextInspectError?.let { error ->
                 Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
             }
-            inspect?.let { response ->
-                ContextWindowConfig(response)
-                response.compactTrace?.let { trace ->
-                    ContextCompactTrace(trace)
-                }
-            }
             if (usage != null) {
                 val ratioPct = (usage.ratio * 100).toInt().coerceAtLeast(0)
                 Text(
-                    "${TokenFormat.full(usage.totalTokens)} / ${TokenFormat.full(usage.availableTokens)} · $ratioPct%",
-                    style = MaterialTheme.typography.titleMedium,
+                    "${TokenFormat.compact(usage.totalTokens)} / ${TokenFormat.compact(usage.availableTokens)} · $ratioPct%",
+                    style = MaterialTheme.typography.titleLarge,
                     color = palette.text,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -5385,30 +5370,59 @@ internal fun ContextInspectSheet(
                     color = palette.textTertiary,
                 )
                 Spacer(Modifier.height(12.dp))
-                ContextBucketOrder.forEachIndexed { index, (key, label) ->
-                    ContextBucketRow(
-                        label = label,
-                        bucket = usage.buckets[key] ?: ContextBucketUsage(),
-                        color = ContextBucketColors[index],
-                        total = usage.totalTokens.coerceAtLeast(1),
-                    )
-                }
             }
-            inspect?.sections?.takeIf { it.isNotEmpty() }?.let { sections ->
-                Spacer(Modifier.height(16.dp))
-                Text("组成", style = MaterialTheme.typography.titleSmall, color = palette.text)
-                Spacer(Modifier.height(8.dp))
-                sections.forEach { section ->
-                    val expanded = expandedSectionIndex == section.index
-                    ContextSectionRow(
-                        section = section,
-                        expanded = expanded,
-                        showCompactionRetention = section.bucket == "history" && inspect.compactTrace != null,
-                        onToggle = {
-                            expandedSectionIndex = if (expanded) null else section.index
-                        },
-                    )
+            inspect?.let { response ->
+                val buckets = usage?.buckets.orEmpty()
+                val sections = response.sections.orEmpty()
+                val ordered = ContextBucketOrder.filter { (key, _) ->
+                    key in buckets || sections.any { it.bucket == key }
                 }
+                val other = (buckets.keys + sections.map { it.bucket }).distinct()
+                    .filterNot { key -> ordered.any { it.first == key } }
+                val rows = ordered + other.map { it to it.ifBlank { "其他" } }
+                var selected by remember(state.settings.sessionId) { mutableStateOf<String?>(null) }
+                fun tone(key: String): Color = ContextBucketColors.getOrNull(
+                    ContextBucketOrder.indexOfFirst { it.first == key }
+                ) ?: palette.textTertiary
+                if (buckets.values.any { it.tokens > 0 }) {
+                    Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape)) {
+                        rows.forEach { (key, _) ->
+                            val count = buckets[key]?.tokens ?: 0
+                            if (count > 0) Spacer(Modifier.weight(count.toFloat()).fillMaxHeight().background(tone(key)))
+                        }
+                    }
+                }
+                rows.forEach { (key, label) ->
+                    val entries = sections.filter { it.bucket == key }
+                    val expanded = selected == key
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable(enabled = entries.isNotEmpty()) {
+                            selected = if (expanded) null else key
+                            expandedSectionIndex = null
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(Modifier.size(9.dp).background(tone(key), CircleShape))
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        val bucket = buckets[key]
+                        if (bucket != null) Text("${TokenFormat.full(bucket.tokens)} · ${bucket.messages} 条",
+                            color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        if (entries.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            if (expanded) "收起" else "展开", Modifier.size(18.dp))
+                    }
+                    if (expanded) entries.forEach { section ->
+                        ContextSectionRow(
+                            section = section,
+                            expanded = expandedSectionIndex == section.index,
+                            showCompactionRetention = section.bucket == "history" && response.compactTrace != null,
+                            onToggle = { expandedSectionIndex = if (expandedSectionIndex == section.index) null else section.index },
+                        )
+                    }
+                }
+                HorizontalDivider(color = palette.border)
+                ContextWindowConfig(response)
+                response.compactTrace?.let { ContextCompactTrace(it) }
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -5426,9 +5440,7 @@ private fun ContextWindowConfig(response: ContextInspectResponse) {
         response.summarizeThreshold?.let { add("压缩阈值" to "${(it * 100).toInt()}%") }
     }
     if (rows.isEmpty()) return
-    Spacer(Modifier.height(12.dp))
-    Text("窗口配置", style = MaterialTheme.typography.titleSmall, color = palette.text)
-    Spacer(Modifier.height(4.dp))
+    if (!ContextDisclosure("窗口配置")) return
     rows.forEach { (label, value) ->
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = palette.textTertiary)
@@ -5440,9 +5452,7 @@ private fun ContextWindowConfig(response: ContextInspectResponse) {
 @Composable
 private fun ContextCompactTrace(trace: CompactTraceRecord) {
     val palette = CloverTheme.colors
-    Spacer(Modifier.height(14.dp))
-    Text("上次压缩", style = MaterialTheme.typography.titleSmall, color = palette.text)
-    Spacer(Modifier.height(4.dp))
+    if (!ContextDisclosure("上次压缩")) return
     val rows = buildList {
         trace.trigger?.takeIf { it.isNotBlank() }?.let { add("触发" to contextCompactTriggerLabel(it)) }
         trace.createdAt?.takeIf { it.isNotBlank() }?.let { add("时间" to it) }
@@ -5479,39 +5489,15 @@ private fun contextCompactTriggerLabel(trigger: String): String = when (trigger)
 }
 
 @Composable
-private fun ContextBucketRow(
-    label: String,
-    bucket: ContextBucketUsage,
-    color: Color,
-    total: Int,
-) {
-    val palette = CloverTheme.colors
-    val fraction = (bucket.tokens.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = palette.text)
-            Text(
-                "${TokenFormat.full(bucket.tokens)} · ${bucket.messages}",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textTertiary,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(CloverRadii.Pill))
-                .background(palette.border),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction)
-                    .height(4.dp)
-                    .background(color),
-            )
-        }
+private fun ContextDisclosure(label: String): Boolean {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable { open = !open },
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            if (open) "收起" else "展开", Modifier.size(18.dp))
     }
+    return open
 }
 
 @Composable
@@ -5649,51 +5635,6 @@ private fun ConnectLead(
     }
 }
 
-@Composable
-private fun ModelSwitchButton(
-    state: AppUiState,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = CloverTheme.colors
-    val activeChat = state.activeModels["chat"]
-        ?: state.models.firstOrNull { it.kind.equals("chat", ignoreCase = true) && it.current }
-    val label = activeChat?.displayName?.takeIf { it.isNotBlank() } ?: activeChat?.id ?: "模型"
-    val switching = state.modelSwitchingKey?.startsWith("chat|") == true
-    Row(
-        modifier = modifier
-            .widthIn(max = 180.dp)
-            .heightIn(min = 48.dp)
-            .clickable(enabled = !switching, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "切换模型" }
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        if (switching) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(14.dp),
-                strokeWidth = 1.5.dp,
-                color = palette.accent,
-            )
-        }
-        Text(
-            label,
-            modifier = Modifier.weight(1f, fill = false),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Icon(
-            Icons.Outlined.ExpandMore,
-            contentDescription = null,
-            tint = palette.textTertiary,
-            modifier = Modifier.size(18.dp),
-        )
-    }
-}
 
 @Composable
 internal fun ModelSwitchSheet(
@@ -5707,259 +5648,168 @@ internal fun ModelSwitchSheet(
 ) {
     val palette = CloverTheme.colors
     val sections = remember(state.models) { modelSheetSections(state.models) }
-    val chatSections = remember(sections) { sections.filter { it.first == "chat" } }
-    val functionSections = remember(sections) { sections.filter { it.first != "chat" } }
-    var showFunctionModels by rememberSaveable { mutableStateOf(false) }
-    var showEffortOptions by rememberSaveable { mutableStateOf(false) }
+    var selectedKind by rememberSaveable(state.taskConnection) { mutableStateOf<String?>(null) }
+    var catalog by rememberSaveable(state.taskConnection) { mutableStateOf(false) }
     val effort = state.modelEffort
-    val effortSupported = effort?.supported == true
-    val effortOptions = availableEfforts(effort?.options.orEmpty())
-    val effortLabel = when {
-        state.modelEffortLoading && effort == null -> "加载中…"
-        effort == null -> "不可用"
-        !effortSupported -> "暂不支持"
-        effort?.effort.isNullOrBlank() || effort?.effort.equals("auto", ignoreCase = true) -> "自动"
-        else -> effortTitle(effort?.effort.orEmpty())
+    val options = availableEfforts(effort?.options.orEmpty()).takeIf { effort?.supported == true }.orEmpty()
+    val kind = if (quick) "chat" else selectedKind
+    fun current(key: String): ModelRef? = state.activeModels[key]
+        ?: sections.find { it.first == key }?.second?.firstOrNull { it.current }
+
+    if (!quick) {
+        com.luckyagent.android.ui.components.FullWindowDialog(onDismissRequest = onDismiss) {
+            Column(Modifier.fillMaxSize().background(palette.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "关闭模型管理", tint = palette.text) }
+                    Text("模型管理", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = palette.text)
+                    Text(if (state.settings.connectionMode == "standalone") "独立聊天" else "电脑连接",
+                        Modifier.padding(end = 16.dp), style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                }
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                    ModelLoadStatus(state, onRetry)
+                    current("chat")?.provider?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.titleSmall, color = palette.text)
+                    }
+                    ModelPickerLink(Icons.Outlined.Apps, "可用模型", "查看目录") { catalog = true }
+                    val firstFunction = sections.firstOrNull { it.first != "chat" }?.first
+                    sections.forEach { (key, _) ->
+                        if (key == firstFunction) {
+                            Text("功能模型", Modifier.padding(top = 22.dp, bottom = 6.dp),
+                                style = MaterialTheme.typography.titleSmall, color = palette.text)
+                        }
+                        val active = current(key)
+                        val label = active?.displayName?.takeIf { it.isNotBlank() } ?: active?.id ?: "未分配"
+                        val level = effort?.effort?.takeIf { raw ->
+                            key == "chat" && options.any { it.equals(raw, true) }
+                        }?.let(::effortTitle)
+                        val icon = when (key) {
+                            "chat" -> Icons.Outlined.Settings
+                            "vision" -> Icons.Outlined.PhotoLibrary
+                            "embedding" -> Icons.Outlined.AccountTree
+                            "transcription" -> Icons.Outlined.Description
+                            "image" -> Icons.Outlined.Edit
+                            "tts" -> Icons.Outlined.VolumeUp
+                            "reranker" -> Icons.Outlined.Timeline
+                            "compact" -> Icons.Outlined.Compress
+                            else -> Icons.Outlined.Apps
+                        }
+                        ModelPickerLink(icon, modelKindLabel(key), listOfNotNull(label, level).joinToString(" · ")) {
+                            selectedKind = key
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!catalog && kind == null) return
+    val close: () -> Unit = {
+        if (quick) onDismiss() else {
+            selectedKind = null
+            catalog = false
+        }
     }
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.bg,
+        onDismissRequest = close, containerColor = palette.bg,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 620.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 4.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spacer(Modifier.width(48.dp))
-                Text(
-                    if (quick) "切换模型" else "模型管理",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = palette.textSecondary)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (catalog) "可用模型" else modelKindLabel(kind.orEmpty()) + "模型", Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium, color = palette.text)
+            if (catalog) IconButton(onClick = onRetry, enabled = !state.modelsLoading) {
+                Icon(Icons.Outlined.Refresh, "刷新模型目录")
+            }
+            TextButton(onClick = close) { Text("完成") }
+        }
+        val providers = remember(state.models) { state.models.mapNotNull { it.provider?.takeIf(String::isNotBlank) }.distinct() }
+        var provider by remember(providers) { mutableStateOf<String?>(null) }
+        val models = remember(sections, state.models, provider, catalog, kind) {
+            if (catalog) state.models.filter { provider == null || it.provider == provider }
+            else sections.find { it.first == kind }?.second.orEmpty()
+        }
+        val active = kind?.let { current(it) }
+        LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            item { ModelLoadStatus(state, onRetry) }
+            if (catalog && providers.size > 1) item {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    (listOf<String?>(null) + providers).forEach { value ->
+                        FilterChip(
+                            selected = provider == value, onClick = { provider = value },
+                            label = { Text(value ?: "全部") }, border = null,
+                            leadingIcon = if (provider == value) { { Icon(Icons.Outlined.Check, null, Modifier.size(16.dp)) } } else null,
+                        )
+                    }
                 }
             }
-            if (state.modelsLoading) {
-                LinearProgressIndicator(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    color = palette.accent,
-                )
-            }
-            state.modelsError?.let { error ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = palette.danger, modifier = Modifier.size(18.dp))
-                    Text(
-                        error,
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.danger,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    TextButton(onClick = onRetry) { Text("重试") }
+            if (kind == "chat" && state.modelsLoaded && !state.modelsLoading && state.modelsError == null &&
+                state.models.isNotEmpty() && models.isEmpty()
+            ) item { Text("暂无可用对话模型", color = palette.textSecondary) }
+            items(models) { model ->
+                val selected = active != null && active.id == model.id && (active.provider.isNullOrBlank() || active.provider == model.provider)
+                val enabled = state.modelSwitchingKey == null && !state.modelEffortSaving
+                val action = if (catalog) Modifier else Modifier.semantics { this.selected = selected }
+                    .clickable(enabled = enabled && !selected, role = Role.RadioButton) { onSelect(model) }
+                Row(Modifier.fillMaxWidth().then(action).heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        val label = if (catalog) model.id else model.displayName?.takeIf { it.isNotBlank() } ?: model.id
+                        Text(label, style = MaterialTheme.typography.bodyLarge, color = palette.text)
+                        val subtitle = listOfNotNull(
+                            modelSubtitle(model).takeIf { it.isNotEmpty() },
+                            modelKindLabel(model.kind).takeIf { catalog },
+                            model.id.takeIf { !catalog && label != model.id && kind != "chat" },
+                        ).joinToString(" · ")
+                        if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                    }
+                    if (!catalog) when {
+                        state.modelSwitchingKey == "$kind|${model.id}" ->
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = palette.accent)
+                        selected -> Icon(Icons.Outlined.Check, "当前模型",
+                            Modifier.size(22.dp).background(palette.accent, CircleShape).padding(3.dp), tint = Color.White)
+                        else -> Spacer(Modifier.size(21.dp).border(1.dp, palette.borderStrong, CircleShape))
+                    }
                 }
+                HorizontalDivider(color = palette.border)
             }
-            if (state.modelsLoaded && !state.modelsLoading && state.models.isEmpty() && state.modelsError == null) {
-                Text(
-                    "服务器未返回可用模型",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textTertiary,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            }
-            chatSections.forEach { (kind, models) ->
-                val active = state.activeModels[kind] ?: models.firstOrNull { it.current }
-                Text(
-                    modelKindLabel(kind),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.textSecondary,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(CloverRadii.Card),
-                    color = palette.surface.copy(alpha = .72f),
-                    border = BorderStroke(1.dp, palette.border.copy(alpha = .7f)),
-                ) {
-                    Column(Modifier.padding(vertical = 6.dp)) {
-                        models.forEach { model ->
-                            ModelPickerCardRow(
-                                model = model,
-                                selected = active?.id == model.id || (active == null && model.current),
-                                switching = state.modelSwitchingKey == "$kind|${model.id}",
-                                enabled = state.modelSwitchingKey == null,
-                                onClick = { onSelect(model) },
+            if (kind == "chat") item {
+                if (state.modelEffortLoading || state.modelEffortSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                state.modelEffortError?.let { error ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(error, Modifier.weight(1f), color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onRetryEffort) { Text("重试") }
+                    }
+                }
+                if (models.isNotEmpty() && options.isNotEmpty()) {
+                    Text("推理强度", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleSmall, color = palette.text)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        options.forEach { option ->
+                            val selected = option.equals(effort?.effort, ignoreCase = true)
+                            FilterChip(
+                                selected = selected, onClick = { if (!selected) onSetEffort(option) },
+                                enabled = !state.modelEffortSaving && !state.modelEffortLoading && state.modelSwitchingKey == null,
+                                label = { Text(effortTitle(option)) }, border = null,
+                                leadingIcon = if (selected) { { Icon(Icons.Outlined.Check, null, Modifier.size(16.dp)) } } else null,
                             )
                         }
                     }
                 }
             }
-            if (!quick && functionSections.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                ModelPickerLink(
-                    icon = Icons.Outlined.MoreHoriz,
-                    title = "其他功能模型",
-                    subtitle = "已配置 ${functionSections.size} 类",
-                    onClick = { showFunctionModels = !showFunctionModels },
-                )
-            }
-            if (!quick && showFunctionModels) {
-                functionSections.forEach { (kind, models) ->
-                    val active = state.activeModels[kind] ?: models.firstOrNull { it.current }
-                    Text(
-                        modelKindLabel(kind),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.textSecondary,
-                        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
-                    )
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(CloverRadii.Card),
-                        color = palette.surface.copy(alpha = .72f),
-                        border = BorderStroke(1.dp, palette.border.copy(alpha = .7f)),
-                    ) {
-                        Column(Modifier.padding(vertical = 6.dp)) {
-                            models.forEach { model ->
-                                ModelPickerCardRow(
-                                    model = model,
-                                    selected = active?.id == model.id || (active == null && model.current),
-                                    switching = state.modelSwitchingKey == "$kind|${model.id}",
-                                    enabled = state.modelSwitchingKey == null,
-                                    onClick = { onSelect(model) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            if (quick && state.modelsLoaded && !state.modelsLoading && state.modelsError == null &&
-                state.models.isNotEmpty() && chatSections.isEmpty()
-            ) {
-                Text(
-                    "暂无可用对话模型",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textTertiary,
-                    modifier = Modifier.padding(top = 10.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            ModelPickerLink(
-                icon = Icons.Outlined.Schedule,
-                title = "推理强度",
-                subtitle = effortLabel,
-                enabled = effortSupported && effortOptions.isNotEmpty() && !state.modelEffortSaving,
-                onClick = {
-                    if (effortSupported && effortOptions.isNotEmpty() && !state.modelEffortSaving) {
-                        showEffortOptions = !showEffortOptions
-                    }
-                },
-            )
-            if (state.modelEffortLoading && effort != null) {
-                LinearProgressIndicator(
-                    Modifier.fillMaxWidth().padding(top = 6.dp),
-                    color = palette.accent,
-                )
-            }
-            state.modelEffortError?.let { error ->
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
-                    Text(error, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = palette.danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = onRetryEffort) { Text("重试") }
-                }
-            }
-            if (showEffortOptions && effortSupported && effortOptions.isNotEmpty()) {
-                Surface(
-                    Modifier.fillMaxWidth().padding(top = 8.dp),
-                    shape = RoundedCornerShape(CloverRadii.Media),
-                    color = palette.surface.copy(alpha = .72f),
-                    border = BorderStroke(1.dp, palette.border.copy(alpha = .7f)),
-                ) {
-                    Column(Modifier.padding(vertical = 4.dp)) {
-                        effortOptions.forEach { option ->
-                            val selected = option.equals(effort?.effort, ignoreCase = true)
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !state.modelEffortSaving && !selected) {
-                                        onSetEffort(option)
-                                        showEffortOptions = false
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(effortTitle(option), style = MaterialTheme.typography.bodyMedium, color = palette.text)
-                                    if (selected) Text("当前选择", style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                                }
-                                if (selected) Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                                if (state.modelEffortSaving && selected) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Spacer(Modifier.height(18.dp))
+            item { Spacer(Modifier.height(18.dp)) }
         }
     }
 }
 
 @Composable
-private fun ModelPickerCardRow(
-    model: ModelRef,
-    selected: Boolean,
-    switching: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
+private fun ModelLoadStatus(state: AppUiState, onRetry: () -> Unit) {
     val palette = CloverTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled && !selected, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                model.displayName?.takeIf { it.isNotBlank() } ?: model.id,
-                style = MaterialTheme.typography.bodyLarge,
-                color = palette.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val subtitle = modelSubtitle(model)
-            if (subtitle.isNotEmpty()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+    if (state.modelsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    state.modelsError?.let {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(it, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = palette.danger)
+            TextButton(onClick = onRetry) { Text("重试") }
         }
-        when {
-            switching -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = palette.accent)
-            selected -> Icon(Icons.Outlined.Check, contentDescription = "当前模型", tint = palette.text, modifier = Modifier.size(22.dp))
-        }
+    }
+    if (state.modelsLoaded && !state.modelsLoading && state.models.isEmpty() && state.modelsError == null) {
+        Text("服务器未返回可用模型", color = palette.textSecondary, modifier = Modifier.padding(vertical = 12.dp))
     }
 }
 
@@ -5999,32 +5849,19 @@ internal fun modelSubtitle(model: ModelRef): String {
 private fun ModelPickerLink(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
-    subtitle: String?,
-    enabled: Boolean = true,
+    subtitle: String,
     onClick: () -> Unit,
 ) {
     val palette = CloverTheme.colors
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = palette.surface.copy(alpha = .72f),
-        border = BorderStroke(1.dp, palette.border.copy(alpha = .7f)),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(icon, contentDescription = null, tint = palette.text, modifier = Modifier.size(25.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary) }
-            }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = palette.textSecondary)
-        }
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(icon, null, Modifier.size(20.dp), tint = palette.textSecondary)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = palette.text)
+        Text(subtitle, Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall, color = palette.textSecondary,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp), tint = palette.textSecondary)
     }
+    HorizontalDivider(color = palette.border)
 }
 
 @Composable
@@ -6118,67 +5955,44 @@ private fun ModelOptionRow(
 }
 
 @Composable
-private fun AttachmentActionRow(
-    onCameraCapture: () -> Unit,
-    onVoiceCapture: () -> Unit,
-    onVisualPick: () -> Unit,
-    onFilePick: () -> Unit,
-    onExpandDraft: () -> Unit,
-    expandingDraft: Boolean,
-    expandEnabled: Boolean,
-    showLuckyStart: Boolean = false,
-    onLuckyStart: () -> Unit = {},
-) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            AttachmentAction(Icons.Outlined.CameraAlt, "拍照", onCameraCapture)
-            AttachmentAction(Icons.Outlined.Mic, "录音", onVoiceCapture)
-            AttachmentAction(Icons.Outlined.PhotoLibrary, "相册", onVisualPick)
-            AttachmentAction(Icons.Outlined.AttachFile, "文件", onFilePick)
-            AttachmentAction(
-                icon = Icons.Outlined.AutoAwesome,
-                label = "扩写",
-                onClick = onExpandDraft,
-                enabled = expandEnabled,
-                busy = expandingDraft,
-            )
-            if (showLuckyStart) {
-                AttachmentAction(
-                    icon = Icons.Outlined.EnergySavingsLeaf,
-                    label = "开始收集",
-                    onClick = onLuckyStart,
-                )
-            }
-        }
+private fun androidx.compose.foundation.layout.RowScope.AttachmentTile(icon: ImageVector, label: String, action: () -> Unit) {
+    val palette = CloverTheme.colors
+    Column(
+        Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(palette.surfaceAlt)
+            .clickable(role = Role.Button, onClick = action).padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, null, tint = palette.text, modifier = Modifier.size(22.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = palette.text)
     }
 }
 
 @Composable
-private fun AttachmentAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun ComposerOption(
+    icon: ImageVector,
     label: String,
-    onClick: () -> Unit,
+    action: () -> Unit,
     enabled: Boolean = true,
-    busy: Boolean = false,
+    hint: String? = null,
+    value: String? = null,
 ) {
-    val palette = CloverTheme.colors
-    Column(
-        Modifier
-            .width(76.dp)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+    val colors = CloverTheme.colors
+    val tint = if (enabled) colors.text else colors.textTertiary
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled, role = Role.Button, onClick = action)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (busy) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = palette.accent)
-        } else {
-            Icon(icon, contentDescription = label, tint = if (enabled) palette.textSecondary else palette.textTertiary, modifier = Modifier.size(20.dp))
+        Icon(icon, null, Modifier.size(20.dp), tint)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = tint)
+            if (hint != null) Text(hint, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
         }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) palette.textTertiary else palette.textTertiary.copy(alpha = .45f))
+        if (!value.isNullOrBlank()) Text(value, Modifier.weight(.9f, fill = false),
+            style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (enabled) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp), colors.textSecondary)
     }
 }
 
@@ -6977,11 +6791,14 @@ private fun SessionDrawer(
     onRefresh: () -> Unit,
     showClose: Boolean,
 ) {
-    val openNavigation = LocalOpenNavigationDrawer.current
     val colors = CloverTheme.colors
     val query = state.sessionQuery.trim()
     val sessions = state.sessions
-    var expandedGroups by remember(drawerOpen) { mutableStateOf(setOf<String>()) }
+    val groups = remember(sessions, state.mainSessionId) {
+        historyGroups(sessions, state.mainSessionId, LocalDate.now(), ZoneId.systemDefault())
+    }
+    val projects = remember(sessions) { projectSessions(sessions) }
+    var collapsed by remember(drawerOpen, query) { mutableStateOf(emptySet<String>()) }
     val showInitialLoading = state.sessionsLoading && sessions.isEmpty() && state.sessionsError == null
     val showEmpty = !state.sessionsLoading && state.sessionsError == null && sessions.isEmpty()
 
@@ -6993,33 +6810,17 @@ private fun SessionDrawer(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "会话",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.text,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            openNavigation?.let { onOpen ->
-                IconButton(onClick = onOpen) {
-                    Icon(Icons.Outlined.Apps, contentDescription = "这台电脑", tint = colors.textSecondary)
-                }
+            if (showClose) IconButton(onClick = onClose) {
+                Icon(Icons.Outlined.Close, "关闭", tint = colors.text)
             }
+            Text("历史会话", style = MaterialTheme.typography.titleMedium, color = colors.text,
+                modifier = Modifier.weight(1f))
             if (!trial.enabled || !drawerOpen) IconButton(onClick = onCreate) {
                 Icon(Icons.Outlined.Add, contentDescription = "新建会话", tint = colors.text)
             }
-            if (showClose) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = colors.text)
-                }
-            }
         }
-        HorizontalDivider(color = colors.border)
-        state.mainSessionId?.let { mainId ->
-            TextButton(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { onSelect(mainId) },
-            ) { Text("打开主会话") }
+        if (trial.enabled && drawerOpen) state.mainSessionId?.let { mainId ->
+            TextButton(onClick = { onSelect(mainId) }, modifier = Modifier.fillMaxWidth()) { Text("打开主会话") }
         }
         if (trial.enabled && drawerOpen) {
             key(state.taskConnection, state.settings.sessionId, state.settings.wsUrl,
@@ -7038,9 +6839,8 @@ private fun SessionDrawer(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(CloverRadii.Nested))
-                .background(colors.surface)
-                .border(1.dp, colors.border, RoundedCornerShape(CloverRadii.Nested))
-                .heightIn(min = 48.dp)
+                .background(colors.surfaceAlt)
+                .heightIn(min = 46.dp)
                 .semantics { contentDescription = "搜索会话" },
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
             cursorBrush = SolidColor(colors.accent),
@@ -7061,9 +6861,12 @@ private fun SessionDrawer(
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.weight(1f)) {
                         if (state.sessionQuery.isEmpty()) {
-                            Text("搜索会话", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
+                            Text("搜索会话标题或正文", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
                         }
                         innerTextField()
+                    }
+                    if (query.isNotEmpty()) IconButton(onClick = { onQueryChange(""); onRefresh() }) {
+                        Icon(Icons.Outlined.Close, "清空搜索", Modifier.size(17.dp))
                     }
                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                         if (state.sessionsLoading && sessions.isNotEmpty()) {
@@ -7166,72 +6969,33 @@ private fun SessionDrawer(
             }
 
             else -> {
-                val groups = remember(sessions) { sessionGroups(sessions) }
-                val openKeys = remember(expandedGroups, groups) {
-                    expandedSessionGroups(expandedGroups, groups.map { it.key })
-                }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    if (state.sessionsLoading) {
-                        item(key = "sessions-loading-bar") {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                color = colors.accent,
-                            )
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                    if (state.sessionsLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    state.mainSessionId?.let { main ->
+                        val entry = sessions.firstOrNull { it.id == main }
+                        if (entry != null || query.isEmpty()) item(key = "fixed-main") {
+                            if (entry != null) DirectoryRow(entry, state, onSelect, onLongPress)
+                            else TextButton(onClick = { onSelect(main) }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Outlined.PushPin, null)
+                                Text("打开主会话")
+                            }
                         }
                     }
-                    groups.forEach { group ->
-                        val expanded = group.key in openKeys
-                        item(key = "group-${group.key}", contentType = "session-group") {
-                            SessionGroupHeader(
-                                name = group.name,
-                                count = group.sessions.size,
-                                expanded = expanded,
-                                onToggle = {
-                                    expandedGroups = if (expanded) expandedGroups - group.key else expandedGroups + group.key
-                                },
-                                onCreate = if (canCreateSessionInGroup(group.name)) {
-                                    { onCreateInGroup(group.name) }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                        if (expanded) {
-                            items(group.sessions, key = { it.id }, contentType = { "session-row" }) { session ->
-                                val preview = state.draftPreviews[session.id]
-                                val prepared = remember(
-                                    session.id, session.title, session.recap, session.pinned,
-                                    session.messageCount, session.updatedAt, session.createdAt,
-                                    preview, state.readSessionIds, state.settings.sessionId,
-                                ) {
-                                    sessionDrawerRowContent(
-                                        session,
-                                        draftSummary = preview,
-                                        unread = session.id != state.settings.sessionId &&
-                                            (session.messageCount ?: 0) > 0 &&
-                                            session.id !in state.readSessionIds,
-                                    )
-                                }
-                                SessionDrawerRow(
-                                    content = prepared,
-                                    selected = session.id == state.settings.sessionId,
-                                    working = session.id in state.workingSessionIds,
-                                    nested = true,
-                                    onSelect = { onSelect(session.id) },
-                                    onRename = { onRename(session) },
-                                    onProject = { onProject(session) },
-                                    onPin = { onPin(session) },
-                                    onDelete = { onDelete(session) },
-                                    onLongPress = { onLongPress(session) },
-                                )
+                    if (projects.isNotEmpty() && query.isEmpty()) item(key = "project-strip") { ProjectStrip(projects) }
+                    groups.forEach { (name, records) ->
+                        item(key = "group:$name") {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
+                                collapsed = if (name in collapsed) collapsed - name else collapsed + name
+                            }.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(name, Modifier.weight(1f), color = colors.text, style = MaterialTheme.typography.titleSmall)
+                                Text(records.size.toString(), color = colors.textTertiary, style = MaterialTheme.typography.labelMedium)
+                                Icon(if (name in collapsed) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
+                                    if (name in collapsed) "展开" else "收起", Modifier.size(19.dp), colors.textSecondary)
                             }
+                        }
+                        if (name !in collapsed) items(records, key = { "session:${it.id}" }, contentType = { "session-row" }) { row ->
+                            DirectoryRow(row, state, onSelect, onLongPress)
                         }
                     }
                 }
@@ -7240,73 +7004,6 @@ private fun SessionDrawer(
     }
 }
 
-@Composable
-private fun SessionGroupHeader(
-    name: String,
-    count: Int,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onCreate: (() -> Unit)? = null,
-) {
-    val colors = CloverTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 32.dp)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(CloverRadii.Nested))
-                .clickable(onClick = onToggle),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-        Icon(
-            if (expanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-            contentDescription = if (expanded) "收起分组" else "展开分组",
-            tint = colors.textSecondary,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(4.dp))
-        Icon(
-            Icons.Outlined.Folder,
-            contentDescription = null,
-            tint = colors.accent,
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            name,
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.text,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            count.toString(),
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textTertiary,
-        )
-        }
-        if (onCreate != null) {
-            IconButton(
-                onClick = onCreate,
-                modifier = Modifier.size(32.dp),
-            ) {
-                Icon(
-                    Icons.Outlined.Add,
-                    contentDescription = "在「$name」新建会话",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun SessionDrawerSkeleton() {
@@ -7373,82 +7070,6 @@ private fun SessionDrawerSkeleton() {
     }
 }
 
-@Composable
-private fun SessionDrawerRow(
-    content: SessionDrawerRowContent,
-    selected: Boolean,
-    working: Boolean,
-    nested: Boolean = false,
-    onSelect: () -> Unit,
-    onRename: () -> Unit,
-    onProject: () -> Unit,
-    onPin: () -> Unit,
-    onDelete: () -> Unit,
-    onLongPress: () -> Unit,
-) {
-    val sessionPinned = content.pinned
-    val colors = CloverTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = if (nested) 10.dp else 0.dp)
-            .clip(RoundedCornerShape(CloverRadii.Chip))
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else colors.surface)
-            .border(
-                1.dp,
-                if (selected) colors.accent else if (working) colors.accent.copy(alpha = 0.45f) else colors.border,
-                RoundedCornerShape(CloverRadii.Chip),
-            )
-            .combinedClickable(onClick = onSelect, onLongClick = onLongPress)
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (sessionPinned) {
-                    Icon(
-                        Icons.Outlined.PushPin,
-                        contentDescription = "已置顶",
-                        tint = colors.accent,
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .size(14.dp),
-                    )
-                }
-                Text(
-                    content.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.text,
-                    fontWeight = if (selected || content.unread) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (content.unread) {
-                    Text("未读", color = colors.accent, style = MaterialTheme.typography.labelSmall)
-                }
-                if (working) {
-                    Spacer(Modifier.width(6.dp))
-                    SessionWorkingBadge()
-                }
-            }
-            if (content.summary.isNotEmpty()) {
-                Text(content.summary, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
-                    maxLines = 1, overflow = TextOverflow.Clip)
-            }
-            if (content.meta.isNotEmpty()) {
-                Text(
-                    content.meta,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) colors.textSecondary else colors.textTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun ProactiveBannerCard(

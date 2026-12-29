@@ -41,7 +41,8 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Schedule
@@ -93,7 +94,6 @@ import com.luckyagent.android.ui.screens.FlutterPairing
 import com.luckyagent.android.ui.screens.FlutterTaskHost
 import com.luckyagent.android.ui.screens.LocalFlutterPresentation
 import com.luckyagent.android.ui.screens.ShellTrial
-import com.luckyagent.android.ui.screens.computerNavDestinations
 import com.luckyagent.android.ui.screens.LocalSessionTools
 import com.luckyagent.android.ui.screens.SessionTool
 import com.luckyagent.android.ui.screens.SessionToolSheet
@@ -129,9 +129,9 @@ private data class NavSpec(
 
 private val navItems = listOf(
     NavSpec(AppDestination.Chat, "聊天", Icons.Outlined.ChatBubbleOutline),
-    NavSpec(AppDestination.Cron, "定时", Icons.Outlined.Schedule),
+    NavSpec(AppDestination.Cron, "定时任务", Icons.Outlined.Schedule),
     NavSpec(AppDestination.Gateways, "渠道", Icons.Outlined.Hub),
-    NavSpec(AppDestination.Plugins, "插件", Icons.Outlined.Widgets),
+    NavSpec(AppDestination.Plugins, "插件", Icons.Outlined.Extension),
     NavSpec(AppDestination.Skills, "技能", Icons.AutoMirrored.Outlined.MenuBook),
     NavSpec(AppDestination.RuntimeConfig, "服务器配置", Icons.Outlined.Code),
     NavSpec(AppDestination.Settings, "基础设置", Icons.Outlined.Settings),
@@ -139,12 +139,11 @@ private val navItems = listOf(
 
 private fun nav(dest: AppDestination) = navItems.first { it.dest == dest }
 
-private val computerNavItems = computerNavDestinations
-    .filterNot { it == AppDestination.Gateways || it == AppDestination.RuntimeConfig }
-    .map(::nav)
+private val computerNavItems = listOf(nav(AppDestination.Skills), nav(AppDestination.Plugins))
 private val sessionDestinations = listOf(
     NavSpec(AppDestination.Tasks, "任务", Icons.Outlined.Checklist),
     NavSpec(AppDestination.Background, "后台黑板", Icons.Outlined.Storage),
+    nav(AppDestination.Cron),
     NavSpec(AppDestination.Trajectory, "执行轨迹", Icons.Outlined.Timeline),
     NavSpec(AppDestination.Memory, "记忆", Icons.Outlined.AccountTree),
 )
@@ -629,6 +628,7 @@ private fun AppNavigationRail(
             IconButton(onClick = { openTool(SessionTool.Details) }) { Icon(Icons.Outlined.Info, "会话详情") }
         }
         if (state.settings.connectionMode != "standalone") {
+            IconButton(onClick = { openTool(SessionTool.Projects()) }) { Icon(Icons.Outlined.Folder, "项目") }
             IconButton(onClick = { openTool(SessionTool.Models) }) { Icon(Icons.Outlined.Tune, "模型管理") }
         }
         (computerNavItems + sessionDestinations).forEach { RailDestination(it, state, vm, guard) }
@@ -758,11 +758,10 @@ private fun NavigationPage(
 ) {
     val palette = CloverTheme.colors
     val live = com.luckyagent.android.ui.components.socketStateLive(state.socketState)
-    val drawerAlpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f
+    val drawerAlpha = if (com.luckyagent.android.ui.components.LocalHasWallpaper.current)
+        state.settings.drawerOpacity.coerceIn(0, 100) / 100f else 1f
     Column(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = drawerAlpha))
+        Modifier.fillMaxSize().background(palette.surface.copy(alpha = drawerAlpha))
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         // Keep the brand quiet and useful: the connection state sits in its own
@@ -770,7 +769,7 @@ private fun NavigationPage(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 16.dp),
+                .padding(start = 22.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("LuckyAgent", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -783,43 +782,11 @@ private fun NavigationPage(
                 Icon(Icons.Outlined.Close, contentDescription = "关闭导航")
             }
         }
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(CloverRadii.Nested),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = .48f),
-            tonalElevation = 0.dp,
-        ) {
-            Row(
-                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (live) palette.success else palette.danger),
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        com.luckyagent.android.ui.components.socketStateLabel(
-                            state.socketState,
-                            responding = state.isResponding,
-                            addressMissing = state.settings.apiBase.isBlank(),
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        }
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
         ) {
             DrawerNavItem(nav(AppDestination.Chat), state, onSelect)
             val openTool = LocalSessionTools.current
@@ -827,26 +794,32 @@ private fun NavigationPage(
                 SessionToolItem("会话详情", Icons.Outlined.Info) { onClose(); openTool(SessionTool.Details) }
             }
             if (state.settings.connectionMode != "standalone") {
+                SessionToolItem("项目", Icons.Outlined.Folder) { onClose(); openTool(SessionTool.Projects()) }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp, horizontal = 10.dp), color = palette.border)
+            computerNavItems.forEach { DrawerNavItem(it, state, onSelect) }
+            if (state.settings.connectionMode != "standalone") {
                 SessionToolItem("模型管理", Icons.Outlined.Tune) { onClose(); openTool(SessionTool.Models) }
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 12.dp))
-            computerNavItems.forEach { DrawerNavItem(it, state, onSelect) }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 12.dp))
+            HorizontalDivider(Modifier.padding(vertical = 6.dp, horizontal = 10.dp), color = palette.border)
             sessionDestinations.forEach { DrawerNavItem(it, state, onSelect) }
         }
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-            state.hostResourceLines.take(3).forEach { line ->
-                Text(
-                    line,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textTertiary,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
+        if (state.settings.connectionMode != "standalone") {
+            var expanded by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(if (live) palette.success else palette.danger))
+                Text(com.luckyagent.android.ui.components.socketStateLabel(state.socketState,
+                    responding = state.isResponding, addressMissing = state.settings.apiBase.isBlank()),
+                    style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+            }
+            if (expanded) state.hostResourceLines.take(3).forEach { line ->
+                Text(line, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
+                    color = palette.textTertiary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
         HorizontalDivider(Modifier.padding(horizontal = 20.dp))
-        Box(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+        Box(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
             DrawerNavItem(nav(AppDestination.Settings), state, onSelect)
         }
     }
@@ -855,8 +828,8 @@ private fun NavigationPage(
 @Composable
 private fun SessionToolItem(label: String, icon: ImageVector, open: () -> Unit) {
     NavigationDrawerItem(
-        label = { Text(label) },
-        icon = { Icon(icon, null, modifier = Modifier.size(24.dp)) },
+        label = { Text(label, style = MaterialTheme.typography.bodyMedium, color = CloverTheme.colors.text) },
+        icon = { Icon(icon, null, modifier = Modifier.size(20.dp)) },
         selected = false,
         onClick = open,
         modifier = Modifier.height(48.dp),
@@ -873,12 +846,15 @@ private fun DrawerNavItem(
     val palette = CloverTheme.colors
     val badge = badgeColor(item.dest, state)
     NavigationDrawerItem(
-        label = { Text(item.label) },
-        icon = { Icon(item.icon, contentDescription = null, modifier = Modifier.size(24.dp)) },
-        badge = badge?.let { color -> { Box(Modifier.size(8.dp).clip(CircleShape).background(color)) } },
+        label = { Text(item.label, style = MaterialTheme.typography.bodyMedium) },
+        icon = { Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+        badge = {
+            if (state.destination == item.dest) Icon(Icons.Outlined.Check, "当前页面", Modifier.size(18.dp))
+            else if (badge != null) Box(Modifier.size(7.dp).clip(CircleShape).background(badge))
+        },
         selected = state.destination == item.dest,
         onClick = { onSelect(item.dest) },
-        shape = RoundedCornerShape(CloverRadii.Nested),
+        shape = RoundedCornerShape(8.dp),
         colors = NavigationDrawerItemDefaults.colors(
             selectedContainerColor = palette.text.copy(alpha = .08f),
             unselectedContainerColor = Color.Transparent,
