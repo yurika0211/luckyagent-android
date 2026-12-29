@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -30,7 +31,8 @@ import androidx.compose.material.icons.outlined.FrontHand
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
-import androidx.compose.material.icons.outlined.SpeakerPhone
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -54,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -198,6 +201,7 @@ internal fun VoiceCallPanel(
     val colors = CloverTheme.colors
     val type = MaterialTheme.typography
     val ongoing = call != null && (call.active || call.connecting)
+    val compact = LocalConfiguration.current.screenHeightDp <= 470
 
     // The call and permission launcher are owned by VoiceCallDialog, above this branch.
     // Removing the modal window must never dispose the microphone or redial.
@@ -243,7 +247,7 @@ internal fun VoiceCallPanel(
     FullWindowDialog(onDismissRequest = onHangUp, dismissOnClickOutside = false) {
         Surface(Modifier.fillMaxSize(), color = colors.surface, contentColor = colors.text) {
             Column(
-                Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 12.dp),
+                Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(
@@ -254,10 +258,12 @@ internal fun VoiceCallPanel(
                         if (ongoing) Icon(Icons.Outlined.KeyboardArrowDown, "缩小通话")
                         else Icon(Icons.Outlined.Close, "关闭")
                     }
-                    Text("语音通话", style = type.labelLarge, color = colors.textSecondary,
-                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (ongoing) Spacer(Modifier.weight(1f)) else {
+                        Text("语音通话", style = type.labelLarge, color = colors.textSecondary,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     if (call?.active == true) {
-                        TextButton(onClick = onInterrupt) {
+                        TextButton(onClick = onInterrupt, colors = ButtonDefaults.textButtonColors(contentColor = colors.textSecondary)) {
                             Icon(Icons.Outlined.FrontHand, null, modifier = Modifier.size(18.dp))
                             Text("打断", modifier = Modifier.padding(start = 6.dp))
                         }
@@ -265,7 +271,9 @@ internal fun VoiceCallPanel(
                 }
                 Column(
                     Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth()
-                        .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 16.dp),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp)
+                        .padding(top = if (compact) 0.dp else if (ongoing) 52.dp else 16.dp, bottom = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -286,14 +294,12 @@ internal fun VoiceCallPanel(
                         call.error?.let { Text(it, color = colors.danger, style = type.bodyMedium) }
                     }
                     if (call?.active == true) {
-                        Text(
-                            when {
-                                call.muted -> "静音中，麦克风仍在采集，声音不会发送。"
-                                !call.aec -> "未检测到回声消除，建议使用耳机。"
-                                else -> "可以随时开口打断回复。"
-                            },
-                            color = colors.textSecondary, style = type.bodySmall,
-                        )
+                        if (call.muted || !call.aec) {
+                            Text(
+                                if (call.muted) "静音中，麦克风仍在采集，声音不会发送。" else "未检测到回声消除，建议使用耳机。",
+                                color = colors.textSecondary, style = type.bodySmall, textAlign = TextAlign.Center,
+                            )
+                        }
                         if (approvals.isNotEmpty()) ApprovalCards(approvals, onDecision)
                         if (approvalError != null) {
                             Text("审批暂时无法同步，请在聊天页查看。", style = type.bodySmall, color = colors.danger)
@@ -309,12 +315,13 @@ internal fun VoiceCallPanel(
                     }
                 }
                 Row(
-                    Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 12.dp),
+                    Modifier.widthIn(max = 420.dp).fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = if (compact) 4.dp else if (ongoing) 22.dp else 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (call?.active == true) {
-                        CallControl(if (call.speaker) "关免提" else "免提", Icons.Outlined.SpeakerPhone,
+                        CallControl(if (call.speaker) "关免提" else "免提", Icons.Outlined.VolumeUp,
                             selected = call.speaker) { onSpeaker(!call.speaker) }
                         CallControl("挂断", Icons.Outlined.CallEnd, danger = true, onClick = onHangUp)
                         CallControl(if (call.muted) "开麦" else "静音",
@@ -373,6 +380,7 @@ private fun RowScope.CallControl(
 ) {
     val colors = CloverTheme.colors
     val isSelected = selected
+    val compact = LocalConfiguration.current.screenHeightDp <= 470
     val background = when {
         danger -> colors.danger
         selected -> colors.text
@@ -392,7 +400,8 @@ private fun RowScope.CallControl(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(icon, null, modifier = Modifier.size(58.dp).background(background, CircleShape).padding(15.dp), tint = tint)
-        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(icon, null, modifier = Modifier.size(if (compact) 48.dp else 64.dp)
+            .background(background, CircleShape).padding(if (compact) 11.dp else 18.dp), tint = tint)
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

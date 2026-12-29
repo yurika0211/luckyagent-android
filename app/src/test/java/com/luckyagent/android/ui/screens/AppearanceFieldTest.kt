@@ -37,4 +37,41 @@ class AppearanceFieldTest {
             assertEquals(percent, AppearanceField.Scale.read(AppearanceField.Scale.applyTo(latest, percent)))
         }
     }
+
+    @Test
+    fun globalOpacityUpdatesOnlySixComponentsOnTheLatestConnection() {
+        val initial = ClientSettings(
+            apiBase = "https://first.example", sessionId = "first", activeRuntimeEndpointId = "first",
+            composerOpacity = 10, bubbleOpacity = 20, chromeOpacity = 30,
+            cardOpacity = 40, drawerOpacity = 50, recapOpacity = 60,
+        )
+        val field = AppearanceField.Global
+        assertEquals(35, field.read(initial))
+        val latest = initial.copy(
+            apiBase = "https://second.example", sessionId = "second", activeRuntimeEndpointId = "second",
+            connectionMode = "standalone", chatBackgroundDim = 53, fontScale = 1.35f,
+            chatBackgroundFile = "wallpaper.jpg", chatBackgroundVersion = 28L, avatarVersion = 10L,
+        )
+        // A drag can finish after the connection, wallpaper and text size changed.
+        for ((input, expected) in listOf(-1 to 0, 35 to 35, 73 to 73, 101 to 100)) {
+            val committed = field.applyTo(latest, input)
+            assertEquals(latest.copy(
+                composerOpacity = expected, bubbleOpacity = expected, chromeOpacity = expected,
+                cardOpacity = expected, drawerOpacity = expected, recapOpacity = expected,
+            ), committed)
+            assertEquals(expected, field.read(committed))
+        }
+    }
+
+    @Test
+    fun individualChangesAfterGlobalOpacityDoNotRewriteOtherComponents() {
+        val all = AppearanceField.Global.applyTo(ClientSettings(), 48)
+        val review = AppearanceField.Recap.applyTo(all, 0)
+        assertEquals(all.copy(recapOpacity = 0), review)
+        assertEquals(40, AppearanceField.Global.read(review))
+        val masked = AppearanceField.Dim.applyTo(review, 70)
+        val resized = AppearanceField.Scale.applyTo(masked, 85)
+        assertEquals(review.copy(chatBackgroundDim = 70, fontScale = .85f), resized)
+        assertEquals(40, AppearanceField.Global.read(resized))
+    }
 }

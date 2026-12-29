@@ -23,7 +23,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -134,12 +136,12 @@ private fun BrowserPanel(tabs: BrowserTabs, tab: BrowserTab) {
     }
     Surface(Modifier.fillMaxSize(), color = colors.bg, contentColor = colors.text) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = tabs::minimize) {
                     Icon(Icons.Outlined.KeyboardArrowDown, "缩小网页")
                 }
                 Row(
-                    Modifier.weight(1f).background(colors.text.copy(alpha = .06f), RoundedCornerShape(16.dp)),
+                    Modifier.weight(1f).background(colors.surfaceAlt, RoundedCornerShape(14.dp)),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BasicTextField(
@@ -161,19 +163,24 @@ private fun BrowserPanel(tabs: BrowserTabs, tab: BrowserTab) {
                         },
                     )
                     IconButton(onClick = submit, enabled = tab.draft.isNotBlank()) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, "打开")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, "打开", Modifier.size(21.dp))
                     }
                 }
-                IconButton(onClick = { tabs.close(tab.id) }) { Icon(Icons.Outlined.Close, "关闭网页") }
+                IconButton(onClick = { tabs.close(tab.id) }) { Icon(Icons.Outlined.Close, "关闭网页", Modifier.size(21.dp)) }
             }
             tab.error?.let { Text(it, color = colors.danger, modifier = Modifier.padding(horizontal = 16.dp)) }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 val current = tab.current
                 if (current == null) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
-                        Text("打开网页", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(12.dp))
-                        Text("输入公开 HTTPS 网址，或从本机选择 HTML。", Modifier.padding(horizontal = 12.dp),
-                            color = colors.textSecondary)
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    ) {
+                        Icon(Icons.Outlined.Language, null, Modifier.size(38.dp), tint = colors.textSecondary)
+                        Text("打开网页", style = MaterialTheme.typography.headlineSmall)
+                        Text("输入公开 HTTPS 网址，或选择本机 HTML 文件。", style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center, color = colors.textSecondary)
                         BrowserTabRows(tabs)
                     }
                 } else key(tab.revision) {
@@ -181,12 +188,13 @@ private fun BrowserPanel(tabs: BrowserTabs, tab: BrowserTab) {
                 }
             }
             HorizontalDivider(color = colors.border)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = tab::back, enabled = tab.canGoBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "网页后退")
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "网页后退")
                 }
                 IconButton(onClick = tab::forward, enabled = tab.canGoForward) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, "网页前进")
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "网页前进")
                 }
                 val web = tab.current as? BrowserEntry.Web
                 if (web != null) IconButton(onClick = {
@@ -197,9 +205,11 @@ private fun BrowserPanel(tabs: BrowserTabs, tab: BrowserTab) {
                     focus.clearFocus()
                     runCatching { document.launch(arrayOf("text/html")) }
                         .onFailure { tab.error = "未找到系统文件选择器" }
-                }) {
-                    Icon(Icons.Outlined.FolderOpen, null)
-                    Text("本机 HTML", maxLines = 1)
+                }, contentPadding = PaddingValues(horizontal = 8.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.text)) {
+                    Icon(Icons.Outlined.FolderOpen, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("本机 HTML", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -242,8 +252,8 @@ private fun BrowserPage(tab: BrowserTab, entry: BrowserEntry) {
     Column(Modifier.fillMaxSize()) {
         val host = chatHttps(page.finalUrl)?.host ?: "本机 HTML"
         Text(
-            host + " · 静态阅读", Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            color = colors.textSecondary, style = MaterialTheme.typography.labelSmall,
+            host + " · 静态阅读", Modifier.padding(horizontal = 19.dp, vertical = 8.dp),
+            color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
             overflow = TextOverflow.Ellipsis, maxLines = 1,
         )
         BrowserArticleView(page, tab, onFailure = { failure = it })
@@ -335,8 +345,12 @@ private fun BrowserArticleView(page: BrowserArticle, tab: BrowserTab, onFailure:
                 val html = """
                     <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
                     <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
-                    <style>:root{color-scheme:light dark}body{margin:0 16px;line-height:1.65;overflow-wrap:anywhere}
-                    h1{font-size:1.5em}h2{font-size:1.25em}pre{white-space:pre-wrap}table{max-width:100%;overflow:auto;display:block}</style>
+                    <style>:root{color-scheme:light dark}body{margin:0 19px 30px;line-height:1.65;overflow-wrap:anywhere}
+                    h1,h2,h3,h4,h5,h6{margin:1em 0 .4em;line-height:1.35}body>:first-child{margin-top:.3em}
+                    h1{font-size:1.5em}h2{font-size:1.25em}h3{font-size:1.1em}p{margin:.7em 0}
+                    pre,blockquote{margin:12px 0;padding:10px 13px;white-space:pre-wrap;background:#80808012;border-radius:9px}
+                    table{max-width:100%;overflow:auto;display:block;border-collapse:collapse;font-size:.9em}
+                    td,th{padding:6px 9px;border-bottom:1px solid #80808040;text-align:start}</style>
                     <body>${page.body}</body>
                 """.trimIndent()
                 loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
