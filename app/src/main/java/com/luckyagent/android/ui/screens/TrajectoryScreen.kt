@@ -37,7 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.luckyagent.android.data.api.SessionToolTrace
 import com.luckyagent.android.data.api.ToolTraceRecord
+import com.luckyagent.android.ui.LaterToolCalls
+import com.luckyagent.android.ui.traceAttempt
+import com.luckyagent.android.ui.traceSuccess
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
@@ -59,18 +63,15 @@ import com.luckyagent.android.ui.theme.tabularDigits
 
 @Composable
 fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
-    val trace = state.trajectory
-    val records = remember(trace, state.trajectoryFilter, state.trajectoryQuery, state.hiddenSessionCards, state.settings.sessionId) {
+    val trace = state.trajectory?.takeIf { it.sessionId.isNullOrBlank() || it.sessionId == state.settings.sessionId }
+    val rows = remember(trace) { trace?.trajectoryRows().orEmpty() }
+    val records = remember(rows, state.trajectoryFilter, state.trajectoryQuery, state.hiddenSessionCards, state.settings.sessionId) {
         val q = state.trajectoryQuery.trim().lowercase()
         val sessionId = state.settings.sessionId
-        (trace?.tools.orEmpty()).filterIndexed { index, record ->
-            val key = traceRecordKey(record, index, trace?.offset ?: 0)
-            if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Trace, key)) return@filterIndexed false
-            val okFilter = when (state.trajectoryFilter) {
-                TrajectoryFilter.All -> true
-                TrajectoryFilter.Success -> record.success
-                TrajectoryFilter.Failure -> !record.success
-            }
+        rows.filter { row ->
+            val record = row.record
+            if (hiddenSessionCard(state.hiddenSessionCards, sessionId, SessionCardKind.Trace, row.key)) return@filter false
+            val okFilter = row.matches(state.trajectoryFilter)
             val okQuery = q.isEmpty() || listOfNotNull(
                 record.name,
                 record.annotation,
@@ -119,8 +120,8 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SummaryStat("调用", (summary.totalCalls ?: summary.tools.size).toString(), Modifier.weight(1f))
-                SummaryStat("成功", (summary.successes ?: summary.tools.count { it.success }).toString(), Modifier.weight(1f))
-                SummaryStat("失败", (summary.failures ?: summary.tools.count { !it.success }).toString(), Modifier.weight(1f))
+                SummaryStat("成功", (summary.successes ?: rows.count { it.ok == true }).toString(), Modifier.weight(1f))
+                SummaryStat("失败", (summary.failures ?: rows.count { it.ok == false }).toString(), Modifier.weight(1f))
                 val rate = summary.successRate
                 SummaryStat(
                     "成功率",
@@ -208,15 +209,14 @@ fun TrajectoryScreen(state: AppUiState, vm: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    itemsIndexed(records, key = { idx, r -> traceRecordKey(r, idx, trace?.offset ?: 0) }) { index, record ->
-                        val hideKey = traceRecordKey(record, index, trace?.offset ?: 0)
+                    itemsIndexed(records, key = { _, row -> row.key }) { _, row ->
                         TrajectoryEventCard(
-                            record,
+                            row,
                             onHide = {
                                 vm.hideSessionCard(
                                     state.settings.sessionId,
                                     SessionCardKind.Trace,
-                                    hideKey,
+                                    row.key,
                                 )
                             },
                         )
@@ -244,9 +244,35 @@ internal fun traceRecordKey(record: ToolTraceRecord, index: Int, offset: Int): S
     return "page-${offset + index}-${record.name}-${record.arguments.orEmpty().hashCode()}"
 }
 
+internal data class TrajectoryRow(
+    val record: ToolTraceRecord,
+    val key: String,
+    val ok: Boolean?,
+    val neutralLabel: String?,
+) {
+    fun matches(filter: TrajectoryFilter) = when (filter) {
+        TrajectoryFilter.All -> true
+        TrajectoryFilter.Success -> ok == true
+        TrajectoryFilter.Failure -> ok == false
+    }
+}
+
+internal fun SessionToolTrace.trajectoryRows(): List<TrajectoryRow> {
+    val later = LaterToolCalls()
+    val keys = mutableSetOf<String>()
+    return tools.indices.reversed().map { index ->
+        val record = tools[index]
+        val attempt = later.observeInReverse(record.traceAttempt())
+        val key = traceRecordKey(record, index, offset ?: 0)
+        val unique = if (keys.add(key)) key else "$key-duplicate-$index"
+        val label = attempt.preparationLabel ?: if (attempt.traceSuccess == null) "等待结果" else null
+        TrajectoryRow(record, unique, attempt.traceSuccess, label)
+    }.asReversed()
+}
+
 @Composable
 private fun TrajectoryEventCard(
-    record: ToolTraceRecord,
+    row: TrajectoryRow,
     onHide: (() -> Unit)? = null,
 ) {
     val colors = CloverTheme.colors
@@ -261,14 +287,19 @@ private fun TrajectoryEventCard(
             },
         )
     }
-    val ok = record.success
+    val record = row.record
+    val tone = when (row.ok) {
+        true -> colors.success
+        false -> colors.danger
+        null -> colors.textTertiary
+    }
     CloverCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
                     .size(10.dp)
                     .clip(CircleShape)
-                    .background(if (ok) colors.success else colors.danger),
+                    .background(tone),
             )
             Spacer(Modifier.width(8.dp))
             Text(
@@ -283,19 +314,24 @@ private fun TrajectoryEventCard(
                     Icon(Icons.Outlined.DeleteOutline, contentDescription = "隐藏轨迹", modifier = Modifier.size(18.dp), tint = colors.textTertiary)
                 }
             }
-            StatusChip(if (ok) "success" else "failure")
+            when (row.ok) {
+                true -> StatusChip("success")
+                false -> StatusChip("failure")
+                null -> Unit
+            }
             record.durationMs?.let {
                 Spacer(Modifier.width(6.dp))
                 MetaChip("${it} ms")
             }
         }
+        row.neutralLabel?.let { Text(it, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall) }
         if (!record.annotation.isNullOrBlank()) {
             Text(record.annotation, color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
         }
         DetailDisclosure("调用参数", record.arguments, json = true, previewLines = 2)
         DetailDisclosure("返回结果", record.result, json = true, previewLines = 3)
         if (!record.error.isNullOrBlank()) {
-            Text(record.error, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
+            Text(record.error, color = if (row.ok == null) colors.textSecondary else colors.danger, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

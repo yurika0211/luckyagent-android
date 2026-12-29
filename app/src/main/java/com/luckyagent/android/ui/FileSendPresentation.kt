@@ -54,7 +54,7 @@ internal fun ChatMedia.presentedFileKey(apiBase: String): String? {
 }
 
 internal fun ChatBubble.withoutPresentedFiles(apiBase: String, presented: Set<String>): ChatBubble {
-    if (presented.isEmpty() || role != "tool" || toolName != "file_send" || toolSuccess == false) return this
+    if (presented.isEmpty() || role != "tool" || toolName != "file_send" || toolSuccess == false || toolAttempt?.queued == true) return this
     val remaining = attachments.filterNot { it.presentedFileKey(apiBase) in presented }
     if (remaining.size == attachments.size) return this
     val hideRaw = shouldHideRawFileSendToolOutput(toolName, toolSuccess, toolOutput, attachments)
