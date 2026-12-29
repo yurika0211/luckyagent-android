@@ -338,10 +338,13 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
               return null;
             },
             sendAction:function(action){
-              var json=typeof action==='string'?action:JSON.stringify(action==null?{}:action);
               try{
                 if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.sendAction){
-                  return Boolean(window.LuckyOpenUiBridge.sendAction(json));
+                  // Forward invalid/empty JSON to native validation for a visible error.
+                  // A string is still parsed as JSON there, never interpreted as an instruction.
+                  var json;
+                  try{json=typeof action==='string'?action:JSON.stringify(action);}catch(e){json='';}
+                  return Boolean(window.LuckyOpenUiBridge.sendAction(typeof json==='string'?json:''));
                 }
               }catch(e){}
               return false;
@@ -391,6 +394,12 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
               if(hasPatch){try{fn(lastPatch);}catch(e){}}
             }
           };
+          // Some already generated cards call this legacy bare identifier from onclick.
+          // Use exactly the namespaced path: no extra operation, permission or retry.
+          // Widget-defined handlers can still override it.
+          if(typeof window.sendAction==='undefined'){
+            window.sendAction=function(action){return window.LuckyOpenUi.sendAction(action);};
+          }
           function measureHeight(){
             var b=document.body;if(!b)return 0;
             var vh=window.innerHeight||0;
@@ -719,14 +728,21 @@ internal class LuckyOpenUiBridge(
         return writeState(text)
     }
 
+    private fun rejectAction(reason: String): Boolean {
+        val notify = Runnable { if (!retired.get()) onNotice(reason) }
+        if (!retired.get()) {
+            if (isMainThread()) notify.run() else postToMain(notify)
+        }
+        return false
+    }
+
     @JavascriptInterface
     fun sendAction(raw: String?): Boolean {
         if (!canSendAction()) {
-            val reason = blockReason()?.takeIf { it.isNotBlank() } ?: "当前不可提交"
-            postToMain { onNotice(reason) }
-            return false
+            return rejectAction(blockReason()?.takeIf { it.isNotBlank() } ?: "当前不可提交")
         }
-        val action = parseWebWidgetAction(raw.orEmpty(), treeId, nodeId) ?: return false
+        val action = parseWebWidgetAction(raw.orEmpty(), treeId, nodeId)
+            ?: return rejectAction("卡片操作格式无效，无法发送")
         if (!dispatching.compareAndSet(false, true)) return false
         if (isMainThread()) {
             return try {
