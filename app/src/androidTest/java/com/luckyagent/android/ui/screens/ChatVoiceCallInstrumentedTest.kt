@@ -89,6 +89,36 @@ class ChatVoiceCallInstrumentedTest {
         compose.onNodeWithText("语音通话").assertDoesNotExist()
     }
 
+    @Test fun minimizingAndRestoringKeepsControlsAndDoesNotRedial() {
+        var minimized by mutableStateOf(false)
+        var current by mutableStateOf(CallState(status = "正在连接", connecting = true))
+        val actions = mutableListOf<String>()
+        compose.setContent {
+            CloverTheme {
+                VoiceCallPanel(
+                    title = "测试会话", call = current, waiting = false, denied = false,
+                    approvals = emptyList(), approvalError = null, onDecision = { _, _, _ -> },
+                    onDial = { actions += "dial" }, onMute = { current = current.copy(muted = it) },
+                    onSpeaker = { current = current.copy(speaker = it) }, onInterrupt = {},
+                    onHangUp = { actions += "end" }, minimized = minimized,
+                    onMinimize = { minimized = true }, onRestore = { minimized = false },
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("缩小通话").performClick()
+        compose.onNodeWithText("测试会话").assertDoesNotExist()
+        compose.runOnIdle { current = CallState(active = true, status = "正在聆听") }
+        compose.onNodeWithText("通话中").performClick()
+        compose.onNodeWithText("免提").performClick()
+        compose.onNodeWithText("静音").performClick()
+        compose.onNodeWithContentDescription("缩小通话").performClick()
+        compose.onNodeWithText("已静音").performClick()
+        compose.onNodeWithText("关免提").assertIsDisplayed()
+        compose.onNodeWithText("开麦").assertIsDisplayed()
+        compose.onNodeWithText("挂断").performClick()
+        compose.runOnIdle { assertEquals(listOf("end"), actions) }
+    }
+
     @Test fun captionsAndApprovalStayReachableAlongsideTheFourCallControls() {
         var current by mutableStateOf(
             CallState(active = true, status = "正在播放", transcript = "请查看任务", reply = "正在查询"),

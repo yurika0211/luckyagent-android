@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -22,14 +25,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CallEnd
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FrontHand
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.SpeakerPhone
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,6 +55,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -65,10 +73,17 @@ import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.voice.CallAudio
 import com.luckyagent.android.voice.CallState
 import com.luckyagent.android.voice.VoiceCall
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun VoiceCallDialog(state: AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
+internal fun VoiceCallDialog(
+    state: AppUiState,
+    vm: AppViewModel,
+    minimized: Boolean,
+    onMinimizedChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val foreground by lifecycle.currentStateFlow.collectAsState()
@@ -156,6 +171,9 @@ internal fun VoiceCallDialog(state: AppUiState, vm: AppViewModel, onDismiss: () 
         onSpeaker = { call?.speaker(it) },
         onInterrupt = { call?.interrupt() },
         onHangUp = ::hangUp,
+        minimized = minimized,
+        onMinimize = { onMinimizedChange(true) },
+        onRestore = { onMinimizedChange(false) },
     )
 }
 
@@ -173,39 +191,103 @@ internal fun VoiceCallPanel(
     onSpeaker: (Boolean) -> Unit,
     onInterrupt: () -> Unit,
     onHangUp: () -> Unit,
+    minimized: Boolean = false,
+    onMinimize: () -> Unit = {},
+    onRestore: () -> Unit = {},
 ) {
     val colors = CloverTheme.colors
     val type = MaterialTheme.typography
+    val ongoing = call != null && (call.active || call.connecting)
+
+    // The call and permission launcher are owned by VoiceCallDialog, above this branch.
+    // Removing the modal window must never dispose the microphone or redial.
+    if (minimized && call != null) {
+        Surface(color = colors.surface, contentColor = colors.text) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.weight(1f).heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "返回通话", onClick = onRestore)
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(if (call.active && call.muted) Icons.Outlined.MicOff else Icons.Outlined.Call, null,
+                        modifier = Modifier.size(18.dp), tint = colors.accent)
+                    Text(
+                        when {
+                            !call.active -> call.status
+                            approvals.isNotEmpty() -> "通话待审批"
+                            call.muted -> "已静音"
+                            else -> "通话中"
+                        },
+                        style = type.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    CallDuration(call)
+                }
+                if (ongoing) {
+                    IconButton(onClick = onHangUp) {
+                        Icon(Icons.Outlined.CallEnd, "挂断", tint = colors.danger)
+                    }
+                } else {
+                    TextButton(onClick = onHangUp) { Text("关闭") }
+                }
+            }
+        }
+        return
+    }
+
     Dialog(
         onDismissRequest = onHangUp,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false,
+        ),
     ) {
-        Surface(
-            Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(14.dp).heightIn(max = 600.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = colors.surface,
-            contentColor = colors.text,
-        ) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Column(
-                    Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+        Surface(Modifier.fillMaxSize(), color = colors.surface, contentColor = colors.text) {
+            Column(
+                Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (waiting || call?.connecting == true) {
-                            CircularProgressIndicator(Modifier.size(44.dp).padding(6.dp), strokeWidth = 3.dp)
-                        } else {
-                            Icon(Icons.Outlined.Call, null, tint = colors.accent,
-                                modifier = Modifier.size(44.dp).background(colors.accentSoft, CircleShape).padding(10.dp))
-                        }
-                        Column {
-                            Text("语音通话", style = type.titleLarge)
-                            Text(title, style = type.bodySmall, color = colors.textSecondary,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = if (ongoing) onMinimize else onHangUp) {
+                        if (ongoing) Icon(Icons.Outlined.KeyboardArrowDown, "缩小通话")
+                        else Icon(Icons.Outlined.Close, "关闭")
+                    }
+                    Text("语音通话", style = type.labelLarge, color = colors.textSecondary,
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (call?.active == true) {
+                        TextButton(onClick = onInterrupt) {
+                            Icon(Icons.Outlined.FrontHand, null, modifier = Modifier.size(18.dp))
+                            Text("打断", modifier = Modifier.padding(start = 6.dp))
                         }
                     }
+                }
+                Column(
+                    Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth()
+                        .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(title, style = type.headlineMedium, textAlign = TextAlign.Center,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (waiting || call?.connecting == true) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
                     if (call != null) {
-                        Text(call.status, style = type.titleMedium, color = colors.accent)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(call.status, style = type.bodyMedium, color = colors.textSecondary,
+                                modifier = Modifier.weight(1f, fill = false))
+                            CallDuration(call)
+                        }
                         call.error?.let { Text(it, color = colors.danger, style = type.bodyMedium) }
                     }
                     if (call?.active == true) {
@@ -215,7 +297,7 @@ internal fun VoiceCallPanel(
                                 !call.aec -> "未检测到回声消除，建议使用耳机。"
                                 else -> "可以随时开口打断回复。"
                             },
-                            color = colors.textSecondary, style = type.bodyMedium,
+                            color = colors.textSecondary, style = type.bodySmall,
                         )
                         if (approvals.isNotEmpty()) ApprovalCards(approvals, onDecision)
                         if (approvalError != null) {
@@ -224,32 +306,30 @@ internal fun VoiceCallPanel(
                         Caption("我", call.transcript)
                         Caption("LuckyAgent", call.reply)
                     } else if (call?.connecting != true) {
-                        Text("拨打后会持续采集麦克风声音，语音和回复将交由服务器配置的语音服务处理。转写结果会保存到当前会话。", style = type.bodyMedium)
-                        Text("回复播放时也能说话。切到后台会自动挂断。", style = type.bodySmall, color = colors.textSecondary)
                         if (denied) {
                             Text("需要麦克风权限才能通话。若系统不再询问，请在应用设置中允许使用麦克风。", style = type.bodyMedium, color = colors.danger)
                         }
+                        Text("拨打后会持续采集麦克风声音，语音和回复将交由服务器配置的语音服务处理。转写结果会保存到当前会话。", style = type.bodyMedium)
+                        Text("缩小后通话继续，离开当前会话或切到后台会自动挂断。", style = type.bodySmall, color = colors.textSecondary)
                     }
                 }
-                if (call?.active == true) {
-                    Row(Modifier.fillMaxWidth()) {
-                        CallControl(if (call.muted) "开麦" else "静音",
-                            if (call.muted) Icons.Outlined.Mic else Icons.Outlined.MicOff,
-                            selected = call.muted) { onMute(!call.muted) }
+                Row(
+                    Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (call?.active == true) {
                         CallControl(if (call.speaker) "关免提" else "免提", Icons.Outlined.SpeakerPhone,
                             selected = call.speaker) { onSpeaker(!call.speaker) }
-                        CallControl("打断", Icons.Outlined.FrontHand, onClick = onInterrupt)
                         CallControl("挂断", Icons.Outlined.CallEnd, danger = true, onClick = onHangUp)
-                    }
-                } else if (call?.connecting == true) {
-                    Button(onClick = onHangUp, modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.onDanger)) {
-                        Text("挂断")
-                    }
-                } else {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
-                        TextButton(onClick = onHangUp) { Text("取消") }
-                        Button(onClick = onDial, enabled = !waiting) {
+                        CallControl(if (call.muted) "开麦" else "静音",
+                            if (call.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                            selected = call.muted) { onMute(!call.muted) }
+                    } else if (call?.connecting == true) {
+                        CallControl("挂断", Icons.Outlined.CallEnd, danger = true, onClick = onHangUp)
+                    } else {
+                        TextButton(onClick = onHangUp, modifier = Modifier.weight(1f)) { Text("取消") }
+                        Button(onClick = onDial, enabled = !waiting, modifier = Modifier.weight(1f)) {
                             Text(if (call == null) "拨打" else "重新拨打")
                         }
                     }
@@ -257,6 +337,23 @@ internal fun VoiceCallPanel(
             }
         }
     }
+}
+
+@Composable
+private fun CallDuration(call: CallState) {
+    val start = call.connectedAtNanos ?: return
+    var elapsed by remember(start) { mutableStateOf(System.nanoTime() - start) }
+    LaunchedEffect(start) {
+        while (true) {
+            val now = System.nanoTime() - start
+            elapsed = now
+            delay(1_000L - (now / 1_000_000L) % 1_000L)
+        }
+    }
+    Text(
+        formatCallDuration(elapsed), maxLines = 1, color = CloverTheme.colors.text,
+        style = MaterialTheme.typography.labelLarge,
+    )
 }
 
 @Composable
@@ -280,25 +377,27 @@ private fun RowScope.CallControl(
     onClick: () -> Unit,
 ) {
     val colors = CloverTheme.colors
+    val isSelected = selected
     val background = when {
         danger -> colors.danger
-        selected -> colors.accent
+        selected -> colors.text
         else -> colors.surfaceAlt
     }
     val tint = when {
         danger -> colors.onDanger
-        selected -> colors.onAccent
+        selected -> colors.surface
         else -> colors.text
     }
     Column(
         Modifier.weight(1f)
             .clip(RoundedCornerShape(14.dp))
+            .semantics { if (!danger) this.selected = isSelected }
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(icon, null, modifier = Modifier.size(44.dp).background(background, CircleShape).padding(10.dp), tint = tint)
-        Text(label, style = MaterialTheme.typography.labelMedium)
+        Icon(icon, null, modifier = Modifier.size(58.dp).background(background, CircleShape).padding(15.dp), tint = tint)
+        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
