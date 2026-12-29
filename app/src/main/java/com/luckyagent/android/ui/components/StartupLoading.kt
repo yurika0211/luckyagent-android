@@ -110,7 +110,7 @@ fun StartupReconcileBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        CloverMark(size = 18.dp)
+        CloverFrames(size = 18.dp)
         Text(phase, color = CloverTheme.colors.textSecondary, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -150,7 +150,7 @@ fun StartupWait(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val colors = CloverTheme.colors
-        CloverMark(size = 42.dp, animate = !timedOut)
+        CloverFrames(size = 64.dp, launchAt = LocalCloverLaunch.current, animate = !timedOut)
         Text(spoken, color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
         if (!timedOut) {
             Text(next, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)

@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.luckyagent.android.data.api.ModelRef
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.components.LocalOpenNavigationDrawer
 import com.luckyagent.android.ui.theme.CloverTheme
@@ -107,9 +108,12 @@ class ChatSearchMenuInstrumentedTest {
     }
 
     @Test fun openPageRejectsAnAddressThatIsNotAWebPage() {
+        val tabs = com.luckyagent.android.ui.components.BrowserTabs()
         compose.setContent {
             CloverTheme {
+                com.luckyagent.android.ui.components.BrowserWorkspace(tabs, visible = true)
                 ChatTopBar(
+                    onOpenBrowser = tabs::create,
                     state = AppUiState(),
                     onMenu = {},
                     showMenu = false,
@@ -125,8 +129,30 @@ class ChatSearchMenuInstrumentedTest {
         compose.onNodeWithContentDescription("更多").performClick()
         compose.onNodeWithText("打开网页").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("javascript:alert(1)")
-        compose.onNodeWithText("打开").performClick()
-        compose.onNodeWithText("这不是一个网页地址").assertIsDisplayed()
+        compose.onNodeWithContentDescription("打开").performClick()
+        compose.onNodeWithText("请输入有效的公开 HTTPS 网址").assertIsDisplayed()
         compose.onNodeWithText("打开网页").assertIsDisplayed()
+    }
+
+    @Test fun quickPickerDistinguishesChatOnlyFromNonChatModels() {
+        var models by mutableStateOf(listOf(ModelRef(id = "DemoChat", kind = "chat", current = true)))
+        compose.setContent {
+            CloverTheme {
+                ModelSwitchSheet(
+                    state = AppUiState(models = models, modelsLoaded = true),
+                    onDismiss = {}, onRetry = {}, onRetryEffort = {},
+                    onSetEffort = {}, onSelect = {}, quick = true,
+                )
+            }
+        }
+        compose.onNodeWithText("DemoChat").assertIsDisplayed()
+        compose.onNodeWithText("暂无可用模型").assertDoesNotExist()
+        compose.onNodeWithText("暂无可用对话模型").assertDoesNotExist()
+        compose.runOnIdle { models = listOf(ModelRef(id = "DemoVision", kind = "vision")) }
+        compose.onNodeWithText("暂无可用对话模型").assertIsDisplayed()
+        compose.onNodeWithText("DemoVision").assertDoesNotExist()
+        compose.runOnIdle { models = emptyList() }
+        compose.onNodeWithText("服务器未返回可用模型").assertIsDisplayed()
+        compose.onNodeWithText("暂无可用对话模型").assertDoesNotExist()
     }
 }
