@@ -5849,9 +5849,11 @@ internal fun ModelSwitchSheet(
                     }
                 }
             }
-            if (state.modelsLoaded && !state.modelsLoading && functionSections.isEmpty() && state.modelsError == null) {
+            if (quick && state.modelsLoaded && !state.modelsLoading && state.modelsError == null &&
+                state.models.isNotEmpty() && chatSections.isEmpty()
+            ) {
                 Text(
-                    "暂无可用模型",
+                    "暂无可用对话模型",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textTertiary,
                     modifier = Modifier.padding(top = 10.dp),

@@ -109,7 +109,6 @@ import com.luckyagent.android.ui.screens.WorkspaceScreen
 import com.luckyagent.android.ui.screens.decodeQrUri
 import com.luckyagent.android.ui.screens.flutterPresentation
 import com.luckyagent.android.ui.components.CloverFrames
-import com.luckyagent.android.ui.components.CloverMark
 import com.luckyagent.android.ui.components.LocalCloverLaunch
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
@@ -622,7 +621,7 @@ private fun AppNavigationRail(
         ),
     ) {
         Spacer(Modifier.height(16.dp))
-        BrandMark(state.settings.avatarFile, size = 42.dp)
+        Text("LuckyAgent", style = MaterialTheme.typography.labelSmall, maxLines = 1)
         Spacer(Modifier.height(16.dp))
         RailDestination(nav(AppDestination.Chat), state, vm, guard)
         val openTool = LocalSessionTools.current
@@ -851,21 +850,6 @@ private fun NavigationPage(
             DrawerNavItem(nav(AppDestination.Settings), state, onSelect)
         }
     }
-}
-
-@Composable
-private fun BrandMark(avatarFile: String, size: androidx.compose.ui.unit.Dp) {
-    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(avatarFile)
-    if (model != null) {
-        AsyncImage(
-            model = model,
-            contentDescription = "设置头像",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size).clip(CircleShape),
-        )
-        return
-    }
-    CloverMark(size = size, animate = false, contentDescription = "LuckyAgent")
 }
 
 @Composable
