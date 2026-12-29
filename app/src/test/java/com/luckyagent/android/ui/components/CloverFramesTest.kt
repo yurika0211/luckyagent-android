@@ -1,7 +1,7 @@
 package com.luckyagent.android.ui.components
 
 import java.io.File
-import javax.imageio.ImageIO
+import java.io.DataInputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,7 +29,7 @@ class CloverFramesTest {
     }
 
     @Test
-    fun everyScheduledAssetDecodesAtTheSourceSizeAndTheStillIsTheRestingFrame() {
+    fun scheduledPngHeadersAndRestingFrameMatchTheSource() {
         val main = File("src/main").takeIf { it.isDirectory } ?: File("app/src/main")
         val assets = main.resolve("assets")
         var elapsed = 0L
@@ -37,12 +37,17 @@ class CloverFramesTest {
             val tick = cloverFrameAt(elapsed, launch = true)
             assertEquals(i < 36, tick.startup)
             assertEquals(if (i < 36) i else i - 36, tick.index)
-            val image = ImageIO.read(assets.resolve(tick.path))
             val expected = if (tick.startup) 192 else 128
-            assertEquals(tick.path, expected, image.width)
-            assertEquals(tick.path, expected, image.height)
-            assertTrue(tick.path, image.colorModel.hasAlpha())
-            assertEquals(tick.path, 0, image.getRGB(0, 0) ushr 24)
+            DataInputStream(assets.resolve(tick.path).inputStream()).use { png ->
+                assertEquals(tick.path, 0x89504E47.toInt(), png.readInt())
+                assertEquals(tick.path, 0x0D0A1A0A, png.readInt())
+                assertEquals(13, png.readInt())
+                assertEquals(0x49484452, png.readInt()) // IHDR
+                assertEquals(tick.path, expected, png.readInt())
+                assertEquals(tick.path, expected, png.readInt())
+                assertEquals(8, png.readUnsignedByte())
+                assertEquals(6, png.readUnsignedByte()) // RGBA
+            }
             elapsed += tick.remainingMs
         }
         assertEquals(3840L, elapsed)

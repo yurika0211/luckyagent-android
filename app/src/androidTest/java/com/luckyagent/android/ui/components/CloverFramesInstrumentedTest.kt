@@ -22,6 +22,26 @@ import org.junit.runner.RunWith
 class CloverFramesInstrumentedTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun androidDecodesAllPackagedFramesWithTransparentCorners() {
+        val assets = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.assets
+        var time = 0L
+        repeat(76) {
+            val tick = cloverFrameAt(time, launch = true)
+            val image = assets.open(tick.path).use { stream ->
+                requireNotNull(android.graphics.BitmapFactory.decodeStream(stream)) { tick.path }
+            }
+            try {
+                val size = if (tick.startup) 192 else 128
+                assertEquals(tick.path, size, image.width)
+                assertEquals(tick.path, size, image.height)
+                assertEquals(tick.path, 0, image.getPixel(0, 0) ushr 24)
+            } finally {
+                image.recycle()
+            }
+            time += tick.remainingMs
+        }
+    }
+
     @Test fun waitingAdvancesOnlyWhileVisibleAndAllowed() {
         var visible by mutableStateOf(false)
         compose.setContent {
