@@ -1,14 +1,18 @@
 package com.luckyagent.android.ui.screens
 
+import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -17,76 +21,84 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Cable
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HealthAndSafety
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.util.UUID
-import com.luckyagent.android.data.api.SocketState
-import com.luckyagent.android.data.settings.ClientSettings
-import com.luckyagent.android.data.settings.RuntimeEndpoint
-import com.luckyagent.android.ui.AppUiState
-import com.luckyagent.android.ui.AppViewModel
-import com.luckyagent.android.ui.UpdatePhase
-import android.Manifest
-import android.app.Activity
-import android.content.Intent
-import android.os.Build
-import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.luckyagent.android.data.notification.ChatNotificationHelper
-import com.luckyagent.android.ui.components.CloverCard
-import com.luckyagent.android.ui.components.MetaChip
+import com.luckyagent.android.data.settings.ClientSettings
+import com.luckyagent.android.data.settings.RuntimeEndpoint
+import com.luckyagent.android.ui.AppDestination
+import com.luckyagent.android.ui.AppUiState
+import com.luckyagent.android.ui.AppViewModel
+import com.luckyagent.android.ui.UpdatePhase
 import com.luckyagent.android.ui.components.DetailDisclosure
+import com.luckyagent.android.ui.components.LocalHasWallpaper
+import com.luckyagent.android.ui.components.LocalSurfaceOpacity
+import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
+import com.luckyagent.android.ui.components.effectiveCardAlpha
+import com.luckyagent.android.ui.components.rememberAppearanceImageRequest
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
 import com.luckyagent.android.ui.components.socketStateLabel
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
-import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
-import com.luckyagent.android.ui.theme.FONT_FAMILY_SERIF
-import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
-import com.luckyagent.android.ui.theme.normalizeFontFamily
+import com.luckyagent.android.ui.theme.cloverFontFamilyLabel
+import java.util.UUID
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -97,107 +109,159 @@ fun SettingsScreen(
     onPickQrImage: () -> Unit = {},
 ) {
     val s = state.settings
-    val useTwoColumns = LocalConfiguration.current.screenWidthDp >= 1000
-    var showDetails by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showDetails) { showDetails = false }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-    ) {
-        ScreenHeader(
-            eyebrow = "设备连接",
-            title = "基础设置",
-            subtitle = "此设备的连接、外观与通知",
-            onBack = onBack,
-        )
-
-        if (!showDetails) {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                SettingsConnectionSummary(s, state.socketState, onOpen = { showDetails = true })
-            }
-            Spacer(Modifier.height(24.dp))
-            return@Column
-        }
-
-        if (useTwoColumns) {
-            Row(
-                Modifier.padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1.25f)) {
-                    SettingsSectionTitle("连接")
-                    StandaloneConnectionCard(s, vm, state.standaloneNotice)
-                    Spacer(Modifier.height(12.dp))
-                    SettingsEndpointCard(s, vm, onScan, onPickQrImage)
-                    Spacer(Modifier.height(12.dp))
-                    SettingsSessionCard(s, vm)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SettingsSectionTitle("状态与外观")
-                    SettingsLiveCard(state, vm)
-                    SettingsAppearanceCard(state, vm)
-                    SettingsSectionTitle("通知与版本")
-                    SettingsNotificationsCard(state, vm)
-                    SettingsPerformanceDiagnosticsCard(state, vm)
-                    SettingsUpdateCard(state, vm)
-                    SettingsAboutCard()
-                }
-            }
-        } else {
-            Column(
-                Modifier.padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                SettingsSectionTitle("连接")
-                StandaloneConnectionCard(s, vm, state.standaloneNotice)
-                SettingsEndpointCard(s, vm, onScan, onPickQrImage)
-                SettingsSessionCard(s, vm)
-                SettingsSectionTitle("状态与外观")
-                SettingsLiveCard(state, vm)
-                SettingsAppearanceCard(state, vm)
-                SettingsSectionTitle("通知与版本")
-                SettingsNotificationsCard(state, vm)
-                SettingsPerformanceDiagnosticsCard(state, vm)
-                SettingsUpdateCard(state, vm)
-                SettingsAboutCard()
-            }
-        }
-        Spacer(Modifier.height(24.dp))
+    var page by rememberSaveable { mutableStateOf(SettingsPage.Home) }
+    val returnHome = { page = SettingsPage.Home }
+    BackHandler(enabled = page != SettingsPage.Home, onBack = returnHome)
+    val background = rememberAppearanceImageRequest(s.chatBackgroundFile, crossfade = false, version = s.chatBackgroundVersion)
+    CompositionLocalProvider(LocalHasWallpaper provides (background != null)) {
+        SettingsContent(state, vm, page, { page = it }, onBack, onScan, onPickQrImage)
     }
 }
 
 @Composable
-private fun SettingsConnectionSummary(
-    settings: ClientSettings,
-    socket: SocketState,
-    onOpen: () -> Unit,
+private fun SettingsContent(
+    state: AppUiState,
+    vm: AppViewModel,
+    page: SettingsPage,
+    select: (SettingsPage) -> Unit,
+    onBack: (() -> Unit)?,
+    onScan: () -> Unit,
+    onPickQrImage: () -> Unit,
 ) {
-    val palette = CloverTheme.colors
-    val endpoint = settings.runtimeEndpoints.firstOrNull { it.id == settings.activeRuntimeEndpointId }
-        ?: settings.runtimeEndpoints.firstOrNull()
-    val host = endpoint?.name?.ifBlank { null } ?: "默认"
-    val url = endpoint?.apiBase?.ifBlank { null } ?: settings.apiBase.ifBlank { "未设置服务地址" }
-    val auth = when {
-        settings.apiKey.isBlank() -> "没有密钥"
-        settings.useBearer -> "Bearer"
-        else -> "X-API-Key"
+    val s = state.settings
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        ScreenHeader(
+            eyebrow = "",
+            title = page.title,
+            onBack = if (page == SettingsPage.Home) onBack else ({ select(SettingsPage.Home) }),
+        )
+        key(page) {
+            val insets = rememberScreenContentPadding(horizontal = 14.dp)
+            if (page == SettingsPage.Appearance) {
+                SettingsAppearanceCard(state, vm, insets)
+            } else {
+                Column(
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(insets),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (page) {
+                        SettingsPage.Home -> SettingsIndex(state, select) {
+                            vm.navigate(AppDestination.RuntimeConfig)
+                        }
+                        SettingsPage.Connection -> {
+                            StandaloneConnectionCard(s, vm, state.standaloneNotice)
+                            if (s.connectionMode != "standalone") {
+                                SettingsGroup {
+                                    SettingsLink("渠道管理", Icons.Outlined.Hub) { vm.navigate(AppDestination.Gateways) }
+                                }
+                                SettingsEndpointCard(s, vm, onScan, onPickQrImage)
+                                SettingsSessionCard(s, vm)
+                                SettingsLiveCard(state, vm)
+                            }
+                        }
+                        SettingsPage.Notifications -> SettingsNotificationsCard(state, vm)
+                        SettingsPage.Diagnostics -> SettingsPerformanceDiagnosticsCard(state, vm)
+                        SettingsPage.About -> {
+                            SettingsUpdateCard(state, vm)
+                            SettingsAboutCard()
+                        }
+                        SettingsPage.Appearance -> Unit
+                    }
+                }
+            }
+        }
     }
-    val link = socketStateLabel(socket, addressMissing = settings.apiBase.isBlank())
-    CloverCard {
-        Text("连接", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("地址、密钥和外观先收着。打开详细设置后再改。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-        Text(host, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(url, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetaChip(settings.sessionId.ifBlank { "android-main" }.take(24))
-            MetaChip(auth)
-            MetaChip(link)
+}
+
+private enum class SettingsPage(val title: String) {
+    Home("基础设置"), Connection("连接与渠道"), Appearance("外观"),
+    Notifications("通知"), Diagnostics("性能诊断"), About("关于与更新"),
+}
+
+@Composable
+private fun SettingsIndex(
+    state: AppUiState,
+    select: (SettingsPage) -> Unit,
+    onConfig: () -> Unit,
+) {
+    val s = state.settings
+    val palette = CloverTheme.colors
+    val standalone = s.connectionMode == "standalone"
+    val active = s.runtimeEndpoints.firstOrNull { it.id == s.activeRuntimeEndpointId }
+    val label = if (standalone) "独立聊天" else active?.name?.takeIf(String::isNotBlank) ?: "电脑连接"
+    val status = if (standalone) s.standaloneModel.ifBlank { "自动选择模型" }
+        else socketStateLabel(state.socketState, addressMissing = s.apiBase.isBlank())
+    val count = listOf(s.notifyOnChatCompleted, s.notifyOnCron, s.notifyOnSubagent, s.notifyOnBackground).count { it }
+    SettingsGroup {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SettingsAvatar(s, Modifier.size(44.dp))
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    status,
+                    color = if (!standalone && connectionNeedsAction(state.socketState, s.apiBase.isBlank()))
+                        palette.danger else palette.textSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        if (connectionNeedsAction(socket, settings.apiBase.isBlank())) {
-            Text(connectionFailureLine(settings.apiBase.isBlank()), color = palette.danger, style = MaterialTheme.typography.bodySmall)
+        SettingsLink(SettingsPage.Connection.title, Icons.Outlined.Cable) { select(SettingsPage.Connection) }
+        if (!standalone) SettingsLink("服务器配置", Icons.Outlined.Tune, onClick = onConfig)
+    }
+    SettingsGroup {
+        SettingsLink(SettingsPage.Appearance.title, Icons.Outlined.Palette,
+            "${cloverFontFamilyLabel(s.fontFamily)} · ${(s.fontScale * 100).roundToInt()}%") { select(SettingsPage.Appearance) }
+        SettingsLink(SettingsPage.Notifications.title, Icons.Outlined.Notifications, "已开启 ${count} 项提醒") {
+            select(SettingsPage.Notifications)
         }
-        Button(onClick = onOpen, modifier = Modifier.fillMaxWidth()) { Text("打开详细设置") }
+    }
+    SettingsGroup {
+        SettingsLink(SettingsPage.Diagnostics.title, Icons.Outlined.Speed,
+            if (state.performanceDiagnosticsActive) "正在采集" else "未采集") { select(SettingsPage.Diagnostics) }
+        SettingsLink(SettingsPage.About.title, Icons.Outlined.Info, state.update.currentVersion) { select(SettingsPage.About) }
+    }
+}
+
+@Composable
+private fun SettingsLink(label: String, icon: ImageVector, note: String? = null, onClick: () -> Unit) {
+    val palette = CloverTheme.colors
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)
+            .heightIn(min = 48.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = palette.text, modifier = Modifier.size(21.dp))
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+        }
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = palette.textTertiary)
+    }
+}
+
+@Composable
+internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+    val palette = CloverTheme.colors
+    val hasWallpaper = LocalHasWallpaper.current
+    val opacity = effectiveCardAlpha(hasWallpaper, LocalSurfaceOpacity.current.card)
+    Surface(
+        shape = RoundedCornerShape(15.dp),
+        color = (if (hasWallpaper) palette.surface else palette.surfaceAlt).copy(alpha = opacity),
+        contentColor = palette.text,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            content = content,
+        )
     }
 }
 
@@ -211,13 +275,11 @@ internal fun StandaloneConnectionCard(
     var apiKey by rememberSaveable(settings.standaloneApiKey) { mutableStateOf(settings.standaloneApiKey) }
     var model by rememberSaveable(settings.standaloneModel) { mutableStateOf(settings.standaloneModel) }
     val standalone = settings.connectionMode == "standalone"
-    CloverCard {
-        Text("独立聊天", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("只填模型 Key 和 URL。电脑连接仍保留，两种模式互不覆盖。", color = CloverTheme.colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = vm::useRuntimeConnection, enabled = standalone) { Text("电脑") }
-            Button(onClick = vm::useStandaloneConnection, enabled = !standalone) { Text("独立") }
+    SettingsGroup {
+        SettingsChoices(listOf("电脑", "独立聊天"), if (standalone) 1 else 0) { mode ->
+            if (mode == 0) vm.useRuntimeConnection() else vm.useStandaloneConnection()
         }
+        if (!standalone) return@SettingsGroup
         OutlinedTextField(apiBase, { apiBase = it }, modifier = Modifier.fillMaxWidth(), label = { Text("模型 URL") }, placeholder = { Text("https://api.example.com/v1") }, singleLine = true)
         OutlinedTextField(apiKey, { apiKey = it }, modifier = Modifier.fillMaxWidth(), label = { Text("模型 Key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
         OutlinedTextField(model, { model = it }, modifier = Modifier.fillMaxWidth(), label = { Text("模型名") }, placeholder = { Text("留空时使用网关返回的第一个模型") }, singleLine = true)
@@ -231,170 +293,16 @@ internal fun StandaloneConnectionCard(
 }
 
 @Composable
-private fun SettingsSectionTitle(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.labelLarge,
-        color = CloverTheme.colors.textTertiary,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun SettingsAppearanceCard(state: AppUiState, vm: AppViewModel) {
-    val palette = CloverTheme.colors
-    val s = state.settings
-    val context = LocalContext.current
-    val backgroundPicker = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) vm.setChatBackground(uri) }
-    val avatarPicker = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) vm.setAvatar(uri) }
-    val backgroundModel = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(s.chatBackgroundFile, crossfade = false, version = s.chatBackgroundVersion)
-    val avatarModel = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(s.avatarFile, crossfade = false, version = s.avatarVersion)
-    CloverCard {
-        Text("外观", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("只保存在这台手机上，不会上传。背景铺在每个页面后面。输入区只留中间那条。开始收集在加号菜单里；收集中的状态显示在输入框上方，可以查看、提交或放弃。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-        state.snackbarMessage?.let { message ->
-            Text(message, color = if (message.contains("没能")) palette.danger else palette.text, style = MaterialTheme.typography.bodyMedium)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AppearancePreview(backgroundModel, avatarModel)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(if (backgroundModel != null) "聊天背景已设置" else "聊天背景使用默认浅色", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-                Text(if (avatarModel != null) "右上角使用自定义头像" else "右上角使用默认图标", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = {
-                    backgroundPicker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                enabled = !state.appearanceBusy,
-            ) { Text(if (state.appearanceBusy) "处理中" else "选择背景") }
-            if (backgroundModel != null) TextButton(onClick = { vm.setChatBackground(null) }) { Text("恢复默认") }
-        }
-        if (backgroundModel != null) {
-            Text("遮罩 ${s.chatBackgroundDim}", color = palette.textTertiary, style = MaterialTheme.typography.labelSmall)
-            androidx.compose.material3.Slider(
-                value = s.chatBackgroundDim.toFloat(),
-                onValueChange = { vm.setChatBackgroundDim(it.toInt()) },
-                valueRange = 0f..70f,
-            )
-        }
-        Text("组件透明度", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        Text("0 全透明，100 不透明。拖动后立刻生效。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-        OpacitySlider("输入条", s.composerOpacity) { value -> vm.updateSettings { it.copy(composerOpacity = value) } }
-        OpacitySlider("消息气泡", s.bubbleOpacity) { value -> vm.updateSettings { it.copy(bubbleOpacity = value) } }
-        OpacitySlider("顶栏", s.chromeOpacity) { value -> vm.updateSettings { it.copy(chromeOpacity = value) } }
-        OpacitySlider("卡片", s.cardOpacity) { value -> vm.updateSettings { it.copy(cardOpacity = value) } }
-        OpacitySlider("侧栏", s.drawerOpacity) { value -> vm.updateSettings { it.copy(drawerOpacity = value) } }
-        OpacitySlider("回顾", s.recapOpacity) { value -> vm.updateSettings { it.copy(recapOpacity = value) } }
-        Text("字体风格", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        Text(
-            "内置温润文楷字体（开源文楷衍生子集），离线即用、不联网下载。温润文楷兼顾界面与长文阅读，也可切换系统衬线或无衬线字体。",
-            color = palette.textSecondary,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        val activeFontFamily = normalizeFontFamily(s.fontFamily)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(
-                FONT_FAMILY_WENKAI to "温润文楷",
-                FONT_FAMILY_SERIF to "典雅衬线",
-                FONT_FAMILY_SANS to "现代无衬线",
-            ).forEach { (optionId, label) ->
-                if (activeFontFamily == optionId) {
-                    Button(onClick = {}) { Text(label) }
-                } else {
-                    OutlinedButton(onClick = { vm.updateSettings { it.copy(fontFamily = optionId) } }) {
-                        Text(label)
-                    }
-                }
-            }
-        }
-        Text("字号 ${(s.fontScale * 100).toInt()}%", color = palette.textTertiary, style = MaterialTheme.typography.labelSmall)
-        androidx.compose.material3.Slider(
-            value = s.fontScale,
-            onValueChange = { value -> vm.updateSettings { it.copy(fontScale = value) } },
-            valueRange = 0.85f..1.35f,
-            steps = 0,
-        )
-        Text(
-            "字号会同步应用到聊天正文、Markdown、代码说明和侧栏。",
-            color = palette.textSecondary,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = {
-                    avatarPicker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                enabled = !state.appearanceBusy,
-            ) { Text(if (state.appearanceBusy) "处理中" else "选择头像") }
-            if (avatarModel != null) TextButton(onClick = { vm.setAvatar(null) }) { Text("恢复默认") }
-        }
-    }
-}
-
-@Composable
-private fun OpacitySlider(label: String, value: Int, onChange: (Int) -> Unit) {
-    Text("$label $value", color = CloverTheme.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
-    androidx.compose.material3.Slider(
-        value = value.toFloat(),
-        onValueChange = { onChange(it.toInt().coerceIn(0, 100)) },
-        valueRange = 0f..100f,
-    )
-}
-
-@Composable
-private fun AppearancePreview(backgroundModel: coil.request.ImageRequest?, avatarModel: coil.request.ImageRequest?) {
-    Box(
-        Modifier.size(72.dp).clip(RoundedCornerShape(CloverRadii.Nested)).background(CloverTheme.colors.bg),
-        contentAlignment = Alignment.TopEnd,
-    ) {
-        if (backgroundModel != null) {
-            coil.compose.AsyncImage(
-                model = backgroundModel,
-                contentDescription = null,
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Box(Modifier.padding(6.dp).size(22.dp).clip(CircleShape).background(CloverTheme.colors.bg)) {
-            if (avatarModel != null) {
-                coil.compose.AsyncImage(
-                    model = avatarModel,
-                    contentDescription = null,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-    }
-}
-
-@Composable
 internal fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
     val context = LocalContext.current
     val permissionMissing = android.os.Build.VERSION.SDK_INT >= 33 &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-    CloverCard {
+    SettingsGroup {
         if (state.settings.connectionMode == "runtime") {
             Text("主会话回访", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((mode, label) in listOf("quiet" to "仅进展", "brief" to "简短问候", "off" to "关闭")) {
-                    FilterChip(
-                        selected = state.settings.mainReturnMode == mode,
-                        onClick = { vm.updateSettings { it.copy(mainReturnMode = mode) } },
-                        label = { Text(label) },
-                    )
-                }
+            val modes = listOf("quiet", "brief", "off")
+            SettingsChoices(listOf("仅进展", "简短问候", "关闭"), modes.indexOf(state.settings.mainReturnMode)) { selected ->
+                vm.updateSettings { it.copy(mainReturnMode = modes[selected]) }
             }
             if (state.settings.mainReturnMode != "off") {
                 NotificationToggle(
@@ -417,7 +325,7 @@ internal fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
         )
         NotificationToggle(
             title = "定时消息",
-            body = "定时任务这次跑完或失败时通知一次。同一次执行只弹一次。这是普通提醒，不是全屏闹钟。系统通知权限和这条渠道要分开开着，才会弹出。",
+            body = "定时任务完成或失败时提醒一次，需开启系统通知和定时渠道。",
             checked = state.settings.notifyOnCron,
             onChecked = { enabled ->
                 vm.updateSettings { it.copy(notifyOnCron = enabled) }
@@ -436,7 +344,7 @@ internal fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
             }
             capability?.let { cap ->
                 Text(
-                    "推送：开。系统通知权限：${if (cap.notificationsEnabled) "开" else "关"}。定时渠道：${if (cap.channelEnabled) "开" else "关"}。",
+                    "系统通知 ${if (cap.notificationsEnabled) "已开启" else "已关闭"} · 定时渠道 ${if (cap.channelEnabled) "已开启" else "已关闭"}",
                     color = CloverTheme.colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -462,7 +370,7 @@ internal fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
         )
         NotificationToggle(
             title = "连进度一起通知",
-            body = "默认关。打开后，进行中的变化只更新一条不响的通知。完成、失败和卡住仍会响。",
+            body = "进度静默更新，完成、失败和卡住时仍有提示音。",
             checked = state.settings.notifyOnProgress,
             onChecked = { enabled ->
                 vm.updateSettings { it.copy(notifyOnProgress = enabled) }
@@ -482,7 +390,7 @@ internal fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
 @Composable
 private fun SettingsPerformanceDiagnosticsCard(state: AppUiState, vm: AppViewModel) {
     val enabled = state.settings.performanceDiagnosticsEnabled
-    CloverCard {
+    SettingsGroup {
         Text("性能诊断", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
             "只在开启并手动开始采集时记录接口、滚动和 Markdown 数据。每 15 分钟批量上传到当前 LuckyAgent。",
@@ -493,7 +401,7 @@ private fun SettingsPerformanceDiagnosticsCard(state: AppUiState, vm: AppViewMod
             title = "允许性能诊断上传",
             body = "关闭时不采集、不落盘、不上传。",
             checked = enabled,
-            onChecked = { vm.updateSettings { it.copy(performanceDiagnosticsEnabled = it.performanceDiagnosticsEnabled.not()) } },
+            onChecked = { allow -> vm.updateSettings { it.copy(performanceDiagnosticsEnabled = allow) } },
         )
         if (enabled) {
             NotificationToggle(
@@ -524,7 +432,7 @@ private fun NotificationToggle(
             Text(title, style = MaterialTheme.typography.bodyMedium)
             Text(body, color = CloverTheme.colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(checked = checked, onCheckedChange = onChecked)
+        Switch(checked = checked, onCheckedChange = onChecked, modifier = Modifier.semantics { contentDescription = title })
     }
 }
 
@@ -534,11 +442,12 @@ private fun requestNoticePermission(context: android.content.Context, enabled: B
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsUpdateCard(state: AppUiState, vm: AppViewModel) {
     val palette = CloverTheme.colors
     val update = state.update
-    CloverCard {
+    SettingsGroup {
         Text("应用更新", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text("当前版本 ${update.currentVersion}", color = palette.textSecondary, style = MaterialTheme.typography.bodyMedium)
         val status = when (update.phase) {
@@ -559,7 +468,7 @@ internal fun SettingsUpdateCard(state: AppUiState, vm: AppViewModel) {
         update.latest?.release?.body?.trim()?.takeIf { it.isNotBlank() }?.let { body ->
             Text(body.replace(Regex("\\s+"), " ").take(180), color = palette.textTertiary, style = MaterialTheme.typography.bodySmall, maxLines = 3)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (update.phase) {
                 UpdatePhase.Available -> {
                     Button(onClick = vm::downloadUpdate, enabled = com.luckyagent.android.BuildConfig.BUILD_TYPE == "release") { Text("下载安装包") }
@@ -585,9 +494,8 @@ private fun SettingsEndpointCard(
     val palette = CloverTheme.colors
     var editing by remember { mutableStateOf<RuntimeEndpoint?>(null) }
     var deleting by remember { mutableStateOf<RuntimeEndpoint?>(null) }
-    CloverCard {
+    SettingsGroup {
         Text("电脑连接", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("管理电脑并切换当前连接", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
@@ -610,33 +518,39 @@ private fun SettingsEndpointCard(
             }
         }
         Text(
-            "扫电脑上 lh qr 打出的码，会写入局域网地址和临时 key。这把 key 默认 24 小时，API 重启后立即失效。",
+            "扫描电脑上 lh qr 生成的二维码。临时密钥默认 24 小时有效，服务重启后失效。",
             color = palette.textSecondary,
             style = MaterialTheme.typography.bodyMedium,
         )
         s.runtimeEndpoints.forEach { endpoint ->
             val active = endpoint.id == s.activeRuntimeEndpointId
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(if (active) palette.accent.copy(alpha = .08f) else palette.bg, RoundedCornerShape(CloverRadii.Nested))
-                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(if (active) palette.accentSoft else palette.surface, RoundedCornerShape(CloverRadii.Nested))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(endpoint.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    DetailDisclosure("完整地址", endpoint.apiBase, previewLines = 2)
-                    if (active) Text("当前使用", style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                }
-                if (!active) {
-                    TextButton(onClick = { vm.activateRuntimeEndpoint(endpoint.id) }) { Text("切换") }
-                }
-                IconButton(onClick = { editing = endpoint }) {
-                    Icon(Icons.Outlined.Edit, contentDescription = "编辑连接", tint = palette.textSecondary)
-                }
-                if (s.runtimeEndpoints.size > 1) {
-                    IconButton(onClick = { deleting = endpoint }) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除连接", tint = palette.textTertiary)
+                Text(endpoint.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                DetailDisclosure("完整地址", endpoint.apiBase, previewLines = 2)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (active) {
+                        val auth = when {
+                            s.apiKey.isBlank() -> "没有密钥"
+                            s.useBearer -> "Bearer"
+                            else -> "X-API-Key"
+                        }
+                        Text("当前使用 · $auth", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = palette.text)
+                    } else {
+                        TextButton(onClick = { vm.activateRuntimeEndpoint(endpoint.id) }) { Text("切换") }
+                        Spacer(Modifier.weight(1f))
+                    }
+                    IconButton(onClick = { editing = endpoint }) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "编辑连接", tint = palette.textSecondary)
+                    }
+                    if (s.runtimeEndpoints.size > 1) {
+                        IconButton(onClick = { deleting = endpoint }) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除连接", tint = palette.textTertiary)
+                        }
                     }
                 }
             }
@@ -665,7 +579,7 @@ private fun SettingsEndpointCard(
 @Composable
 private fun SettingsSessionCard(s: ClientSettings, vm: AppViewModel) {
     val context = LocalContext.current
-    CloverCard {
+    SettingsGroup {
         Text("会话", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
             "从当前连接的电脑加载此会话的消息。",
@@ -758,11 +672,12 @@ private fun SettingsField(label: String, value: String, onValueChange: (String) 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsLiveCard(state: AppUiState, vm: AppViewModel) {
-    CloverCard {
+    SettingsGroup {
         Text("连接检查", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = vm::probeHealth) {
                 Icon(Icons.Outlined.HealthAndSafety, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
@@ -787,7 +702,7 @@ internal fun SettingsLiveCard(state: AppUiState, vm: AppViewModel) {
 
 @Composable
 private fun SettingsAboutCard() {
-    CloverCard {
+    SettingsGroup {
         Text("关于这个客户端", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
             "LuckyAgent Android 是已连接电脑的远程界面。聊天、轨迹、渠道、技能和记忆都通过这台电脑的接口读写。手机里没有嵌入运行时。",
