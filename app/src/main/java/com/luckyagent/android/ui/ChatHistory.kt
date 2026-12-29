@@ -1,8 +1,6 @@
 package com.luckyagent.android.ui
 
 import com.luckyagent.android.data.api.ProviderMessage
-import com.luckyagent.android.data.openui.OpenUiDelta
-import com.luckyagent.android.data.openui.openUiTreeFromToolArguments
 
 /**
  * Project each message once and join tool results through their most recent
@@ -16,28 +14,15 @@ internal fun projectHistoryBubbles(
 ): List<ChatBubble> {
     val bubbles = mutableListOf<ChatBubble>()
     val toolIndices = HashMap<Pair<String?, String>, Int>()
-    // A stored `present_ui` call belongs to the answer that follows it, which is
-    // usually the next assistant row rather than the row holding the call.
-    var pendingOpenUi: OpenUiDelta? = null
+    val presentations = HistoryPresentations()
     messages.forEachIndexed { index, message ->
-        if (message.role == "user") {
-            pendingOpenUi = null
-            toolIndices.clear()
-        }
-        message.toolCalls.forEach { call ->
-            if (call.name == "present_ui") {
-                openUiTreeFromToolArguments(call.arguments)?.let { pendingOpenUi = it }
-            }
-        }
-        project(message, startIndex + index).forEach { raw ->
-            var bubble = raw
-            val tree = pendingOpenUi
-            if (tree != null && bubble.openUi == null && bubble.role.equals("assistant", true) &&
-                !bubble.isIntermediate && bubble.content.isNotBlank()
-            ) {
-                bubble = bubble.copy(openUi = tree)
-                pendingOpenUi = null
-            }
+        if (message.role == "user") toolIndices.clear()
+        val projected = presentations.observe(message)
+        val tree = presentations.takeForAnswer(message)
+        project(projected, startIndex + index).forEach { raw ->
+            val bubble = if (tree != null && raw.openUi == null && raw.role == "assistant" && !raw.isIntermediate) {
+                raw.copy(openUi = tree)
+            } else raw
             val callIndex = if (message.role == "tool" && bubble.role == "tool" && !message.toolCallId.isNullOrBlank()) {
                 val key = message.runId to message.toolCallId
                 // Some old assistant rows have no run ID. Bind such a call only once.

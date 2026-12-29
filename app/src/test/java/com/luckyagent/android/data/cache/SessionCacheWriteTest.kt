@@ -10,6 +10,7 @@ import com.luckyagent.android.ui.OutboundQueueStatus
 import com.luckyagent.android.ui.writeOutboxRow
 import kotlinx.coroutines.async
 import com.luckyagent.android.ui.confirmedOutboundIds
+import com.luckyagent.android.ui.projectHistoryBubbles
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -18,6 +19,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionCacheWriteTest {
+    @Test
+    fun reloadingWrappedWidgetFromOfflineCacheUsesTheSameConfirmedTree() = kotlinx.coroutines.runBlocking {
+        val dao = FakeDao()
+        val endpoint = "https://synthetic.test"
+        val tree = """{"tree":{"tree_id":"chart","state":"complete","nodes":[{"id":"w","type":"WebWidget","props":{"html":"<div>synthetic</div>"}}]}}"""
+        val call = HistoryToolCall("c", "capability_execute", """{"id":"tool:present_ui","arguments":$tree}""")
+        val messages = listOf(
+            msg("demo"),
+            ProviderMessage(role = "assistant", toolCalls = listOf(call), runId = "r"),
+            ProviderMessage(role = "tool", toolCallId = "c", name = call.name, runId = "r", status = "ok",
+                content = "OpenUI tree chart accepted (1 nodes, state complete)."),
+            ProviderMessage(role = "assistant", content = "done"),
+        )
+        cache(dao).savePage(endpoint, "s", null, null, null, page(0, 4, messages), opened = true, now = 10)
+        val restored = requireNotNull(cache(dao).loadPage(endpoint, "s"))
+        val bubbles = projectHistoryBubbles(restored.messages, restored.startIndex)
+        assertEquals("WebWidget", bubbles.last().openUi?.nodes?.single()?.type)
+        assertEquals(projectHistoryBubbles(messages), bubbles)
+    }
+
     @Test
     fun pausedDaoFailureRetryAndReopenUseOneDurableClientId() = kotlinx.coroutines.runBlocking {
         val endpoint = "https://a.test"
