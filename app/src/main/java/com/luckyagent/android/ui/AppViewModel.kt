@@ -107,6 +107,9 @@ import com.luckyagent.android.data.api.toTaskNode
 import com.luckyagent.android.data.api.toTaskSummary
 import com.luckyagent.android.data.api.WsChatHandle
 import com.luckyagent.android.data.api.WsEvent
+import com.luckyagent.android.data.api.ConversationInbox
+import com.luckyagent.android.data.api.ConversationReturnOffer
+import com.luckyagent.android.data.api.ConversationTask
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.data.settings.sessionDraftStorageKey
 import com.luckyagent.android.data.settings.RuntimeEndpoint
@@ -399,6 +402,9 @@ data class AppUiState(
     val standaloneTokens: Int = 0,
     val sessions: List<RuntimeSession> = emptyList(),
     val sessionRecap: SessionRecapPreview? = null,
+    val mainSessionId: String? = null,
+    val conversationInbox: ConversationInbox? = null,
+    val conversationReturn: ConversationReturnOffer? = null,
     val sessionsLoading: Boolean = false,
     val sessionsError: String? = null,
     /** True when the visible sessions or history came from disk after a failed refresh. */
@@ -721,6 +727,11 @@ class AppViewModel(
     private val openUiActionRequestIds = mutableMapOf<String, OpenUiActionRequest>()
     private val hostCalls = OpenUiHostCalls()
     private var appInForeground = false
+    private var conversationVisitJob: Job? = null
+    private var conversationVisitOrigin: AppUiState? = null
+    private var conversationInputRevision = 0L
+    private var conversationInboxRevision = 0L
+
     private var updateDownloadJob: Job? = null
     private var attachmentNoticeJob: Job? = null
     private var attachmentDownloadJob: Job? = null
@@ -3019,12 +3030,16 @@ class AppViewModel(
     fun setAppForeground(value: Boolean) {
         appInForeground = value
         if (!_ui.value.settingsReady) return
-        if (!value) persistComposerDraft()
+        if (!value) {
+            persistComposerDraft()
+            _ui.update { it.copy(conversationReturn = null) }
+        }
         if (value) {
             ensureRuntimeWatch()
             startApprovalPolling()
             refreshForegroundCronPending()
             startProactiveBannerPolling()
+            visitConversation()
         } else {
             stopRuntimeWatch()
             stopApprovalPolling()
@@ -3255,6 +3270,10 @@ class AppViewModel(
         if (proactivePollingJob?.isActive == true) return
         proactivePollingJob = viewModelScope.launch {
             while (isActive && appInForeground) {
+                val origin = _ui.value
+                if (origin.mainSessionId != null && origin.destination == AppDestination.Chat) {
+                    refreshConversationInbox(origin)
+                }
                 refreshProactiveBannersInternal()
                 delay(15_000L)
             }
@@ -3266,6 +3285,106 @@ class AppViewModel(
         proactivePollingJob = null
         proactiveRefreshJob?.cancel()
         proactiveRefreshJob = null
+    }
+
+    fun visitConversation() {
+        val origin = _ui.value
+        if (!origin.settingsReady || !appInForeground || isStandaloneConnection() ||
+            origin.destination != AppDestination.Chat
+        ) return
+        if (conversationVisitJob?.isActive == true && conversationVisitOrigin?.let(::chatCurrent) == true) return
+        conversationVisitJob?.cancel()
+        conversationVisitOrigin = origin
+        val input = conversationInputRevision
+        conversationVisitJob = viewModelScope.launch {
+            val mainId = container.api.mainConversation(origin.settings).getOrNull()?.sessionId?.takeIf { it.isNotBlank() }
+                ?: return@launch
+            if (!chatCurrent(origin) || !appInForeground) return@launch
+            _ui.update { it.copy(mainSessionId = mainId) }
+            val selected = origin.settings.sessionId
+            if (selected == "android-main" && _ui.value.bubbles.isEmpty() && returnIdle(origin, input) &&
+                container.api.defaultConversationAbsent(origin.settings).getOrNull() == true &&
+                _ui.value.bubbles.isEmpty() && returnIdle(origin, input)
+            ) {
+                selectSession(mainId)
+                return@launch
+            }
+            launch { refreshConversationInbox(origin) }
+            if (mainId != selected || origin.settings.mainReturnMode == "off") return@launch
+            delay(300L)
+            if (!returnIdle(origin, input)) return@launch
+            val deviceId = withContext(Dispatchers.IO) { proactiveDeviceId() }
+            val offer = container.api.claimConversationReturn(selected, deviceId, origin.settings)
+                .getOrNull()?.offer ?: return@launch
+            val show = returnIdle(origin, input)
+            val ack = container.api.ackConversationReturn(selected, deviceId, offer.ticket, show, origin.settings)
+            if (show && ack.getOrNull()?.shown == true && returnIdle(origin, input)) {
+                _ui.update { it.copy(conversationReturn = offer) }
+            }
+        }
+    }
+
+    private fun returnIdle(origin: AppUiState, input: Long): Boolean {
+        val current = _ui.value
+        return appInForeground && chatCurrent(origin) && current.destination == AppDestination.Chat &&
+            container.settingsRepository.snapshot().mainReturnMode == origin.settings.mainReturnMode &&
+            conversationInputRevision == input && current.composer.isBlank() && current.pendingMedia.isEmpty() &&
+            current.outboundQueue.isEmpty() && !current.isResponding
+    }
+
+    private suspend fun refreshConversationInbox(origin: AppUiState) {
+        val id = origin.settings.sessionId
+        val revision = ++conversationInboxRevision
+        val inbox = container.api.conversationInbox(id, origin.settings).getOrNull() ?: return
+        if (revision == conversationInboxRevision && chatCurrent(origin) && appInForeground) {
+            _ui.update { current ->
+                val through = maxOf(inbox.readThrough, current.conversationInbox?.readThrough ?: 0L)
+                current.copy(conversationInbox = inbox.copy(readThrough = through))
+            }
+        }
+    }
+
+    fun markConversationInboxRead() {
+        val origin = _ui.value
+        val through = origin.conversationInbox?.items?.maxOfOrNull { it.sequence } ?: return
+        viewModelScope.launch {
+            val ack = container.api.ackConversationInbox(origin.settings.sessionId, through, origin.settings).getOrNull()
+            if (ack?.acked == true && chatCurrent(origin)) {
+                _ui.update { current ->
+                    current.copy(conversationInbox = current.conversationInbox?.let {
+                        it.copy(readThrough = maxOf(it.readThrough, through))
+                    })
+                }
+            }
+        }
+    }
+
+    fun stopConversationTask(task: ConversationTask) {
+        val origin = _ui.value
+        if (task.deliverySessionId != origin.settings.sessionId) return
+        viewModelScope.launch {
+            val ack = container.api.cancelConversationTask(task.deliverySessionId, task.taskId, origin.settings).getOrNull()
+            if (!chatCurrent(origin)) return@launch
+            if (ack?.cancelled != true) showSnackbar("任务未停止，请刷新进度")
+            refreshConversationInbox(origin)
+        }
+    }
+
+    fun dismissConversationReturn() {
+        _ui.update { it.copy(conversationReturn = null) }
+    }
+
+    fun giveConversationFeedback(offer: ConversationReturnOffer, helpful: Boolean? = null, intrusive: Boolean? = null) {
+        val origin = _ui.value
+        if (origin.conversationReturn?.ticket != offer.ticket) return
+        viewModelScope.launch {
+            val feedback = container.api.conversationReturnFeedback(
+                origin.settings.sessionId, offer.ticket, helpful, intrusive, origin.settings,
+            ).getOrNull()
+            if (chatCurrent(origin)) {
+                showSnackbar(if (feedback?.recorded == true) "已记录反馈" else "暂时无法保存反馈")
+            }
+        }
     }
 
     fun refreshProactiveBannersOnce() {
@@ -3281,13 +3400,16 @@ class AppViewModel(
         val deviceId = withContext(Dispatchers.IO) { proactiveDeviceId() }
         proactiveCoordinator.reconcilePendingAcks(deviceId)
         val listResp = container.api.getProactiveRecommendations(deviceId).getOrNull() ?: return
+        val recommendations = listResp.recommendations.filterNot {
+            it.sessionId?.startsWith("la-main-") == true && !it.taskId.isNullOrBlank()
+        }
         val claimed = listResp.claims.toMutableList()
         val alreadyClaimedRecs = claimed
             .filter { it.deviceId == deviceId && it.claimToken.isNotBlank() && (it.state == "claimed" || it.state == "acked") }
             .map { it.recommendationId }
             .toSet()
         val dismissed = withContext(Dispatchers.IO) { proactiveStorage.getDismissedIds() }
-        val toClaim = listResp.recommendations.filter { rec ->
+        val toClaim = recommendations.filter { rec ->
             rec.recommendationId.isNotBlank() &&
                 !dismissed.contains(rec.recommendationId) &&
                 !alreadyClaimedRecs.contains(rec.recommendationId)
@@ -3301,7 +3423,7 @@ class AppViewModel(
             claimed += newClaims
         }
         val visible = proactiveCoordinator.selectVisibleBanners(
-            recommendations = listResp.recommendations,
+            recommendations = recommendations,
             claims = claimed,
             currentDeviceId = deviceId,
         )
@@ -4102,7 +4224,8 @@ class AppViewModel(
     }
 
     fun updateComposer(value: String) {
-        _ui.update { it.copy(composer = value) }
+        if (value != _ui.value.composer) conversationInputRevision++
+        _ui.update { it.copy(composer = value, conversationReturn = it.conversationReturn.takeIf { value.isBlank() }) }
     }
 
     private fun invalidateComposerExpansion() {
@@ -4512,8 +4635,12 @@ class AppViewModel(
                 prev.activeRuntimeEndpointId != next.activeRuntimeEndpointId
         if (endpointChanged) {
             openUiActionRequestIds.clear()
-            _ui.update { clearOpenUiOnEndpointChange(it, openUiWidgetStateStore) }
+            _ui.update {
+                clearOpenUiOnEndpointChange(it, openUiWidgetStateStore)
+                    .copy(mainSessionId = null, conversationInbox = null, conversationReturn = null)
+            }
         }
+        if (next.mainReturnMode == "off") _ui.update { it.copy(conversationReturn = null) }
         if (prev.notifyOnCron != next.notifyOnCron) {
             if (next.notifyOnCron && next.connectionMode == "runtime") {
                 CronWatchWork.enqueue(container.appContext, _ui.value.cronJobs)
@@ -4918,6 +5045,8 @@ class AppViewModel(
                 processNotice = if (parked != null && activeRuns[target]?.isNotEmpty() == true) parked.processNotice else null,
                 contextInspect = null,
 
+                conversationInbox = it.conversationInbox.takeIf { leaving == target },
+                conversationReturn = it.conversationReturn.takeIf { leaving == target },
                 sessionRecap = it.sessions.firstOrNull { session -> session.id == target }
                     ?.let { session -> SessionRecapPreview(target, connection.apiBase, session.recap) },
                 contextInspectError = null,

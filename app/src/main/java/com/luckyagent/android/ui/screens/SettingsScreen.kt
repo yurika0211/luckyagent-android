@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -384,6 +385,26 @@ internal fun SettingsNotificationsCard(state: AppUiState, vm: AppViewModel) {
     val permissionMissing = android.os.Build.VERSION.SDK_INT >= 33 &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
     CloverCard {
+        if (state.settings.connectionMode == "runtime") {
+            Text("主会话回访", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((mode, label) in listOf("quiet" to "仅进展", "brief" to "简短问候", "off" to "关闭")) {
+                    FilterChip(
+                        selected = state.settings.mainReturnMode == mode,
+                        onClick = { vm.updateSettings { it.copy(mainReturnMode = mode) } },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            if (state.settings.mainReturnMode != "off") {
+                NotificationToggle(
+                    title = "降低回访频率",
+                    body = "每天最多显示一次。",
+                    checked = state.settings.mainReturnLowFrequency,
+                    onChecked = { enabled -> vm.updateSettings { it.copy(mainReturnLowFrequency = enabled) } },
+                )
+            }
+        }
         Text("通知", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         NotificationToggle(
             title = "对话完成",
