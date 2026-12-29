@@ -1903,7 +1903,14 @@ private fun ChatConversation(
             visible, state.destination, state.taskConnection, searchIdentity, state.settings.wsUrl,
             state.settings.activeRuntimeEndpointId, isRecordingVoice,
         ) { mutableStateOf(false) }
-        if (callOpen) VoiceCallDialog(state, vm, onDismiss = { callOpen = false })
+        var callMinimized by remember(callOpen) { mutableStateOf(false) }
+        // The hold-to-talk gesture may outlive a recomposition or a change of session.
+        val callOwnsMic by rememberUpdatedState(callOpen)
+        if (callOpen) VoiceCallDialog(
+            state, vm, minimized = callMinimized,
+            onMinimizedChange = { callMinimized = it },
+            onDismiss = { callOpen = false },
+        )
         ChatTopBar(
             trial = trial,
             state = state,
@@ -1920,6 +1927,7 @@ private fun ChatConversation(
                     vm.showSnackbar("请先结束语音消息录音")
                 } else if (visible && vm.chatCurrent(state)) {
                     messageSpeaker.release()
+                    callMinimized = false
                     callOpen = true
                 }
             },
@@ -2328,7 +2336,10 @@ private fun ChatConversation(
                                 onRetryFromPartial = { vm.retryAssistantResponseFromPartial(item.bubble.id) },
                                 canRetry = item.bubble.id in retryableAssistantIds,
                                 onRetryOutbound = vm::retryOutboundMessage,
-                                onSpeak = { bubble -> messageSpeaker.speak(bubble.content) },
+                                onSpeak = { bubble ->
+                                    if (callOpen) vm.showSnackbar("通话中无法朗读消息")
+                                    else messageSpeaker.speak(bubble.content)
+                                },
                                 onExpand = vm::expandTruncatedMessage,
                                 expanding = state.expandingHistoryIndex >= 0 &&
                                     state.expandingHistoryIndex == item.bubble.historyIndex,
@@ -2544,7 +2555,9 @@ private fun ChatConversation(
             showAttachmentOptions = showAttachmentOptions,
             onToggleAttachment = onToggleAttachment,
             onCameraCapture = onCameraCapture,
-            onVoiceCapture = onVoiceCapture,
+            onVoiceCapture = {
+                if (callOwnsMic) vm.showSnackbar("请先结束语音通话") else onVoiceCapture()
+            },
             onVisualPick = onVisualPick,
             onFilePick = onFilePick,
             onExpandDraft = onExpandDraft,
@@ -2562,8 +2575,12 @@ private fun ChatConversation(
             lockProgress = lockProgress,
             recordingElapsedSec = recordingElapsedSec,
             captureHint = captureHint,
-            onHoldTalk = onHoldTalk,
-            onHoldRelease = onHoldRelease,
+            onHoldTalk = { phase, progress, pastSlop ->
+                if (!callOwnsMic) onHoldTalk(phase, progress, pastSlop)
+            },
+            onHoldRelease = { phase, pastSlop ->
+                if (callOwnsMic) vm.showSnackbar("请先结束语音通话") else onHoldRelease(phase, pastSlop)
+            },
             micGranted = micGranted,
             onPauseVoice = onPauseVoice,
             voiceLevel = voiceLevel,
