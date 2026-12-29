@@ -286,8 +286,12 @@ class OpenUiSandboxE2ETest {
         }
         fun click(id: String): String? =
             javascript("document.getElementById('$id').click();document.getElementById('$id').dataset.result")
-        fun expectGate(allowed: Boolean) = compose.waitUntil(10_000) {
-            webView() != null && javascript("window.LuckyOpenUi.canSendAction()") == allowed.toString()
+        fun expectGate(allowed: Boolean) {
+            // Two locked states can both report false before Compose applies the new reason.
+            compose.waitForIdle()
+            compose.waitUntil(10_000) {
+                webView() != null && javascript("window.LuckyOpenUi.canSendAction()") == allowed.toString()
+            }
         }
         expectGate(true)
         assertEquals("\"true\"", click("legacy"))
