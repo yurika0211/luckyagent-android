@@ -130,7 +130,7 @@ class ChatSearchMenuInstrumentedTest {
         compose.onNodeWithText("打开网页").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("javascript:alert(1)")
         compose.onNodeWithContentDescription("打开").performClick()
-        compose.onNodeWithText("请输入有效的公开 HTTPS 网址").assertIsDisplayed()
+        compose.onNodeWithText("请输入公开的 HTTP 或 HTTPS 网址").assertIsDisplayed()
         compose.onNodeWithText("打开网页").assertIsDisplayed()
     }
 

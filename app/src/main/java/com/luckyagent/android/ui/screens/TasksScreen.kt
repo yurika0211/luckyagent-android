@@ -2,6 +2,7 @@ package com.luckyagent.android.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,30 +11,36 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.AssignmentLate
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,52 +48,55 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
-import com.luckyagent.android.BuildConfig
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import com.luckyagent.android.ui.components.statusChipLabel
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.data.api.AgentMessage
+import com.luckyagent.android.data.api.BlackboardEntry
 import com.luckyagent.android.data.api.TaskDetail
 import com.luckyagent.android.data.api.TaskEvent
 import com.luckyagent.android.data.api.TaskNode
 import com.luckyagent.android.data.api.TaskOrigin
 import com.luckyagent.android.data.api.TaskSummary
-import com.luckyagent.android.data.api.BlackboardEntry
-import com.luckyagent.android.data.api.AgentMessage
 import com.luckyagent.android.data.api.executionSession
 import com.luckyagent.android.data.api.isTerminalTaskStatus
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.TaskFilter
-import com.luckyagent.android.ui.components.CardTitleRow
 import com.luckyagent.android.ui.components.CloverCard
-import androidx.compose.material.icons.outlined.AssignmentLate
+import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.components.EmptyState
-import com.luckyagent.android.ui.components.LoadFailedState
 import com.luckyagent.android.ui.components.ErrorLine
+import com.luckyagent.android.ui.components.LoadFailedState
+import com.luckyagent.android.ui.components.LocalContentHorizontalInsets
 import com.luckyagent.android.ui.components.MetaChip
-import com.luckyagent.android.ui.components.StatusChip
 import com.luckyagent.android.ui.components.ScreenHeader
-import com.luckyagent.android.ui.theme.CloverRadii
+import com.luckyagent.android.ui.components.StatusChip
+import com.luckyagent.android.ui.components.rememberScreenContentPadding
+import com.luckyagent.android.ui.components.statusChipLabel
 import com.luckyagent.android.ui.theme.CloverTheme
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 internal fun visibleTasks(state: AppUiState): List<TaskSummary> {
     val query = state.taskQuery.trim().lowercase()
@@ -96,10 +106,10 @@ internal fun visibleTasks(state: AppUiState): List<TaskSummary> {
         val status = task.status.lowercase()
         val matchesFilter = when (state.taskFilter) {
             TaskFilter.All -> true
-            TaskFilter.Active -> status == "pending" || status == "running" || status == "blocked"
-            TaskFilter.Completed -> status == "completed"
-            TaskFilter.Failed -> status == "failed" || status == "timeout"
-            TaskFilter.Cancelled -> status == "cancelled"
+            TaskFilter.Active -> status.taskIsActive() || status == "blocked"
+            TaskFilter.Completed -> status in listOf("completed", "done", "succeeded", "success")
+            TaskFilter.Failed -> status in listOf("failed", "timeout", "error", "failure")
+            TaskFilter.Cancelled -> status == "cancelled" || status == "canceled"
         }
         val matchesQuery = query.isBlank() || listOf(
             task.id,
@@ -107,6 +117,11 @@ internal fun visibleTasks(state: AppUiState): List<TaskSummary> {
             task.source,
             task.mode,
             task.status,
+            friendlyTaskStatus(task.status),
+            if (status == "blocked") "阻塞" else "",
+            friendlyTaskSource(task.source),
+            friendlyTaskMode(task.mode),
+            friendlyTaskRole(task.role.orEmpty()),
         ).any { it.lowercase().contains(query) }
         matchesFilter && matchesQuery
     }
@@ -127,11 +142,6 @@ fun TasksScreen(state: AppUiState, vm: AppViewModel) {
         ScreenHeader(
             eyebrow = "运行时",
             title = if (!selected) "任务" else "任务详情",
-            subtitle = if (selected && detail == null) state.selectedTaskId.orEmpty() else if (detail == null) {
-                if (state.taskPolling) "正在看进行中的任务" else "从当前会话长出来的任务"
-            } else {
-                detail.root.summary.description.ifBlank { detail.root.summary.id }
-            },
             onBack = if (selected) vm::clearSelectedTask else ({ vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) }),
             actions = {
                 IconButton(onClick = { if (selected) vm.refreshSelectedTask() else vm.refreshTasks() }) {
@@ -183,48 +193,25 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
     val palette = CloverTheme.colors
     state.tasksError?.let { ErrorLine(it) }
 
-    val filters = listOf(
-        TaskFilter.All to "全部",
-        TaskFilter.Active to "进行中",
-        TaskFilter.Completed to "已完成",
-        TaskFilter.Failed to "失败",
-        TaskFilter.Cancelled to "已取消",
+    val insets = LocalContentHorizontalInsets.current
+    CloverSearchField(
+        query = state.taskQuery,
+        onQueryChange = vm::updateTaskQuery,
+        placeholder = "搜索任务、代理或状态",
+        modifier = Modifier.windowInsetsPadding(insets).padding(horizontal = 16.dp),
     )
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        items(filters, key = { it.first.name }) { (filter, label) ->
-            FilterChip(
-                selected = state.taskFilter == filter,
-                onClick = { vm.setTaskFilter(filter) },
-                label = { Text(label) },
-            )
-        }
-    }
-
-    BasicTextField(
-        value = state.taskQuery,
-        onValueChange = vm::updateTaskQuery,
-        singleLine = true,
-        cursorBrush = SolidColor(palette.accent),
-        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(CloverRadii.Nested))
-            .background(palette.surfaceAlt)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        decorationBox = { inner ->
-            if (state.taskQuery.isEmpty()) Text("搜索任务、代理或状态", color = palette.textTertiary)
-            inner()
-        },
+    WorkStatusFilters(
+        options = listOf(
+            TaskFilter.All to "全部",
+            TaskFilter.Active to "活跃",
+            TaskFilter.Completed to "已完成",
+            TaskFilter.Failed to "失败",
+            TaskFilter.Cancelled to "已取消",
+        ),
+        selected = state.taskFilter,
+        onSelect = vm::setTaskFilter,
+        modifier = Modifier.windowInsetsPadding(insets),
     )
-
-    if (tasks.isNotEmpty()) {
-        TaskOverviewCard(tasks)
-    }
 
     when {
         state.tasksLoading && state.tasks.isEmpty() -> {
@@ -239,11 +226,17 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
                 body = if (state.tasks.isEmpty()) {
                     "从聊天发出的协作任务会出现在这里。"
                 } else {
-                    "换个筛选，或回到聊天继续这一轮。"
+                    "尝试其他关键词或状态。"
                 },
                 modifier = Modifier.padding(16.dp),
-                actionLabel = "回到聊天",
-                onAction = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
+                actionLabel = if (state.tasks.isEmpty()) "回到聊天" else "清除筛选",
+                onAction = {
+                    if (state.tasks.isEmpty()) vm.navigate(com.luckyagent.android.ui.AppDestination.Chat)
+                    else {
+                        vm.updateTaskQuery("")
+                        vm.setTaskFilter(TaskFilter.All)
+                    }
+                },
                 icon = {
                     Icon(
                         Icons.Outlined.AssignmentLate,
@@ -256,46 +249,45 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
             )
         }
         else -> {
+            val ordered = remember(tasks) {
+                tasks.sortedBy { when {
+                    it.status.taskNeedsAttention() -> 0
+                    it.status.taskIsActive() -> 1
+                    else -> 2
+                } }
+            }
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = rememberScreenContentPadding(top = 4.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                val attention = tasks.filter { it.status.taskNeedsAttention() }
-                val running = tasks.filter { it.status.taskIsActive() && !it.status.taskNeedsAttention() }
-                val recent = tasks.filter { !it.status.taskNeedsAttention() && !it.status.taskIsActive() }
-                if (attention.isNotEmpty()) {
-                    item { TaskSectionHeader("需要处理", "受阻或失败的任务") }
-                    items(attention, key = { it.id }) { task ->
-                        TaskSummaryCard(
-                            task,
-                            onClick = { vm.selectTask(task.id) },
-                            onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
-                            onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
-                        )
-                    }
+                item {
+                    val attention = tasks.count { it.status.taskNeedsAttention() }
+                    val active = tasks.count { it.status.taskIsActive() }
+                    val finished = tasks.count { friendlyTaskStatus(it.status) == "已完成" }
+                    Text(
+                        "需要处理 $attention　进行中 $active　已完成 $finished" + if (state.taskPolling) " · 自动更新" else "",
+                        style = MaterialTheme.typography.bodySmall, color = palette.textSecondary,
+                    )
                 }
-                if (running.isNotEmpty()) {
-                    item { TaskSectionHeader("进行中", "当前正在执行的任务") }
-                    items(running, key = { it.id }) { task ->
-                        TaskSummaryCard(
-                            task,
-                            onClick = { vm.selectTask(task.id) },
-                            onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
-                            onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
-                        )
-                    }
-                }
-                if (recent.isNotEmpty()) {
-                    item { TaskSectionHeader("最近结束", "已完成及已取消的任务") }
-                    items(recent, key = { it.id }) { task ->
-                        TaskSummaryCard(
-                            task,
-                            onClick = { vm.selectTask(task.id) },
-                            onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
-                            onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
-                        )
-                    }
+                items(ordered, key = { it.id }) { task ->
+                    val description = listOfNotNull(
+                        task.role?.takeIf { it.isNotBlank() }?.let(::friendlyTaskRole),
+                        friendlyTaskMode(task.mode),
+                        friendlyTaskSource(task.source),
+                        if (task.origin == TaskOrigin.Legacy) "旧版" else null,
+                        if (task.status.taskIsActive()) "${(task.progress.coerceIn(0.0, 1.0) * 100).toInt()}%" else null,
+                        task.lastActivityAt?.let(::formatTaskTime),
+                    ).distinct().joinToString(" · ")
+                    WorkListRow(
+                        title = task.description.trim().lineSequence().first().ifBlank { "未命名任务" },
+                        status = task.status,
+                        description = description,
+                        problem = if (task.status.taskNeedsAttention()) task.error?.takeIf { it.isNotBlank() } ?: "原因未知" else null,
+                        kind = "任务",
+                        onClick = { vm.selectTask(task.id) },
+                        onOpenSession = task.executionSession()?.let { { vm.openSession(it) } },
+                        onHide = { vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Task, task.id) },
+                    )
                 }
             }
         }
@@ -303,30 +295,92 @@ private fun TaskListContent(state: AppUiState, tasks: List<TaskSummary>, vm: App
 }
 
 @Composable
-private fun TaskOverviewCard(tasks: List<TaskSummary>) {
-    val palette = CloverTheme.colors
-    val attention = tasks.count { it.status.taskNeedsAttention() }
-    val active = tasks.count { it.status.taskIsActive() }
-    val finished = tasks.count { it.status.equals("completed", ignoreCase = true) }
-    CloverCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Text("这一轮", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            OverviewMetric("需要处理", attention.toString(), if (attention > 0) palette.danger else palette.textSecondary)
-            OverviewMetric("进行中", active.toString(), palette.accent)
-            OverviewMetric("已完成", finished.toString(), palette.success)
+internal fun <T> WorkStatusFilters(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CloverTheme.colors
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        options.forEach { (value, label) ->
+            val checked = selected == value
+            Row(
+                Modifier.clip(RoundedCornerShape(8.dp))
+                    .background(if (checked) colors.surfaceAlt else Color.Transparent)
+                    .selectable(checked, role = Role.Tab, onClick = { onSelect(value) })
+                    .heightIn(min = 44.dp).widthIn(min = 44.dp).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (checked) Icon(Icons.Outlined.Check, null, modifier = Modifier.size(16.dp), tint = colors.text)
+                Text(label, style = MaterialTheme.typography.bodyMedium, color = if (checked) colors.text else colors.textSecondary)
+            }
         }
     }
 }
 
 @Composable
-private fun OverviewMetric(label: String, value: String, color: androidx.compose.ui.graphics.Color) {
-    Column {
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = color)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
+internal fun WorkListRow(
+    title: String,
+    status: String,
+    description: String,
+    problem: String?,
+    kind: String,
+    onClick: () -> Unit,
+    onOpenSession: (() -> Unit)?,
+    onHide: () -> Unit,
+) {
+    val colors = CloverTheme.colors
+    var menu by remember { mutableStateOf(false) }
+    var confirmHide by remember { mutableStateOf(false) }
+    if (confirmHide) {
+        HideSessionCardDialog(
+            name = kind,
+            onDismiss = { confirmHide = false },
+            onConfirm = { confirmHide = false; onHide() },
+        )
     }
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        title, modifier = Modifier.weight(1f), color = colors.text,
+                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    val tone = when {
+                        problem != null || status.taskNeedsAttention() -> colors.danger
+                        friendlyTaskStatus(status) == "已完成" -> colors.success
+                        else -> colors.textSecondary
+                    }
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(tone))
+                    Text(friendlyTaskStatus(status), style = MaterialTheme.typography.bodySmall, color = tone,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 96.dp))
+                }
+                Text(description, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Box {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Icons.Outlined.MoreVert, "更多${kind}操作", tint = colors.textSecondary)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (onOpenSession != null) {
+                        DropdownMenuItem(text = { Text("打开结果") }, onClick = { menu = false; onOpenSession() })
+                    }
+                    DropdownMenuItem(text = { Text("隐藏$kind") }, onClick = { menu = false; confirmHide = true })
+                }
+            }
+        }
+        if (problem != null) {
+            Text(problem, style = MaterialTheme.typography.bodySmall, color = colors.danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    HorizontalDivider(color = colors.border)
 }
 
 @Composable
@@ -334,79 +388,6 @@ private fun TaskSectionHeader(title: String, subtitle: String) {
     Column(Modifier.padding(top = 8.dp, bottom = 2.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(subtitle, style = MaterialTheme.typography.labelSmall, color = CloverTheme.colors.textTertiary)
-    }
-}
-
-@Composable
-private fun TaskSummaryCard(
-    task: TaskSummary,
-    onClick: () -> Unit,
-    onOpenSession: (() -> Unit)? = null,
-    onHide: (() -> Unit)? = null,
-) {
-    val palette = CloverTheme.colors
-    var confirmHide by remember { mutableStateOf(false) }
-    if (confirmHide && onHide != null) {
-        HideSessionCardDialog(
-            name = "任务",
-            onDismiss = { confirmHide = false },
-            onConfirm = {
-                confirmHide = false
-                onHide()
-            },
-        )
-    }
-    CloverCard(onClick = onClick) {
-        CardTitleRow(
-            title = task.description,
-            subtitle = task.id,
-            trailing = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (onHide != null) {
-                        IconButton(onClick = { confirmHide = true }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除任务", modifier = Modifier.size(16.dp), tint = palette.textTertiary)
-                        }
-                    }
-                    StatusChip(friendlyTaskStatus(task.status))
-                }
-            },
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetaChip(friendlyTaskMode(task.mode))
-            MetaChip(friendlyTaskSource(task.source))
-            task.role?.takeIf { it.isNotBlank() }?.let { MetaChip(friendlyTaskRole(it)) }
-            if (task.origin == TaskOrigin.Legacy) MetaChip("旧版")
-        }
-        Text(
-            task.status.taskReadableAction(task),
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.textSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        onOpenSession?.let { open ->
-            TextButton(onClick = open, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("打开结果")
-            }
-        }
-        if (onOpenSession == null) {
-            Text("还没有关联的对话", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-        }
-        LinearProgressIndicator(
-            progress = { task.progress.coerceIn(0.0, 1.0).toFloat() },
-            modifier = Modifier.fillMaxWidth(),
-            color = if (task.status.equals("failed", ignoreCase = true)) palette.danger else palette.accent,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            TaskMetric("进度", "${(task.progress * 100).toInt()}%")
-            if (task.childCount > 0) TaskMetric("步骤", task.childCount.toString())
-            if (task.completedChildren > 0) TaskMetric("已完成", task.completedChildren.toString(), palette.success)
-            if (task.failedChildren > 0) TaskMetric("失败", task.failedChildren.toString(), palette.danger)
-            Spacer(Modifier.weight(1f))
-            Text(formatTaskTime(task.lastActivityAt), style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-        }
     }
 }
 
@@ -866,7 +847,7 @@ private fun TaskMetric(label: String, value: String, color: androidx.compose.ui.
 }
 
 internal fun String.taskNeedsAttention(): Boolean = when (lowercase()) {
-    "blocked", "failed", "timeout", "error" -> true
+    "blocked", "failed", "failure", "timeout", "error" -> true
     else -> false
 }
 

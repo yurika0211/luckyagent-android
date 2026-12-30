@@ -1,11 +1,12 @@
 package com.luckyagent.android.ui.screens
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,33 +15,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EventBusy
-import androidx.compose.material.icons.outlined.PauseCircleOutline
-import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.CronExecution
@@ -53,7 +61,6 @@ import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.EmptyState
 import com.luckyagent.android.ui.components.ErrorLine
 import com.luckyagent.android.ui.components.LoadFailedState
-import com.luckyagent.android.ui.components.MetaChip
 import com.luckyagent.android.ui.components.ScreenHeader
 import com.luckyagent.android.ui.components.StatusChip
 import com.luckyagent.android.ui.components.rememberScreenContentPadding
@@ -62,6 +69,7 @@ import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.tabularDigits
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -73,22 +81,27 @@ private val cronDisplayFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm
 @Composable
 fun CronScreen(state: AppUiState, vm: AppViewModel) {
     val colors = CloverTheme.colors
-    var showCreate by remember { mutableStateOf(false) }
+    var showCreate by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<CronJob?>(null) }
     var pauseTarget by remember { mutableStateOf<CronJob?>(null) }
+    val listState = rememberLazyListState()
+    val historyId = state.cronHistoryTaskId
+    val inDetail = historyId != null || state.cronExecutionId != null
+    fun closeDetail() {
+        if (state.cronExecutionId != null) vm.closeCronExecution() else vm.closeCronTaskHistory()
+    }
+    BackHandler(enabled = inDetail) { closeDetail() }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             eyebrow = "定时调度",
-            title = appDestinationTitle(AppDestination.Cron),
-            subtitle = when {
-                state.cronLoading -> "正在读取定时任务"
-                state.cronError != null && state.cronJobs.isEmpty() -> "没能读到定时任务。重试这一条。"
-                state.cronRunning -> "定时已开启 · ${state.cronCount} 项"
-                else -> "定时已停止 · ${state.cronCount} 项"
-            },
+            title = if (inDetail) "任务详情" else appDestinationTitle(AppDestination.Cron),
+            onBack = if (inDetail) ({ closeDetail() }) else null,
             actions = {
-                IconButton(onClick = { showCreate = true }) {
-                    Icon(Icons.Outlined.Add, contentDescription = "新建定时")
+                if (!inDetail) {
+                    TextButton(onClick = { showCreate = true }, modifier = Modifier.semantics { contentDescription = "新建定时" }) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("新建")
+                    }
                 }
                 IconButton(onClick = vm::refreshCron, enabled = !state.cronLoading) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
@@ -97,10 +110,19 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
         )
 
         LazyColumn(
+            state = if (inDetail) rememberLazyListState() else listState,
             contentPadding = rememberScreenContentPadding(horizontal = 0.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (!inDetail && state.cronJobs.isNotEmpty()) {
+                item(key = "cron-summary") {
+                    Text(
+                        if (state.cronRunning) "定时已开启 · ${state.cronCount} 项" else "定时已停止 · ${state.cronCount} 项",
+                        style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
             state.cronError?.let { error ->
                 item(key = "cron-error") {
                     ErrorLine(error)
@@ -118,7 +140,20 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
                 }
             }
 
-            if (state.cronHistoryTaskId != null) {
+            if (historyId != null) {
+                val job = state.cronJobs.firstOrNull { it.id == historyId }
+                if (job != null) {
+                    item(key = "cron-info") {
+                        CronJobInfo(
+                            job = job, state = state,
+                            onToggle = {
+                                if (job.status.equals("paused", ignoreCase = true)) vm.resumeCronJob(job.id)
+                                else pauseTarget = job
+                            },
+                            onDelete = { deleteTarget = job },
+                        )
+                    }
+                }
                 item(key = "cron-history") {
                     Box(Modifier.padding(horizontal = 16.dp)) {
                         CronHistoryCard(
@@ -130,6 +165,7 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
                 }
             }
 
+            if (inDetail) return@LazyColumn
             when {
                 state.cronLoading && state.cronJobs.isEmpty() -> {
                     item(key = "cron-loading") {
@@ -168,12 +204,13 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
                 else -> {
                     items(state.cronJobs, key = { it.id }) { job ->
                         Box(Modifier.padding(horizontal = 16.dp)) {
-                            CronJobCard(
+                            CronJobRow(
                                 job = job,
                                 onOpen = { vm.openCronTaskHistory(job.id) },
-                                onPause = { pauseTarget = job },
-                                onResume = { vm.resumeCronJob(job.id) },
-                                onDelete = { deleteTarget = job },
+                                onToggle = {
+                                    if (job.status.equals("paused", ignoreCase = true)) vm.resumeCronJob(job.id)
+                                    else pauseTarget = job
+                                },
                                 busy = state.cronLoading,
                             )
                         }
@@ -185,6 +222,8 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
 
     if (showCreate) {
         CronCreateDialog(
+            destination = state.sessions.firstOrNull { it.id == state.settings.sessionId }?.title
+                ?.takeIf { it.isNotBlank() } ?: "当前会话",
             onDismiss = { showCreate = false },
             onCreate = { name, schedule, command, description ->
                 showCreate = false
@@ -205,7 +244,11 @@ fun CronScreen(state: AppUiState, vm: AppViewModel) {
                 )
             },
             confirmButton = {
-                Button(onClick = { deleteTarget = null; vm.deleteCronJob(job.id) }) { Text("删除") }
+                Button(onClick = {
+                    deleteTarget = null
+                    if (historyId == job.id) vm.closeCronTaskHistory()
+                    vm.deleteCronJob(job.id)
+                }) { Text("删除") }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
         )
@@ -276,68 +319,90 @@ private fun CronSingleExecutionCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CronJobCard(
+private fun CronToggle(job: CronJob, busy: Boolean, onToggle: () -> Unit) {
+    val status = job.status.lowercase()
+    val paused = status == "paused"
+    if (paused || status == "idle" || status == "running" || status == "active" || !job.nextRun.isNullOrBlank()) {
+        Switch(
+            checked = !paused, enabled = !busy, onCheckedChange = { onToggle() },
+            modifier = Modifier.semantics { contentDescription = if (paused) "启用${job.name}" else "暂停${job.name}" },
+        )
+    } else {
+        Text(statusChipLabel(status), color = CloverTheme.colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun CronJobRow(
     job: CronJob,
     onOpen: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onDelete: () -> Unit,
+    onToggle: () -> Unit,
     busy: Boolean,
 ) {
     val colors = CloverTheme.colors
-    CloverCard(onClick = onOpen) {
-        CardTitleRow(
-            title = job.name.ifBlank { job.id.ifBlank { "定时任务" } },
-            subtitle = job.schedule.ifBlank { null },
-            monospaceSubtitle = true,
-            trailing = { StatusChip(job.status.ifBlank { "unknown" }) },
-        )
-        job.description.takeIf { it.isNotBlank() }?.let {
-            Text(it, color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        val timing = listOfNotNull(
-            job.nextRun?.let { "下次 ${formatCronTimestamp(it)}" },
-            job.lastRun?.let { "上次 ${formatCronTimestamp(it)}" },
-        ).joinToString(" · ")
-        if (timing.isNotBlank()) {
-            Text(timing, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall.tabularDigits())
-        }
-        job.metadata["session_id"]?.takeIf { it.isNotBlank() }?.let { sessionId ->
-            val platform = localizedCronTarget(job.metadata["platform"])
+    val paused = job.status.equals("paused", ignoreCase = true)
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = "查看执行历史", onClick = onOpen).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                "结果发到 $platform · $sessionId",
-                color = colors.textTertiary,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                job.name.ifBlank { "未命名定时任务" }, style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetaChip("已运行 ${job.runCount} 次")
-            if (job.errorCount > 0) MetaChip("错误 ${job.errorCount} 次")
-            job.metadata["mode"]?.takeIf { it.isNotBlank() }?.let { MetaChip(localizedCronMode(it)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val paused = job.status.equals("paused", ignoreCase = true)
-            TextButton(onClick = if (paused) onResume else onPause, enabled = !busy) {
-                Icon(
-                    if (paused) Icons.Outlined.PlayCircleOutline else Icons.Outlined.PauseCircleOutline,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(if (paused) "启用" else "暂停")
+            if (job.schedule.isNotBlank()) {
+                Text(job.schedule, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
             }
-            TextButton(onClick = onDelete, enabled = !busy) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("删除")
+            val timing = when {
+                paused -> "已暂停"
+                !job.nextRun.isNullOrBlank() -> "下次 ${formatCronTimestamp(job.nextRun)}"
+                job.status.equals("active", ignoreCase = true) -> "已启用"
+                else -> ""
+            }
+            if (timing.isNotBlank()) Text(timing, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall.tabularDigits())
+            job.lastError?.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        job.lastError?.takeIf { it.isNotBlank() }?.let {
-            Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        CronToggle(job, busy, onToggle)
+    }
+    HorizontalDivider(color = colors.border)
+}
+
+@Composable
+private fun CronJobInfo(
+    job: CronJob,
+    state: AppUiState,
+    onToggle: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = CloverTheme.colors
+    val paused = job.status.equals("paused", ignoreCase = true)
+    val sessionId = job.metadata["session_id"]?.takeIf { it.isNotBlank() }
+    val session = sessionId?.let { id -> state.sessions.firstOrNull { it.id == id }?.title?.takeIf { it.isNotBlank() } ?: id }
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(job.name.ifBlank { "未命名定时任务" }, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            CronToggle(job, state.cronLoading, onToggle)
         }
-        Text("查看执行历史", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+        Text(job.schedule, style = MaterialTheme.typography.bodyMedium)
+        if (job.status.equals("failed", ignoreCase = true) && !job.nextRun.isNullOrBlank()) Text("失败", color = colors.danger)
+        job.expression.takeIf { it.isNotBlank() && it != job.schedule }?.let { Text("Cron · $it", color = colors.textSecondary) }
+        if (session != null) {
+            Text("投递到 ${localizedCronTarget(job.metadata["platform"])} · $session", color = colors.textSecondary)
+        }
+        job.metadata["mode"]?.takeIf { it.isNotBlank() }?.let { Text("执行方式 · ${localizedCronMode(it)}", color = colors.textSecondary) }
+        if (job.description.isNotBlank()) Text(job.description)
+        val runs = listOfNotNull(
+            if (paused) "已暂停" else job.nextRun?.let { "下次 ${formatCronTimestamp(it)}" },
+            job.lastRun?.let { "上次 ${formatCronTimestamp(it)}" },
+            "已运行 ${job.runCount} 次", "错误 ${job.errorCount} 次",
+        )
+        Text(runs.joinToString(" · "), color = colors.textSecondary, style = MaterialTheme.typography.bodySmall.tabularDigits())
+        job.lastError?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.danger) }
+        TextButton(onClick = onDelete, enabled = !state.cronLoading) { Text("删除任务", color = colors.danger) }
     }
 }
 
@@ -457,65 +522,107 @@ internal fun formatCronTimestamp(
         .ifBlank { "—" }
 }
 
+private enum class CronRepeat(val title: String) {
+    Daily("每天"), Weekly("每周"), Weekday("工作日"), Once("单次"), Custom("自定义"),
+}
+
 @Composable
 private fun CronCreateDialog(
+    destination: String,
     onDismiss: () -> Unit,
     onCreate: (name: String, schedule: String, command: String, description: String) -> Unit,
 ) {
     val colors = CloverTheme.colors
-    var name by remember { mutableStateOf("") }
-    var schedule by remember { mutableStateOf("每天 09:00") }
-    var command by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    val canCreate = schedule.isNotBlank() && command.isNotBlank()
+    var name by rememberSaveable { mutableStateOf("") }
+    var command by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var custom by rememberSaveable { mutableStateOf("") }
+    var repeat by rememberSaveable { mutableStateOf(CronRepeat.Daily) }
+    var day by rememberSaveable { mutableStateOf(LocalDate.now().plusDays(1).toString()) }
+    var weekday by rememberSaveable { mutableStateOf(LocalDate.now().dayOfWeek.value - 1) }
+    var hour by rememberSaveable { mutableIntStateOf(9) }
+    var minute by rememberSaveable { mutableIntStateOf(0) }
+    var datePicker by remember { mutableStateOf(false) }
+    var timePicker by remember { mutableStateOf(false) }
+    val time = "%02d:%02d".format(Locale.ROOT, hour, minute)
+    val weekdays = "一二三四五六日"
+    // These are exactly the natural-language forms accepted by the cron service.
+    // A date means a single execution. Recurring rules have no start-date field.
+    val schedule = when (repeat) {
+        CronRepeat.Once -> "$day $time"
+        CronRepeat.Daily -> "每天 $time"
+        CronRepeat.Weekly -> "每周${weekdays[weekday]} $time"
+        CronRepeat.Weekday -> "工作日 $time"
+        CronRepeat.Custom -> custom.trim()
+    }
+    val context = LocalContext.current
+    if (timePicker) DisposableEffect(context) {
+        val dialog = TimePickerDialog(context, { _, h, m -> hour = h; minute = m }, hour, minute, true)
+        dialog.setOnDismissListener { timePicker = false }
+        dialog.show()
+        onDispose { dialog.setOnDismissListener(null); dialog.dismiss() }
+    }
+    if (datePicker) DisposableEffect(context) {
+        val date = LocalDate.parse(day)
+        val dialog = DatePickerDialog(
+            context, { _, y, m, d -> day = LocalDate.of(y, m + 1, d).toString() },
+            date.year, date.monthValue - 1, date.dayOfMonth,
+        )
+        dialog.setOnDismissListener { datePicker = false }
+        dialog.show()
+        onDispose { dialog.setOnDismissListener(null); dialog.dismiss() }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(CloverRadii.Sheet),
-        title = { Text("新建定时") },
+        title = { Text("新建定时任务") },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("任务会在已连接的电脑上运行。电脑关机或服务停止时不会执行。", color = colors.textSecondary)
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("名称（可选）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    value = name, onValueChange = { name = it }, label = { Text("名称（可选）") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = schedule,
-                    onValueChange = { schedule = it },
-                    label = { Text("何时发生") },
-                    supportingText = { Text("例如：每天 09:00、每小时、每 30 分钟") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    value = command, onValueChange = { command = it }, label = { Text("要做的事") },
+                    minLines = 2, modifier = Modifier.fillMaxWidth(),
                 )
+                Text("重复规则", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                WorkStatusFilters(CronRepeat.entries.map { it to it.title }, repeat, { repeat = it })
+                if (repeat == CronRepeat.Weekly) {
+                    WorkStatusFilters(weekdays.mapIndexed { index, label -> index to "周$label" }, weekday, { weekday = it })
+                }
+                if (repeat == CronRepeat.Custom) {
+                    OutlinedTextField(
+                        value = custom, onValueChange = { custom = it },
+                        label = { Text("重复规则或 Cron 表达式") },
+                        supportingText = { Text("每小时、每 30 分钟或 30 8 * * 1-5") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    if (repeat == CronRepeat.Once) {
+                        OutlinedButton(onClick = { datePicker = true }) { Text("日期　$day") }
+                    }
+                    OutlinedButton(onClick = { timePicker = true }) { Text("时间　$time") }
+                }
+                if (schedule.isNotBlank()) Text(schedule, style = MaterialTheme.typography.titleSmall)
+                Text("投递到 $destination")
                 OutlinedTextField(
-                    value = command,
-                    onValueChange = { command = it },
-                    label = { Text("要做的事") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth(),
+                    value = description, onValueChange = { description = it }, label = { Text("备注（可选）") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("备注（可选）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    "按已连接电脑的时间执行。电脑关机或服务停止时不会执行。",
+                    color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
                 )
             }
         },
         confirmButton = {
             Button(
                 onClick = { onCreate(name, schedule, command, description) },
-                enabled = canCreate,
+                enabled = schedule.isNotBlank() && command.isNotBlank(),
             ) { Text("创建") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
@@ -529,7 +636,7 @@ internal fun localizedCronTarget(raw: String?): String = when (val key = raw?.tr
 
 internal fun localizedCronMode(raw: String): String = when (raw.trim().lowercase()) {
     "agent" -> "智能体"
-    "command" -> "命令"
+    "command", "shell" -> "命令"
     "webhook" -> "回调"
     "prompt" -> "提示词"
     else -> raw.trim().ifBlank { "默认" }

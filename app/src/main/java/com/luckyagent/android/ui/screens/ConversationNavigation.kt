@@ -1,6 +1,10 @@
 package com.luckyagent.android.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.unit.sp
+import com.luckyagent.android.ui.FixedSessionRole
+import com.luckyagent.android.ui.fixedSessionRole
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -166,6 +170,19 @@ internal fun TurnScale(
 }
 
 @Composable
+internal fun TabCountIcon(count: Int) {
+    val ink = CloverTheme.colors.text
+    Box(Modifier.size(22.dp).semantics { contentDescription = "已打开 $count 个会话" }) {
+        Box(Modifier.align(Alignment.TopEnd).size(17.dp).border(1.dp, ink, RoundedCornerShape(5.dp)))
+        Box(Modifier.align(Alignment.BottomStart).size(18.dp).background(CloverTheme.colors.surface)
+            .border(1.dp, ink, RoundedCornerShape(5.dp)), contentAlignment = Alignment.Center) {
+            Text(if (count > 99) "99+" else count.toString(), color = ink,
+                fontSize = if (count > 99) 8.sp else 10.sp, lineHeight = 11.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
 internal fun SessionDeck(
     state: AppUiState,
     tabs: ConversationTabs,
@@ -175,76 +192,127 @@ internal fun SessionDeck(
     onCreate: () -> Unit,
     onDismiss: () -> Unit,
     browserRows: @Composable () -> Unit = {},
+    onNavigation: (() -> Unit)? = null,
+    onProjects: (() -> Unit)? = null,
 ) {
-    val colors = CloverTheme.colors
+    val c = CloverTheme.colors
     val wallpaper = LocalHasWallpaper.current
-    val chromeAlpha = effectiveChromeAlpha(wallpaper, state.settings.chromeOpacity / 100f)
-    val cardAlpha = effectiveCardAlpha(wallpaper, state.settings.cardOpacity / 100f)
+    val chrome = effectiveChromeAlpha(wallpaper, state.settings.chromeOpacity / 100f)
+    val card = effectiveCardAlpha(wallpaper, state.settings.cardOpacity / 100f)
     val main = state.mainSessionId
     val current = state.settings.sessionId
     val ids = tabs.visible(main, current).filterNot { it in fixedIds }
     val sessions = remember(state.sessions) { state.sessions.associateBy { it.id } }
+    val roles = remember(state.sessions) { state.sessions.groupBy { fixedSessionRole(it.agentRole) } }
+    var group by remember(state.taskConnection) { mutableStateOf<FixedSessionRole?>(null) }
+    val runtime = state.settings.connectionMode != "standalone"
+    val destination = LocalSessionTools.current
+    val pages = listOf(null to "会话", FixedSessionRole.Delegated to "委托", FixedSessionRole.Worker to "后台")
     FullWindowDialog(onDismissRequest = onDismiss) {
-        Box(Modifier.fillMaxSize().background(colors.bg)) {
+        Box(Modifier.fillMaxSize().background(c.surfaceAlt)) {
             if (wallpaper) ChatBackground(state.settings)
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
-                Row(Modifier.fillMaxWidth().background(colors.surface.copy(alpha = chromeAlpha), RoundedCornerShape(14.dp))
-                    .padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("会话总览", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = colors.text)
-                    if (state.settings.connectionMode != "standalone") {
-                        TextButton(onClick = onCreate) { Icon(Icons.Outlined.Add, null); Text("新建") }
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Column(Modifier.fillMaxWidth().background(c.surface.copy(alpha = chrome))) {
+                    Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onNavigation != null) IconButton(onClick = onNavigation) {
+                            Icon(Icons.Outlined.Menu, "打开导航", tint = c.text)
+                        }
+                        Text("会话", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.titleMedium, color = c.text)
+                        if (runtime) {
+                            Row(Modifier.clip(RoundedCornerShape(10.dp)).background(c.text)
+                                .clickable(role = Role.Button, onClick = onCreate).heightIn(min = 44.dp)
+                                .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), c.surface)
+                                Text("新建", Modifier.padding(start = 4.dp), color = c.surface, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "返回对话", tint = c.text) }
                     }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "返回对话") }
-                }
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    item {
-                        TextButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Outlined.History, null)
-                            Text("历史会话与项目", Modifier.padding(start = 8.dp))
+                    if (runtime) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(10.dp)).background(c.surfaceAlt.copy(alpha = chrome)).padding(3.dp)) {
+                        for ((key, label) in pages) {
+                            val count = if (key == null) ids.size else roles[key].orEmpty().size
+                            val active = key == group
+                            Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                .then(if (active) Modifier.background(c.text.copy(alpha = .07f)) else Modifier)
+                                .semantics { selected = active }.clickable(role = Role.Tab) { group = key }
+                                .heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center) {
+                                if (active) Icon(Icons.Outlined.Check, null, Modifier.size(14.dp), c.text)
+                                Text("$label $count", style = MaterialTheme.typography.labelLarge, color = c.text)
+                            }
                         }
                     }
-                    item { browserRows() }
-                    itemsIndexed(ids.chunked(2), key = { _, group -> group.first() }) { _, group ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
-                            for (id in group) {
-                                val selected = id == current
-                                val draft = state.draftPreviews[id]
-                                val item = sessions[id]?.let { sessionDrawerRowContent(it, draft) }
-                                val label = item?.title ?: if (id == main) "主会话" else id
-                                Column(
-                                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(14.dp))
-                                        .background((if (wallpaper) colors.surface else colors.surfaceAlt).copy(alpha = cardAlpha))
-                                        .background(colors.text.copy(alpha = if (selected) .09f else 0f))
-                                        .semantics { this.selected = selected }
-                                        .clickable(role = Role.Button) { onOpen(id) }.padding(start = 10.dp),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 48.dp)) {
-                                        Text(label, Modifier.weight(1f), color = colors.text, fontWeight = FontWeight.Medium,
-                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        if (id == main) {
-                                            Icon(Icons.Outlined.PushPin, "固定主会话", Modifier.padding(12.dp).size(17.dp))
-                                        } else if (ids.size > 1) {
-                                            IconButton(onClick = {
-                                                val next = tabs.close(id, main, current, fixedIds)
-                                                if (next != current) onOpen(next)
-                                            }) { Icon(Icons.Outlined.Close, "关闭标签 $label", Modifier.size(18.dp)) }
+                }
+                LazyColumn(Modifier.weight(1f), state = key(group) { rememberLazyListState() },
+                    contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (group == null) {
+                        if (runtime) item {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                DeckEntry("历史会话", Icons.Outlined.History, card, onHistory)
+                                DeckEntry("项目", Icons.Outlined.Folder, card, onProjects ?: {
+                                    onDismiss()
+                                    destination(SessionTool.Projects())
+                                })
+                            }
+                        }
+                        item { browserRows() }
+                        itemsIndexed(ids.chunked(2), key = { _, pair -> pair.first() }) { _, pair ->
+                            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                for (id in pair) {
+                                    val item = sessions[id]?.let { sessionDrawerRowContent(it) }
+                                    val label = item?.title ?: if (id == main) "主会话" else id
+                                    val active = current == id
+                                    val draft = if (active) state.composer.takeIf { it.isNotBlank() } ?: state.draftPreviews[id] else state.draftPreviews[id]
+                                    val preview = if (active) state.bubbles.lastOrNull {
+                                        it.role == "assistant" && !it.isIntermediate && it.content.isNotBlank()
+                                    }?.content?.take(120) else null
+                                    val question = if (active) state.bubbles.lastOrNull { it.role == "user" }?.content?.take(60) else null
+                                    Column(
+                                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(15.dp))
+                                            .background(c.surface.copy(alpha = card))
+                                            .background(c.text.copy(alpha = if (active) .10f else 0f))
+                                            .semantics { selected = active }
+                                            .clickable(role = Role.Button) { onOpen(id) }.padding(6.dp),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 44.dp)) {
+                                            if (active) Icon(Icons.Outlined.Check, null, Modifier.size(14.dp), c.text)
+                                            Text(label, Modifier.weight(1f).padding(start = 4.dp), color = c.text,
+                                                style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            if (id == main) {
+                                                Icon(Icons.Outlined.PushPin, "固定主会话", Modifier.padding(10.dp).size(16.dp), c.text)
+                                            } else if (ids.size > 1) {
+                                                IconButton(onClick = {
+                                                    val next = tabs.close(id, main, current, fixedIds)
+                                                    if (next != current) onOpen(next)
+                                                }, modifier = Modifier.size(44.dp)) {
+                                                    Icon(Icons.Outlined.Close, "关闭标签 $label", Modifier.size(17.dp), c.text)
+                                                }
+                                            }
+                                        }
+                                        Column(Modifier.fillMaxWidth().heightIn(min = 112.dp)
+                                            .background(c.surfaceAlt.copy(alpha = card), RoundedCornerShape(10.dp)).padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (!question.isNullOrBlank()) Text(question,
+                                                Modifier.align(Alignment.End).background(c.userBubble, RoundedCornerShape(10.dp)).padding(5.dp),
+                                                style = MaterialTheme.typography.labelSmall, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(preview ?: item?.summary?.takeIf { it.isNotBlank() } ?: item?.meta.orEmpty(),
+                                                style = MaterialTheme.typography.bodySmall, color = c.textSecondary,
+                                                maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                            if (!draft.isNullOrBlank()) Text("草稿 · $draft", color = c.text,
+                                                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
-                                    Text(
-                                        when {
-                                            !draft.isNullOrBlank() -> "草稿 · $draft"
-                                            !item?.summary.isNullOrBlank() -> item?.summary.orEmpty()
-                                            else -> item?.meta.orEmpty()
-                                        },
-                                        Modifier.padding(end = 10.dp).heightIn(min = 56.dp),
-                                        style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
-                                        maxLines = 3, overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (selected) Text("当前会话", Modifier.padding(bottom = 8.dp),
-                                        color = colors.text, style = MaterialTheme.typography.labelMedium)
                                 }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
-                            if (group.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    } else {
+                        val records = roles[group].orEmpty()
+                        if (records.isEmpty()) item { Text(if (state.sessionsLoading) "读取中" else "暂无会话",
+                            Modifier.padding(16.dp), color = c.textSecondary) }
+                        itemsIndexed(records, key = { _, it -> it.id }) { _, row ->
+                            DirectoryRow(row, state, onOpen)
                         }
                     }
                 }
@@ -253,5 +321,21 @@ internal fun SessionDeck(
     }
 }
 
-internal enum class SessionTool { Models, Details }
+@Composable
+private fun RowScope.DeckEntry(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, opacity: Float, open: () -> Unit) {
+    val c = CloverTheme.colors
+    Row(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(c.surface.copy(alpha = opacity))
+        .border(1.dp, c.border.copy(alpha = opacity), RoundedCornerShape(14.dp))
+        .clickable(role = Role.Button, onClick = open).heightIn(min = 46.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        Icon(icon, null, Modifier.size(18.dp), c.text)
+        Text(title, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.bodyMedium, color = c.text)
+    }
+}
+
+internal sealed interface SessionTool {
+    data object Models : SessionTool
+    data object Details : SessionTool
+    data class Projects(val name: String? = null) : SessionTool
+}
 internal val LocalSessionTools = staticCompositionLocalOf<(SessionTool) -> Unit> { {} }
