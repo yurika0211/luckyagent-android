@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'chat_markdown.dart';
 import 'workspace_ui.dart';
 
@@ -136,6 +137,11 @@ class _RichMessageDialog extends StatelessWidget {
     final nodes = (document['nodes'] as List? ?? const []).whereType<Map>();
     final attachments =
         (document['attachments'] as List? ?? const []).whereType<Map>();
+    final bundle = (document['bundleTargets'] as List? ?? const [])
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final bundling = document['bundleInFlight'] == true;
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
       child: ConstrainedBox(
@@ -186,6 +192,13 @@ class _RichMessageDialog extends StatelessWidget {
                         image: thumbnails[attachment['thumb']],
                         action: action,
                       ),
+                    if (bundle.length >= 2)
+                      OutlinedButton.icon(
+                        onPressed: bundling ? null : () => action('richBundleZip'),
+                        icon: const Icon(Icons.folder_zip_outlined),
+                        label: Text(
+                            bundling ? '正在打包下载' : '打包下载 ZIP（${bundle.length} 个文件）'),
+                      ),
                     if (document['fetchFull'] == true)
                       Align(
                         alignment: Alignment.centerLeft,
@@ -228,7 +241,10 @@ class _DocumentBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final text = block['text'] as String? ?? '';
-    final common = theme.textTheme.bodyMedium!;
+    final appearance = CloverAppearance.of(context);
+    final types = appearance.prose;
+    final tones = appearance.tones;
+    final common = types.compact;
     final spans =
         (block['inline'] as List? ?? const []).whereType<Map>().toList();
     Widget prose(TextStyle style) => spans.isEmpty
@@ -238,10 +254,7 @@ class _DocumentBlock extends StatelessWidget {
             style: style,
             open: (link) => action('richLink', '$link'));
     return switch (block['type']) {
-      'heading' => prose(
-          (block['level'] == 1 ? theme.textTheme.headlineSmall! : common)
-              .copyWith(fontWeight: FontWeight.w700),
-        ),
+      'heading' => prose(types.heading(block['level'] as int? ?? 1)),
       'listItem' => Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 8,
@@ -252,8 +265,10 @@ class _DocumentBlock extends StatelessWidget {
         ),
       'code' => DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            color: theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(CloverRadii.chip),
+            color: tones.codeBg,
+            border: Border.all(
+                color: tones.codeBorder, width: CloverRadii.hairline),
           ),
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -261,10 +276,12 @@ class _DocumentBlock extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if ((block['language'] as String? ?? '').isNotEmpty)
-                  Text(block['language'], style: theme.textTheme.labelSmall),
+                  Text(block['language'],
+                      style: theme.textTheme.labelSmall
+                          ?.copyWith(color: tones.codeFg)),
                 SelectableText(
                   text,
-                  style: common.copyWith(fontFamily: 'monospace'),
+                  style: types.code.copyWith(color: tones.codeFg),
                 ),
               ],
             ),
@@ -422,7 +439,7 @@ class _InteractiveCard extends StatelessWidget {
             if (node['type'] == 'Markdown')
               ChatMarkdown(
                 node['text'] as String,
-                style: theme.textTheme.bodyMedium!,
+                style: CloverAppearance.of(context).prose.compact,
               ),
             if (node['type'] == 'Citation')
               node['linked'] == true
@@ -470,7 +487,6 @@ class _ReaderTableState extends State<_ReaderTable> {
 
     String get(List row, int column) =>
         column < row.length ? '${row[column]}' : '';
-    final theme = Theme.of(context);
     final rows = grid.skip(widget.header ? 1 : 0).toList();
     if (sortColumn case final column?) {
       if (column < columns) {
@@ -514,7 +530,7 @@ class _ReaderTableState extends State<_ReaderTable> {
                       constraints: const BoxConstraints(maxWidth: 320),
                       child: ChatMarkdown(
                         get(row, i),
-                        style: theme.textTheme.bodySmall!,
+                        style: CloverAppearance.of(context).prose.compact,
                       ),
                     ),
                   ),
@@ -595,6 +611,12 @@ class _ReaderAttachment extends StatelessWidget {
                     child: Text(
                       kind == 'audio' || kind == 'video' ? '播放' : '预览',
                     ),
+                  ),
+                if (!canPreview &&
+                    (attachment['deliverableId'] as String? ?? '').isNotEmpty)
+                  TextButton(
+                    onPressed: () => action('richAttachment', index),
+                    child: const Text('分享链接'),
                   ),
                 if (phase == 'Running')
                   TextButton(

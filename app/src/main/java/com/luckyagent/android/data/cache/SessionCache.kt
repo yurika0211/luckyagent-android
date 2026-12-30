@@ -124,6 +124,9 @@ interface SessionCacheDao {
     )
     suspend fun session(endpoint: String, sessionId: String): CachedSessionEntity?
 
+    @Query("SELECT * FROM cached_sessions WHERE endpoint = :endpoint")
+    suspend fun sessions(endpoint: String): List<CachedSessionEntity>
+
     @Query(
         """
         SELECT * FROM cached_messages
@@ -144,6 +147,9 @@ interface SessionCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSession(entity: CachedSessionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSessions(entities: List<CachedSessionEntity>)
 
     @Query("UPDATE cached_sessions SET lastOpenedAt = :openedAt WHERE endpoint = :endpoint AND sessionId = :sessionId")
     suspend fun touchOpened(endpoint: String, sessionId: String, openedAt: Long)
@@ -171,6 +177,24 @@ interface SessionCacheDao {
     @Query("DELETE FROM cached_sessions WHERE endpoint = :endpoint AND sessionId = :sessionId")
     suspend fun deleteSession(endpoint: String, sessionId: String)
 
+    @Query("DELETE FROM cached_sessions WHERE endpoint = :endpoint AND sessionId IN (:sessionIds)")
+    suspend fun deleteSessions(endpoint: String, sessionIds: List<String>)
+
+    @Query("DELETE FROM cached_messages WHERE endpoint = :endpoint AND sessionId IN (:sessionIds)")
+    suspend fun deleteSessionMessages(endpoint: String, sessionIds: List<String>)
+
+    @Query("DELETE FROM cached_outbox WHERE endpoint = :endpoint AND sessionId IN (:sessionIds)")
+    suspend fun deleteSessionOutbox(endpoint: String, sessionIds: List<String>)
+
+    @Query(
+        """
+        UPDATE cached_sessions
+        SET startIndex = -1, reachedOldest = 0, historyMessageCount = NULL, historyUpdatedAt = NULL
+        WHERE endpoint = :endpoint AND sessionId IN (:sessionIds)
+        """,
+    )
+    suspend fun clearHistorySnapshots(endpoint: String, sessionIds: List<String>)
+
     @Query(
         """
         DELETE FROM cached_messages
@@ -190,13 +214,25 @@ interface SessionCacheDao {
     @Query(
         """
         SELECT sessionId FROM cached_sessions
-        WHERE endpoint = :endpoint
-        ORDER BY CASE WHEN lastOpenedAt > 0 THEN 0 ELSE 1 END,
-                 lastOpenedAt DESC,
-                 updatedAt DESC
+        WHERE endpoint = :endpoint AND startIndex >= 0 AND sessionId != :currentSession
+          AND NOT EXISTS (
+              SELECT 1 FROM cached_outbox
+              WHERE cached_outbox.endpoint = cached_sessions.endpoint
+                AND cached_outbox.sessionId = cached_sessions.sessionId
+          )
+        ORDER BY pinned DESC, lastOpenedAt DESC, cachedAt DESC, sessionId ASC
+        LIMIT -1 OFFSET :keepOthers
         """,
     )
-    suspend fun sessionIdsByRecentOpen(endpoint: String): List<String>
+    suspend fun excessHistorySessions(endpoint: String, currentSession: String, keepOthers: Int): List<String>
+
+    @Transaction
+    suspend fun pruneHistory(endpoint: String, currentSession: String, keepOthers: Int) {
+        for (ids in excessHistorySessions(endpoint, currentSession, keepOthers).chunked(500)) {
+            deleteSessionMessages(endpoint, ids)
+            clearHistorySnapshots(endpoint, ids)
+        }
+    }
 
     /**
      * Keep the listing refresh atomic with history writes. Reading a session
@@ -204,33 +240,39 @@ interface SessionCacheDao {
      * its history snapshot, even if the listing itself never changes those fields.
      */
     @Transaction
-    suspend fun saveSessionList(endpoint: String, listings: List<CachedSessionListing>, now: Long) {
-        listings.forEach { listing ->
-            val existing = session(endpoint, listing.sessionId)
-            upsertSession(
-                CachedSessionEntity(
-                    endpoint = endpoint,
-                    sessionId = listing.sessionId,
-                    title = listing.title ?: existing?.title,
-                    pinned = listing.pinned,
-                    project = listing.project,
-                    messageCount = listing.messageCount ?: existing?.messageCount ?: 0,
-                    createdAt = listing.createdAt ?: existing?.createdAt,
-                    updatedAt = listing.updatedAt ?: existing?.updatedAt,
-                    cachedAt = now,
-                    lastOpenedAt = existing?.lastOpenedAt ?: 0L,
-                    reachedOldest = existing?.reachedOldest ?: false,
-                    startIndex = existing?.startIndex ?: -1,
-                    historyMessageCount = existing?.historyMessageCount,
-                    historyUpdatedAt = existing?.historyUpdatedAt,
-                ),
+    suspend fun saveSessionList(
+        endpoint: String,
+        listings: List<CachedSessionListing>,
+        now: Long,
+        pruneMissing: Boolean = true,
+    ) {
+        val previous = sessions(endpoint).associateBy { it.sessionId }
+        val next = LinkedHashMap<String, CachedSessionEntity>()
+        for (listing in listings) {
+            val existing = next[listing.sessionId] ?: previous[listing.sessionId]
+            next[listing.sessionId] = CachedSessionEntity(
+                endpoint = endpoint,
+                sessionId = listing.sessionId,
+                title = listing.title ?: existing?.title,
+                pinned = listing.pinned,
+                project = listing.project,
+                messageCount = listing.messageCount ?: existing?.messageCount ?: 0,
+                createdAt = listing.createdAt ?: existing?.createdAt,
+                updatedAt = listing.updatedAt ?: existing?.updatedAt,
+                cachedAt = now,
+                lastOpenedAt = existing?.lastOpenedAt ?: 0L,
+                reachedOldest = existing?.reachedOldest ?: false,
+                startIndex = existing?.startIndex ?: -1,
+                historyMessageCount = existing?.historyMessageCount,
+                historyUpdatedAt = existing?.historyUpdatedAt,
             )
         }
-        val remoteIds = listings.mapTo(HashSet()) { it.sessionId }
-        sessionIdsByRecentOpen(endpoint).filter { it !in remoteIds }.forEach { stale ->
-            deleteMessages(endpoint, stale)
-            deleteSession(endpoint, stale)
-            deleteOutboundSession(endpoint, stale)
+        if (next.isNotEmpty()) upsertSessions(next.values.toList())
+        if (!pruneMissing) return
+        for (ids in previous.keys.filterNot(next::containsKey).chunked(500)) {
+            deleteSessionMessages(endpoint, ids)
+            deleteSessions(endpoint, ids)
+            deleteSessionOutbox(endpoint, ids)
         }
     }
 

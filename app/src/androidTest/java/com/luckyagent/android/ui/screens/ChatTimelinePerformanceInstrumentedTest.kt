@@ -231,7 +231,7 @@ class ChatTimelinePerformanceInstrumentedTest {
                 ) {
                     items(fixture.history, key = { it.id }) { bubble -> RealBubble(listState, bubble, fixture) }
                     item(key = "live-bubble") { RealBubble(listState, fixture.liveBubble, fixture) }
-                    item(key = "chat-tail") { Spacer(Modifier.height(1.dp).testTag("performance-chat-tail")) }
+                    item(key = "chat-tail") { Spacer(Modifier.fillMaxWidth().height(1.dp).testTag("performance-chat-tail")) }
                 }
                 ChatFloatingDate(listState, rows, dates, Modifier.align(Alignment.TopCenter))
             }

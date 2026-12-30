@@ -65,10 +65,12 @@ internal fun sameHtmlOrigin(source: String, baseUrl: String): Boolean = runCatch
         target.host.equals(base.host, true) && port(target) == port(base)
 }.getOrDefault(false)
 
-internal fun requiresHtmlPage(source: String): Boolean = Regex(
+private val htmlPageRegex = Regex(
     """<!doctype|<(?:html|head|body|style|script|svg|canvas|form|input|button|iframe)\b|(?:display\s*:\s*(?:grid|flex)|position\s*:\s*(?:absolute|fixed))""",
     RegexOption.IGNORE_CASE,
-).containsMatchIn(source)
+)
+
+internal fun requiresHtmlPage(source: String): Boolean = htmlPageRegex.containsMatchIn(source)
 
 internal fun isHtmlAttachment(mimeType: String?, name: String?): Boolean =
     mimeType?.substringBefore(';')?.trim()?.equals("text/html", true) == true ||

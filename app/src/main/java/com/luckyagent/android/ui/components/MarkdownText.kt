@@ -23,9 +23,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
@@ -71,9 +73,14 @@ fun MarkdownText(
         )
         return
     }
-    val parsed by produceState<ParsedMarkdown?>(null, markdown) {
-        value = withContext(Dispatchers.Default) {
-            MarkdownParseCache.getOrParse(markdown, streaming = false)
+    var parsed by remember(markdown) {
+        mutableStateOf(MarkdownParseCache.peek(markdown, streaming = false))
+    }
+    LaunchedEffect(markdown, active) {
+        if (active && parsed == null) {
+            parsed = withContext(Dispatchers.Default) {
+                MarkdownParseCache.getOrParse(markdown, streaming = false)
+            }
         }
     }
     val parsedMarkdown = parsed
@@ -114,6 +121,7 @@ fun MarkdownText(
                 )
             }
         }
+        if (active) MessageLinkCards(parsedMarkdown)
     }
 }
 
@@ -129,18 +137,42 @@ private fun MarkdownBlock(
     richNodes: Map<String, List<HtmlNode>>,
     detailsContext: HtmlDetailsContext,
 ) {
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val screenWidthDp = configuration.screenWidthDp
+    val viewport = configuration.screenHeightDp.toFloat()
             when (block) {
                 is MdBlock.Mermaid -> if (active) {
                     MermaidView(source = block.source)
                 } else {
-                    HeavyBlockPlaceholder("图表离屏，滚回来再画")
+                    val reserved = LazyUiHeightCache.get(
+                        LazyUiHeightCache.mermaidKey(block.source, screenWidthDp, density.fontScale),
+                    )?.coerceAtMost(480f)?.dp
+                    HeavyBlockPlaceholder("图表离屏，滚回来再画", reservedHeight = reserved)
                 }
                 is MdBlock.Html -> {
                     // The static drawing was projected off the UI thread with the
                     // rest of the block, so recomposition never re-parses it.
                     val heavy = svg != null || block.showPreview || requiresHtmlPage(block.source)
                     if (!active && heavy) {
-                        HeavyBlockPlaceholder("预览离屏，滚回来再画")
+                        if (svg != null) {
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val reservedDp = if (svg.frame != null) {
+                                    svgCardHeight(svg.frame, maxWidth.value.takeIf { it > 0f } ?: 320f, viewport)
+                                } else {
+                                    LazyUiHeightCache.get(
+                                        LazyUiHeightCache.svgKey(block.source, screenWidthDp, configuration.screenHeightDp),
+                                    )
+                                }
+                                HeavyBlockPlaceholder("预览离屏，滚回来再画", reservedHeight = reservedDp?.dp)
+                            }
+                        } else {
+                            val cached = LazyUiHeightCache.get(
+                                LazyUiHeightCache.inlineHtmlKey(block.source, imageBaseUrl, screenWidthDp, density.fontScale),
+                            )
+                            val reserved = resolveHtmlPlaceholderHeightDp(block.source, cached, viewport)?.dp
+                            HeavyBlockPlaceholder("预览离屏，滚回来再画", reservedHeight = reserved)
+                        }
                     } else if (svg != null) {
                         InlineSvgPreview(source = block.source, svg = svg)
                     } else if (block.showPreview || requiresHtmlPage(block.source)) {
@@ -166,11 +198,9 @@ private fun MarkdownBlock(
                 }
                 MdBlock.IncompleteTable -> Unit
                 is MdBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 10.dp), color = CloverTheme.colors.border)
-                is MdBlock.Math -> if (active) {
-                    LatexView(block.latex, block.display, color, Modifier.fillMaxWidth())
-                } else {
-                    HeavyBlockPlaceholder(block.latex)
-                }
+                is MdBlock.Math -> LatexView(
+                    block.latex, block.display, color, Modifier.fillMaxWidth(), active = active,
+                )
                 is MdBlock.Heading -> RichMarkdownText(block.text, color,
                     baseUrl = imageBaseUrl, headers = imageHeaders,
                     precomputedNodes = richNodes[block.text],
@@ -229,9 +259,6 @@ internal fun markdownTableDisplayColumnWidths(rows: List<List<String>>, columns:
 
 internal fun markdownTableTotalWidthDp(widths: List<Dp>, dividerDp: Dp = 1.dp): Dp =
     tableTotalWidthDp(widths, dividerDp)
-
-internal fun codeBlockNeedsHorizontalScroll(source: String, thresholdChars: Int = 36): Boolean =
-    source.lineSequence().any { it.length > thresholdChars }
 
 /** Latin letters count as 1. CJK and fullwidth count as 2. */
 internal fun markdownTableDisplayUnits(text: String): Int {
@@ -334,25 +361,39 @@ private fun MarkdownTable(
 }
 
 @Composable
-private fun HeavyBlockPlaceholder(label: String) {
+internal fun HeavyBlockPlaceholder(
+    label: String,
+    reservedHeight: Dp? = null,
+    modifier: Modifier = Modifier,
+) {
     val cloverColors = CloverTheme.colors
-    Text(
-        label,
-        color = cloverColors.textSecondary,
-        style = MaterialTheme.typography.bodySmall,
-        maxLines = 2,
-        modifier = Modifier
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .background(cloverColors.surfaceAlt, RoundedCornerShape(8.dp))
+            .then(if (reservedHeight != null) Modifier.height(reservedHeight) else Modifier)
+            .clip(shape)
+            .background(cloverColors.surfaceAlt)
+            .border(1.dp, cloverColors.border, shape)
             .padding(10.dp),
-    )
+        contentAlignment = if (reservedHeight != null) Alignment.Center else Alignment.CenterStart,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = cloverColors.textTertiary,
+            maxLines = 2,
+        )
+    }
 }
 
 @Composable
 internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: String = "") {
-    val wide = codeBlockNeedsHorizontalScroll(source, 36)
-    val scroll = if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+    var wrapLines by rememberSaveable(source) { mutableStateOf(true) }
+    var wrapsOnScreen by remember(source) { mutableStateOf(false) }
+    val sourceLineCount = remember(source) { source.lineSequence().count() }
+    val scroll = if (wrapLines) Modifier else Modifier.horizontalScroll(rememberScrollState())
     val clipboard = LocalClipboardManager.current
     var copied by remember(source) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -381,6 +422,19 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: Strin
                 color = cloverColors.codeFg.copy(alpha = 0.72f),
                 modifier = Modifier.weight(1f),
             )
+            if (wrapsOnScreen || !wrapLines) {
+                TextButton(
+                    onClick = { wrapLines = !wrapLines },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 32.dp),
+                ) {
+                    Text(
+                        if (wrapLines) "原始行" else "自动换行",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cloverColors.codeFg,
+                    )
+                }
+            }
             TextButton(
                 onClick = {
                     clipboard.setText(AnnotatedString(source))
@@ -407,6 +461,10 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: Strin
         SelectionContainer {
             Text(
                 source,
+                softWrap = wrapLines,
+                onTextLayout = { layout ->
+                    if (wrapLines) wrapsOnScreen = layout.lineCount > sourceLineCount || layout.didOverflowWidth
+                },
                 style = CloverTheme.prose.code.copy(
                     fontFamily = FontFamily.Monospace,
                     color = cloverColors.codeFg,
@@ -423,15 +481,32 @@ internal fun CodeText(source: String, modifier: Modifier = Modifier, lang: Strin
 @Composable
 internal fun MarkdownImage(source: String, alt: String, headers: Map<String, String>, baseUrl: String) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
     val resolved = remember(source, baseUrl) { resolveHtmlUrl(source, baseUrl) }
+    val imageCacheKey = remember(resolved, source, configuration.screenWidthDp) {
+        LazyUiHeightCache.imageKey(resolved ?: source, configuration.screenWidthDp)
+    }
+    var cachedHeightDp by remember(imageCacheKey) {
+        mutableStateOf(LazyUiHeightCache.get(imageCacheKey))
+    }
+    val placeholderHeight = (cachedHeightDp ?: 120f).coerceIn(48f, 480f).dp
     val artifact = resolved != null && isArtifactResourceUrl(resolved, baseUrl)
     var approved by remember(resolved) { mutableStateOf(false) }
     var failed by remember(resolved, source, headers, baseUrl) { mutableStateOf(false) }
     val loader = remember(resolved, headers, baseUrl) { HtmlResourceLoader(headers, baseUrl) }
     DisposableEffect(loader) { onDispose { loader.close() } }
-    val bitmap by produceState<android.graphics.Bitmap?>(null, source) {
-        value = withContext(Dispatchers.IO) { if (source.startsWith("data:image/")) decodeMarkdownImage(source) else null }
+    val isDataImage = source.startsWith("data:image/")
+    var dataImageState by remember(source) {
+        mutableStateOf<Pair<Boolean, android.graphics.Bitmap?>>((!isDataImage) to null)
     }
+    LaunchedEffect(source) {
+        if (isDataImage) {
+            val decoded = withContext(Dispatchers.IO) { decodeMarkdownImage(source) }
+            dataImageState = true to decoded
+        }
+    }
+    val (dataImageDone, bitmap) = dataImageState
     val artifactBytes by produceState<ByteArray?>(null, resolved, artifact, loader) {
         value = null
         if (artifact) {
@@ -443,16 +518,35 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
     val imageShape = RoundedCornerShape(CloverRadii.Nested)
     when {
         bitmap != null -> Image(
-            bitmap!!.asImageBitmap(),
+            bitmap.asImageBitmap(),
             alt,
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .padding(vertical = 6.dp)
                 .widthIn(max = 420.dp)
                 .heightIn(max = 480.dp)
+                .onSizeChanged { size ->
+                    if (size.height > 0) {
+                        val dp = with(density) { size.height.toDp().value }
+                        cachedHeightDp = dp
+                        LazyUiHeightCache.put(imageCacheKey, dp)
+                    }
+                }
                 .clip(imageShape)
                 .cloverImageOutline(imageShape),
         )
+        isDataImage && !dataImageDone -> Box(
+            modifier = Modifier
+                .padding(vertical = 6.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .height(placeholderHeight)
+                .clip(imageShape)
+                .background(CloverTheme.colors.surfaceAlt),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
         resolved != null && !artifact && !approved -> TextButton(onClick = { approved = true }) {
             Text(alt.takeIf { it.isNotBlank() }?.let { "$it · 加载远程图片" } ?: "加载远程图片")
         }
@@ -461,7 +555,7 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
                 .padding(vertical = 6.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .height(120.dp)
+                .height(placeholderHeight)
                 .clip(imageShape)
                 .background(CloverTheme.colors.surfaceAlt),
             contentAlignment = Alignment.Center,
@@ -493,7 +587,7 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
                             modifier = Modifier
                                 .widthIn(max = 420.dp)
                                 .fillMaxWidth()
-                                .height(120.dp)
+                                .height(placeholderHeight)
                                 .clip(imageShape)
                                 .background(CloverTheme.colors.surfaceAlt),
                             contentAlignment = Alignment.Center,
@@ -509,6 +603,13 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
                             Modifier
                                 .widthIn(max = 420.dp)
                                 .heightIn(max = 480.dp)
+                                .onSizeChanged { size ->
+                                    if (size.height > 0) {
+                                        val dp = with(density) { size.height.toDp().value }
+                                        cachedHeightDp = dp
+                                        LazyUiHeightCache.put(imageCacheKey, dp)
+                                    }
+                                }
                                 .clip(imageShape)
                                 .cloverImageOutline(imageShape)
                         } else {
@@ -528,18 +629,26 @@ internal fun MarkdownImage(source: String, alt: String, headers: Map<String, Str
 internal fun htmlColorPalette(): Map<String, Color> {
     val colors = CloverTheme.colors
     val isDark = CloverTheme.isDark
-    return mapOf(
-        "text" to colors.text,
-        "surface" to colors.surface,
-        "accent" to colors.accent,
-        "muted" to colors.textSecondary,
-        "success" to colors.success,
-        "warning" to colors.warning,
-        "error" to colors.danger,
-        "info" to colors.info,
-        "codeBg" to colors.accentSoft.copy(alpha = if (isDark) 0.55f else 0.75f),
-        "markBg" to if (isDark) Color(0x40D9A338) else Color(0x55FFE082),
-    )
+    return remember(colors, isDark) {
+        mapOf(
+            "text" to colors.text,
+            "surface" to colors.surface,
+            "accent" to colors.accent,
+            "muted" to colors.textSecondary,
+            "success" to colors.success,
+            "warning" to colors.warning,
+            "error" to colors.danger,
+            "info" to colors.info,
+            "codeBg" to colors.accentSoft.copy(alpha = if (isDark) 0.55f else 0.75f),
+            "markBg" to if (isDark) Color(0x40D9A338) else Color(0x55FFE082),
+        )
+    }
+}
+
+private val htmlMediaTags = setOf("img", "details", "table", "ul", "ol", "pre")
+
+private fun containsHtmlMedia(nodes: List<HtmlNode>): Boolean = nodes.any {
+    it is HtmlNode.Element && (it.tag in htmlMediaTags || containsHtmlMedia(it.children))
 }
 
 @Composable
@@ -557,9 +666,8 @@ private fun RichMarkdownText(
     val resolvedStyle = style ?: CloverTheme.prose.body.copy(color = color)
     val colors = htmlColorPalette()
     val nodes = precomputedNodes ?: remember(text) { richTextNodes(text) }
-    fun hasMedia(nodes: List<HtmlNode>): Boolean = nodes.any { it is HtmlNode.Element &&
-        (it.tag in setOf("img", "details", "table", "ul", "ol", "pre") || hasMedia(it.children)) }
-    if (hasMedia(nodes)) {
+    val hasMedia = remember(nodes) { containsHtmlMedia(nodes) }
+    if (hasMedia) {
         Box(modifier) { HtmlFlow(nodes, color, headers, baseUrl, resolvedStyle) }
         return
     }
@@ -576,19 +684,26 @@ internal fun RichAnnotatedText(
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
-    val math = text.getStringAnnotations("math", 0, text.length)
-    if (math.isEmpty()) {
+    val runs = remember(text) {
+        val math = text.getStringAnnotations("math", 0, text.length)
+        if (math.isEmpty()) {
+            null
+        } else {
+            buildList<InlineMathRun> {
+                var cursor = 0
+                math.forEach { span ->
+                    if (cursor < span.start) add(InlineMathRun.Text(text.subSequence(cursor, span.start)))
+                    val latex = text.text.substring(span.start, span.end)
+                    add(InlineMathRun.Math(latex, span.item == "display" || latex.contains("\\displaystyle") || latex.contains("\\dfrac")))
+                    cursor = span.end
+                }
+                if (cursor < text.length) add(InlineMathRun.Text(text.subSequence(cursor, text.length)))
+            }
+        }
+    }
+    if (runs == null) {
         LinkedText(text, style, color, modifier, softWrap, overflow)
     } else {
-        val runs = mutableListOf<InlineMathRun>()
-        var cursor = 0
-        math.forEach { span ->
-            if (cursor < span.start) runs += InlineMathRun.Text(text.subSequence(cursor, span.start))
-            val latex = text.text.substring(span.start, span.end)
-            runs += InlineMathRun.Math(latex, span.item == "display" || latex.contains("\\displaystyle") || latex.contains("\\dfrac"))
-            cursor = span.end
-        }
-        if (cursor < text.length) runs += InlineMathRun.Text(text.subSequence(cursor, text.length))
         InlineMathText(runs, style, color, modifier.fillMaxWidth())
     }
 }
@@ -602,16 +717,15 @@ internal fun LinkedText(
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
-    val links = text.getStringAnnotations("url", 0, text.length)
+    val links = remember(text) { text.getStringAnnotations("url", 0, text.length) }
     if (links.isEmpty()) {
         Text(text, style = style, color = color, modifier = modifier, softWrap = softWrap, overflow = overflow)
     } else {
-        val handler = LocalUriHandler.current
         var browserUrl by remember { mutableStateOf<String?>(null) }
         browserUrl?.let { InAppBrowser(it) { browserUrl = null } }
         val openLink by rememberUpdatedState { url: String ->
             val page = inAppBrowserUrl(url)
-            if (page != null) browserUrl = page else runCatching { handler.openUri(url) }
+            if (page != null) browserUrl = page
         }
         val annotatedWithLinks = remember(text) {
             buildAnnotatedString {
@@ -629,31 +743,13 @@ internal fun LinkedText(
                 }
             }
         }
-        val pages = links.map { it.item }.distinct()
-        val hasCards = pages.any { page -> inAppBrowserUrl(page) != null && text.text.trim() == page }
-        if (hasCards) {
-            Column(modifier) {
-                pages.forEach { page ->
-                    if (inAppBrowserUrl(page) != null && text.text.trim() == page) {
-                        LinkPreviewCard(page) { browserUrl = page }
-                    }
-                }
-                Text(
-                    text = annotatedWithLinks,
-                    style = style.copy(color = color),
-                    softWrap = softWrap,
-                    overflow = overflow,
-                )
-            }
-        } else {
-            Text(
-                text = annotatedWithLinks,
-                style = style.copy(color = color),
-                softWrap = softWrap,
-                overflow = overflow,
-                modifier = modifier,
-            )
-        }
+        Text(
+            text = annotatedWithLinks,
+            style = style.copy(color = color),
+            softWrap = softWrap,
+            overflow = overflow,
+            modifier = modifier,
+        )
     }
 }
 

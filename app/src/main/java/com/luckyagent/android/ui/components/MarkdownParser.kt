@@ -39,6 +39,14 @@ internal enum class TableAlignment {
  * header-looking line is held until its delimiter row is complete, preventing
  * a transient `| ... |` fragment from being shown as an ugly paragraph.
  */
+private val imageLineRegex = Regex("""^!\[([^]]*)\]\((.+)\)$""")
+private val bareImageRegex = Regex("""^\s*(https?://\S+)\s*$""")
+private val headingRegex = Regex("""^(#{1,6})\s+(.*)$""")
+private val unorderedListRegex = Regex("""^\s*[-*]\s+(.*)$""")
+private val orderedListRegex = Regex("""^\s*(\d+)[.)]\s+(.*)$""")
+private val tableAlignRegex = Regex("^:?-{3,}:?$")
+private val imageExtensionRegex = Regex(".*\\.(png|jpe?g|gif|webp|bmp|svg|avif|heic)$")
+
 internal fun splitMarkdownBlocks(
     src: String,
     hideIncompleteTables: Boolean = false,
@@ -81,14 +89,14 @@ internal fun splitMarkdownBlocks(
             continue
         }
 
-        val image = Regex("""^!\[([^]]*)\]\((.+)\)$""").matchEntire(line.trim())
+        val image = imageLineRegex.matchEntire(line.trim())
         if (image != null) {
             flushPara()
             out += MdBlock.Image(image.groupValues[1], image.groupValues[2])
             i++
             continue
         }
-        val bareImage = Regex("""^\s*(https?://\S+)\s*$""").matchEntire(line)
+        val bareImage = bareImageRegex.matchEntire(line)
         if (bareImage != null && looksLikeImageUrl(bareImage.groupValues[1])) {
             flushPara()
             out += MdBlock.Image("图片", bareImage.groupValues[1])
@@ -157,21 +165,21 @@ internal fun splitMarkdownBlocks(
             }
             continue
         }
-        val heading = Regex("""^(#{1,6})\s+(.*)$""").matchEntire(line.trimEnd())
+        val heading = headingRegex.matchEntire(line.trimEnd())
         if (heading != null) {
             flushPara()
             out += MdBlock.Heading(heading.groupValues[1].length, heading.groupValues[2])
             i++
             continue
         }
-        val list = Regex("""^\s*[-*]\s+(.*)$""").matchEntire(line)
+        val list = unorderedListRegex.matchEntire(line)
         if (list != null) {
             flushPara()
             out += MdBlock.ListItem(list.groupValues[1])
             i++
             continue
         }
-        val orderedList = Regex("""^\s*(\d+)[.)]\s+(.*)$""").matchEntire(line)
+        val orderedList = orderedListRegex.matchEntire(line)
         if (orderedList != null) {
             flushPara()
             out += MdBlock.ListItem(
@@ -223,7 +231,7 @@ private fun buildTable(header: List<String>, delimiter: List<String>): MdBlock.T
 
 private fun parseAlignment(cell: String): TableAlignment? {
     val token = cell.trim()
-    if (!Regex("^:?-{3,}:?$").matches(token)) return null
+    if (!tableAlignRegex.matches(token)) return null
     val left = token.startsWith(':')
     val right = token.endsWith(':')
     return when {
@@ -335,7 +343,7 @@ private fun String.endsWithUnescapedPipe(): Boolean {
 
 private fun looksLikeImageUrl(source: String): Boolean {
     val path = source.substringBefore('?').substringBefore('#').lowercase()
-    return path.matches(Regex(".*\\.(png|jpe?g|gif|webp|bmp|svg|avif|heic)$")) ||
+    return path.matches(imageExtensionRegex) ||
         source.contains("format=", ignoreCase = true) ||
         source.contains("image", ignoreCase = true)
 }

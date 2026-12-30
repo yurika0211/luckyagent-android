@@ -5,7 +5,12 @@ import com.luckyagent.android.data.api.MediaAttachment
 import com.luckyagent.android.data.api.ProviderMessage
 import com.luckyagent.android.data.api.RuntimeSession
 import com.luckyagent.android.ui.OutboundQueueItem
+import com.luckyagent.android.ui.OutboundChatQueue
+import com.luckyagent.android.ui.OutboundQueueStatus
+import com.luckyagent.android.ui.writeOutboxRow
+import kotlinx.coroutines.async
 import com.luckyagent.android.ui.confirmedOutboundIds
+import com.luckyagent.android.ui.projectHistoryBubbles
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -14,6 +19,56 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionCacheWriteTest {
+    @Test
+    fun reloadingWrappedWidgetFromOfflineCacheUsesTheSameConfirmedTree() = kotlinx.coroutines.runBlocking {
+        val dao = FakeDao()
+        val endpoint = "https://synthetic.test"
+        val tree = """{"tree":{"tree_id":"chart","state":"complete","nodes":[{"id":"w","type":"WebWidget","props":{"html":"<div>synthetic</div>"}}]}}"""
+        val call = HistoryToolCall("c", "capability_execute", """{"id":"tool:present_ui","arguments":$tree}""")
+        val messages = listOf(
+            msg("demo"),
+            ProviderMessage(role = "assistant", toolCalls = listOf(call), runId = "r"),
+            ProviderMessage(role = "tool", toolCallId = "c", name = call.name, runId = "r", status = "ok",
+                content = "OpenUI tree chart accepted (1 nodes, state complete)."),
+            ProviderMessage(role = "assistant", content = "done"),
+        )
+        cache(dao).savePage(endpoint, "s", null, null, null, page(0, 4, messages), opened = true, now = 10)
+        val restored = requireNotNull(cache(dao).loadPage(endpoint, "s"))
+        val bubbles = projectHistoryBubbles(restored.messages, restored.startIndex)
+        assertEquals("WebWidget", bubbles.last().openUi?.nodes?.single()?.type)
+        assertEquals(projectHistoryBubbles(messages), bubbles)
+    }
+
+    @Test
+    fun pausedDaoFailureRetryAndReopenUseOneDurableClientId() = kotlinx.coroutines.runBlocking {
+        val endpoint = "https://a.test"
+        val dao = FakeDao()
+        val cache = cache(dao)
+        val queue = OutboundChatQueue()
+        val stored = outbound("s", "id")
+        val first = OutboundQueueItem("id", "s", stored.preview, stored.message, status = OutboundQueueStatus.Persisting)
+        queue.add(first)
+        val barrier = kotlinx.coroutines.CompletableDeferred<Unit>()
+        dao.beforeUpsert = { barrier.await(); throw java.io.IOException("full") }
+        val attempt = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            queue.finishPersistence(first, writeOutboxRow { cache.saveOutbound(endpoint, stored) })
+        }
+        queue.drain("s") { error("sent before DAO completion") }
+        barrier.complete(Unit)
+        assertEquals(OutboundQueueStatus.Failed, attempt.await()?.status)
+        assertTrue(cache.listOutbound(endpoint).isEmpty())
+        queue.drain("s") { error("sent after failed write") }
+        dao.beforeUpsert = {}
+        val retry = requireNotNull(queue.update("id", OutboundQueueStatus.Persisting, clearError = true))
+        queue.finishPersistence(retry, writeOutboxRow { cache.saveOutbound(endpoint, stored) })
+        val reopened = cache(dao)
+        assertEquals(stored, reopened.listOutbound(endpoint).single())
+        assertEquals(stored.clientMessageId, queue.firstQueued("s")?.id)
+        dao.failDelete = true
+        reopened.removeOutbound(endpoint, "s", "id")
+        assertTrue(cache(dao).listOutbound(endpoint).isEmpty())
+    }
+
     @Test
     fun secondSaveOfTheSamePageDoesNotRewriteMessages() = kotlinx.coroutines.runBlocking {
         val dao = FakeDao()
@@ -322,6 +377,25 @@ class SessionCacheWriteTest {
     }
 
     @Test
+    fun partialSessionListKeepsExistingHistoryAndOutboundMessages() = kotlinx.coroutines.runBlocking {
+        val dao = FakeDao()
+        val cache = cache(dao)
+        val endpoint = "http://127.0.0.1:9090"
+        cache.savePage(
+            endpoint, "cached", "old", "t1", null,
+            page(start = 0, count = 1, messages = listOf(msg("older"))),
+            opened = true,
+        )
+        cache.saveOutbound(endpoint, outbound("cached", "queued"))
+
+        cache.saveSessionList(endpoint, listOf(RuntimeSession(id = "first-page")), pruneMissing = false)
+
+        assertEquals(listOf("cached", "first-page"), dao.sessions.map { it.sessionId }.sorted())
+        assertEquals(listOf("older"), cache.loadPage(endpoint, "cached")?.messages?.map { it.content })
+        assertEquals(listOf("queued"), cache.listOutbound(endpoint).map { it.clientMessageId })
+    }
+
+    @Test
     fun staleSessionDroppedFromTheRemoteListDeletesItsOutbox() = kotlinx.coroutines.runBlocking {
         val dao = FakeDao()
         val cache = cache(dao)
@@ -620,7 +694,11 @@ private class FakeDao : SessionCacheDao {
         }
     }
 
+    var beforeUpsert: suspend () -> Unit = {}
+    var failDelete = false
+
     override suspend fun upsertOutbound(entity: CachedOutboundEntity) {
+        beforeUpsert()
         outbound.removeAll {
             it.endpoint == entity.endpoint &&
                 it.sessionId == entity.sessionId &&
@@ -630,6 +708,7 @@ private class FakeDao : SessionCacheDao {
     }
 
     override suspend fun deleteOutbound(endpoint: String, sessionId: String, clientMessageId: String) {
+        if (failDelete) throw java.io.IOException("delete failed")
         outbound.removeAll {
             it.endpoint == endpoint && it.sessionId == sessionId && it.clientMessageId == clientMessageId
         }
@@ -655,8 +734,38 @@ private class FakeDao : SessionCacheDao {
         messages.removeAll { it.endpoint == endpoint && it.sessionId == sessionId && it.ordinal >= fromOrdinal }
     }
 
-    override suspend fun sessionIdsByRecentOpen(endpoint: String): List<String> =
-        sessions.filter { it.endpoint == endpoint }.map { it.sessionId }
+    override suspend fun sessions(endpoint: String): List<CachedSessionEntity> =
+        sessions.filter { it.endpoint == endpoint }
+
+    override suspend fun upsertSessions(entities: List<CachedSessionEntity>) {
+        entities.forEach { upsertSession(it) }
+    }
+
+    override suspend fun deleteSessions(endpoint: String, sessionIds: List<String>) {
+        sessions.removeAll { it.endpoint == endpoint && it.sessionId in sessionIds }
+    }
+
+    override suspend fun deleteSessionMessages(endpoint: String, sessionIds: List<String>) {
+        messages.removeAll { it.endpoint == endpoint && it.sessionId in sessionIds }
+    }
+
+    override suspend fun deleteSessionOutbox(endpoint: String, sessionIds: List<String>) {
+        outbound.removeAll { it.endpoint == endpoint && it.sessionId in sessionIds }
+    }
+
+    override suspend fun clearHistorySnapshots(endpoint: String, sessionIds: List<String>) {
+        for (row in sessions.filter { it.endpoint == endpoint && it.sessionId in sessionIds }) {
+            upsertSession(row.copy(startIndex = -1, reachedOldest = false, historyMessageCount = null, historyUpdatedAt = null))
+        }
+    }
+
+    override suspend fun excessHistorySessions(endpoint: String, currentSession: String, keepOthers: Int): List<String> =
+        sessions.filter { row ->
+            row.endpoint == endpoint && row.startIndex >= 0 && row.sessionId != currentSession &&
+                outbound.none { it.endpoint == endpoint && it.sessionId == row.sessionId }
+        }.sortedWith(compareByDescending<CachedSessionEntity> { it.pinned }
+            .thenByDescending { it.lastOpenedAt }.thenByDescending { it.cachedAt }.thenBy { it.sessionId })
+            .drop(keepOthers).map { it.sessionId }
 
     override suspend fun replaceMessages(
         session: CachedSessionEntity,

@@ -30,7 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -51,7 +52,18 @@ import org.json.JSONObject
 private const val RENDER_TIMEOUT_MS = 3_000L
 
 private val BRIDGE_KEY = "mermaid-bridge".hashCode()
-private val RENDER_KEY = "mermaid-render-key".hashCode()
+private const val MERMAID_DOCUMENT_URL = "file:///android_asset/mermaid/index.html"
+
+private data class MermaidRenderSpec(
+    val source: String,
+    val isDark: Boolean,
+    val background: Int,
+    val raised: Int,
+    val accentSoft: Int,
+    val foreground: Int,
+    val line: Int,
+    val fit: Boolean,
+)
 
 /**
  * Draws one mermaid block with the bundled mermaid 11 build.
@@ -64,8 +76,13 @@ private val RENDER_KEY = "mermaid-render-key".hashCode()
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun MermaidView(source: String) {
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val mermaidKey = remember(source, configuration.screenWidthDp, density.fontScale) {
+        LazyUiHeightCache.mermaidKey(source, configuration.screenWidthDp, density.fontScale)
+    }
     var failed by remember(source) { mutableStateOf(false) }
-    var heightPx by remember(source) { mutableIntStateOf(0) }
+    var heightDp by remember(mermaidKey) { mutableFloatStateOf(LazyUiHeightCache.get(mermaidKey) ?: 0f) }
     var expanded by remember(source) { mutableStateOf(false) }
     if (failed || source.isBlank()) {
         SourceBlock(source)
@@ -78,10 +95,8 @@ internal fun MermaidView(source: String) {
     val accentSoft = colors.accentSoft.toArgb()
     val foreground = colors.text.toArgb()
     val line = colors.borderStrong.toArgb()
-    val density = LocalDensity.current
-    val heightModifier = if (heightPx > 0) {
-        val dp = with(density) { heightPx.toDp() }.coerceAtMost(480.dp)
-        Modifier.height(dp)
+    val heightModifier = if (heightDp > 0f) {
+        Modifier.height(heightDp.coerceAtMost(480f).dp)
     } else {
         Modifier.heightIn(min = 48.dp, max = 480.dp)
     }
@@ -107,7 +122,13 @@ internal fun MermaidView(source: String) {
             zoomable = false,
             fit = true,
             modifier = Modifier.fillMaxWidth(),
-            onRendered = { heightPx = it },
+            onRendered = { px ->
+                val dp = with(density) { px.toDp().value }.coerceAtMost(480f)
+                if (dp > 0f) {
+                    heightDp = dp
+                    LazyUiHeightCache.put(mermaidKey, dp)
+                }
+            },
             onFailed = { failed = true },
             onClick = { expanded = true },
         )
@@ -154,18 +175,6 @@ internal fun MermaidView(source: String) {
     }
 }
 
-private data class MermaidRenderSpec(
-    val key: String,
-    val source: String,
-    val isDark: Boolean,
-    val background: Int,
-    val raised: Int,
-    val accentSoft: Int,
-    val foreground: Int,
-    val line: Int,
-    val fit: Boolean,
-)
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun MermaidWebView(
@@ -183,20 +192,10 @@ private fun MermaidWebView(
     onFailed: () -> Unit,
     onClick: () -> Unit,
 ) {
-    val renderSpec = remember(source, isDark, background, raised, accentSoft, foreground, line, fit) {
-        MermaidRenderSpec(
-            key = "$source|$isDark|${hex(background)}|${hex(raised)}|${hex(accentSoft)}|${hex(foreground)}|${hex(line)}|$fit",
-            source = source,
-            isDark = isDark,
-            background = background,
-            raised = raised,
-            accentSoft = accentSoft,
-            foreground = foreground,
-            line = line,
-            fit = fit,
-        )
+    val spec = remember(source, isDark, background, raised, accentSoft, foreground, line, fit) {
+        MermaidRenderSpec(source, isDark, background, raised, accentSoft, foreground, line, fit)
     }
-    val latestSpec by rememberUpdatedState(renderSpec)
+    val latestSpec by rememberUpdatedState(spec)
     val latestOnRendered by rememberUpdatedState(onRendered)
     val latestOnFailed by rememberUpdatedState(onFailed)
     val latestOnClick by rememberUpdatedState(onClick)
@@ -223,19 +222,7 @@ private fun MermaidWebView(
                 setTag(BRIDGE_KEY, bridge)
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String) {
-                        val current = latestSpec
-                        view.setTag(RENDER_KEY, current.key)
-                        view.render(
-                            current.source,
-                            current.isDark,
-                            current.background,
-                            current.raised,
-                            current.accentSoft,
-                            current.foreground,
-                            current.line,
-                            current.fit,
-                            bridge,
-                        )
+                        if (url == MERMAID_DOCUMENT_URL) bridge.pageLoaded(view, latestSpec)
                     }
 
                     override fun shouldInterceptRequest(
@@ -247,58 +234,19 @@ private fun MermaidWebView(
                         return WebResourceResponse("text/plain", "utf-8", null)
                     }
                 }
-                loadUrl("file:///android_asset/mermaid/index.html")
+                loadUrl(MERMAID_DOCUMENT_URL)
             }
         },
         update = { webView ->
-            val current = latestSpec
-            if (webView.getTag(RENDER_KEY) == current.key) return@AndroidView
-            val bridge = webView.getTag(BRIDGE_KEY) as? MermaidBridge ?: return@AndroidView
-            webView.evaluateJavascript("window.__ready === true") { ready ->
-                if (ready == "true") {
-                    val applied = latestSpec
-                    webView.setTag(RENDER_KEY, applied.key)
-                    webView.render(
-                        applied.source,
-                        applied.isDark,
-                        applied.background,
-                        applied.raised,
-                        applied.accentSoft,
-                        applied.foreground,
-                        applied.line,
-                        applied.fit,
-                        bridge,
-                    )
-                }
-            }
+            (webView.getTag(BRIDGE_KEY) as? MermaidBridge)?.renderIfChanged(webView, spec)
         },
-        onRelease = { it.destroy() },
+        onRelease = { webView ->
+            (webView.getTag(BRIDGE_KEY) as? MermaidBridge)?.dispose()
+            webView.stopLoading()
+            webView.removeJavascriptInterface("MermaidBridge")
+            webView.destroy()
+        },
     )
-}
-
-private fun WebView.render(
-    source: String,
-    isDark: Boolean,
-    background: Int,
-    raised: Int,
-    accentSoft: Int,
-    foreground: Int,
-    line: Int,
-    fit: Boolean,
-    bridge: MermaidBridge,
-) {
-    val payload = JSONObject()
-        .put("source", source)
-        .put("dark", isDark)
-        .put("background", hex(background))
-        .put("raised", hex(raised))
-        .put("accentSoft", hex(accentSoft))
-        .put("foreground", hex(foreground))
-        .put("line", hex(line))
-        .put("fit", fit)
-        .toString()
-    bridge.arm()
-    evaluateJavascript("window.renderMermaid($payload)", null)
 }
 
 private class MermaidBridge(
@@ -308,38 +256,63 @@ private class MermaidBridge(
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private var pending: Runnable? = null
+    private var disposed = false
+    private var ready = false
+    private var renderedSpec: MermaidRenderSpec? = null
+    private var renderId = 0
 
-    fun arm() {
+    fun pageLoaded(view: WebView, spec: MermaidRenderSpec) {
+        ready = true
+        renderIfChanged(view, spec)
+    }
+
+    fun renderIfChanged(view: WebView, spec: MermaidRenderSpec) {
+        if (!ready || disposed || spec == renderedSpec) return
+        renderedSpec = spec
+        val id = ++renderId
+        val payload = JSONObject()
+            .put("id", id)
+            .put("source", spec.source)
+            .put("dark", spec.isDark)
+            .put("background", hex(spec.background))
+            .put("raised", hex(spec.raised))
+            .put("accentSoft", hex(spec.accentSoft))
+            .put("foreground", hex(spec.foreground))
+            .put("line", hex(spec.line))
+            .put("fit", spec.fit)
         pending?.let { handler.removeCallbacks(it) }
-        val task = Runnable {
-            pending = null
-            onFailed()
-        }
-        pending = task
-        handler.postDelayed(task, RENDER_TIMEOUT_MS)
+        val timeout = Runnable { finish(id, onFailed) }
+        pending = timeout
+        handler.postDelayed(timeout, RENDER_TIMEOUT_MS)
+        view.evaluateJavascript("window.renderMermaid($payload)", null)
+    }
+
+    private fun finish(id: Int, report: () -> Unit) {
+        if (disposed || id != renderId || pending == null) return
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
+        report()
+    }
+
+    fun dispose() {
+        disposed = true
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
     }
 
     @JavascriptInterface
-    fun onRendered(heightPx: Int) {
-        handler.post {
-            pending?.let { handler.removeCallbacks(it) }
-            pending = null
-            onRendered(heightPx)
-        }
+    fun onRendered(id: Int, heightPx: Int) {
+        handler.post { finish(id) { onRendered(heightPx) } }
     }
 
     @JavascriptInterface
-    fun onFailed() {
-        handler.post {
-            pending?.let { handler.removeCallbacks(it) }
-            pending = null
-            onFailed()
-        }
+    fun onFailed(id: Int) {
+        handler.post { finish(id, onFailed) }
     }
 
     @JavascriptInterface
     fun onTapped() {
-        handler.post { onClick() }
+        handler.post { if (!disposed) onClick() }
     }
 }
 

@@ -95,8 +95,9 @@ fun bubbleNeighborEdges(
             val nextKey = if (position == messageIndexes.lastIndex) null else rows[messageIndexes[position + 1]].key
             val previousRole = previousKey?.let { roleByKey[it] }
             val nextRole = nextKey?.let { roleByKey[it] }
-            val separatedAbove = separatorBetween(rows, key, previousKey)
-            val separatedBelow = separatorBetween(rows, key, nextKey)
+            // Consecutive message indexes can only have date/unread rows in the gap.
+            val separatedAbove = position == 0 || index - messageIndexes[position - 1] > 1
+            val separatedBelow = position == messageIndexes.lastIndex || messageIndexes[position + 1] - index > 1
             val flatTop = bubbleSharesEdge(previousRole, role, separatedAbove)
             put(
                 key,

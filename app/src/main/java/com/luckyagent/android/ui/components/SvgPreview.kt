@@ -65,7 +65,7 @@ internal fun svgCardScrolls(frame: SvgFrame?, widthDp: Float, viewportDp: Float)
 
 /** Measure the root graphic once. Scanning every node made large drawings stall the chat. */
 internal const val SVG_SIZE_JS =
-    "(function(){var s=document.documentElement;if(!s||s.tagName.toLowerCase()!=='svg')return '0,0';" +
+    "(function(){var s=document.querySelector('body > svg');if(!s)return '0,0';" +
         "var b=s.getBBox();var w=b.width,h=b.height;" +
         "if(!(w>0)||!(h>0)){w=s.clientWidth;h=s.clientHeight}" +
         "return Math.ceil(w)+','+Math.ceil(h)})()"

@@ -1,15 +1,51 @@
 package com.luckyagent.android.ui
 
+import com.luckyagent.android.data.api.WsChatHandle
 import com.luckyagent.android.data.api.WsEnvelope
 import com.luckyagent.android.data.api.WsEvent
 import com.luckyagent.android.ui.screens.ChatTimelineItem
 import com.luckyagent.android.ui.screens.buildTimeline
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InboundEventCoordinatorTest {
+    @Test
+    fun cancelledStatusSettlesOnlyTheNamedRunEvenIfTheParentIsAnotherRequest() {
+        val gate = InboundEventGate()
+        val a = WsChatHandle("old", "s", "task-a", runId = "handoff-a", cursorKey = "backend")
+        val b = WsChatHandle("old", "s", "b", runId = "b", cursorKey = "backend")
+        val status = WsEnvelope(
+            type = "status", sessionId = "s", eventId = "e1", parentId = "b", runId = "handoff-a",
+            data = Json.parseToJsonElement("""{"state":"cancelled"}"""),
+        )
+        val ack = WsEvent("replacement", "s", status, "backend")
+        assertTrue(isRunCancellation(ack))
+        assertTrue(a.matchesCancellation(ack))
+        assertFalse(b.matchesCancellation(ack))
+        assertFalse(a.matchesCancellation(ack.copy(cursorKey = "different")))
+        assertFalse(a.matchesCancellation(ack.copy(sessionId = "different")))
+        assertFalse(gate.admit(ack.copy(envelope = status.copy(sessionId = "different"))) { false })
+        assertTrue(gate.admit(ack) { false })
+        gate.markCancelled("s", a.requestId)
+        assertFalse(gate.admit(ack.copy(envelope = status.copy(eventId = "e2"))) { false })
+        val end = WsEnvelope(type = "stream_end", parentId = "task-a", runId = "handoff-a")
+        assertFalse(gate.admit(ack.copy(envelope = end)) { false })
+        assertTrue(gate.admit(ack.copy(envelope = end.copy(parentId = "b", runId = "b"))) { false })
+    }
+
+    @Test
+    fun legacyCancelNeedsAnExactParentWhenRunIdIsAbsent() {
+        val handle = WsChatHandle("socket", "s", "req", runId = "server", cursorKey = "backend")
+        val env = WsEnvelope(type = "cancelled", parentId = "req")
+        val ack = WsEvent("socket", "s", env, "backend")
+        assertTrue(handle.matchesCancellation(ack))
+        assertFalse(handle.matchesCancellation(ack.copy(envelope = env.copy(parentId = null))))
+        assertFalse(handle.matchesCancellation(ack.copy(envelope = env.copy(runId = "other"))))
+    }
+
     @Test
     fun lateCancellationOfStoppedRunCannotSettleTheNextRun() {
         val gate = InboundEventGate()

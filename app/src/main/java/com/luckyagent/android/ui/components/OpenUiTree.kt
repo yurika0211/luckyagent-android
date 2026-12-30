@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,14 +29,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +59,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.PathFillType
@@ -58,23 +77,35 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import com.luckyagent.android.data.openui.OpenUiDelta
+import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
+import com.luckyagent.android.ui.OpenUiHostCall
+import kotlinx.coroutines.CompletableDeferred
 import com.luckyagent.android.data.openui.OpenUiNode
 import com.luckyagent.android.data.openui.OpenUiAction
+import com.luckyagent.android.data.openui.OpenUiActionItem
+import com.luckyagent.android.data.openui.actionItems
 import com.luckyagent.android.data.openui.actionsPreselectedId
 import com.luckyagent.android.data.openui.actionsSingleUse
 import com.luckyagent.android.data.openui.actionsVariant
 import com.luckyagent.android.data.openui.canSendAction
 import com.luckyagent.android.data.openui.canSendSandboxAction
+import com.luckyagent.android.data.openui.isHtmlSandbox
+import com.luckyagent.android.data.openui.openUiNodeKey
 import com.luckyagent.android.data.openui.caption
 import com.luckyagent.android.data.openui.htmlAllowExternalImages
 import com.luckyagent.android.data.openui.htmlBaseUrl
@@ -125,14 +156,54 @@ import com.luckyagent.android.data.openui.string
 import com.luckyagent.android.data.openui.stringList
 import com.luckyagent.android.data.openui.tableGrid
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.IonPalette
 import com.luckyagent.android.ui.theme.ionPalette
 import com.luckyagent.android.ui.theme.tabularDigits
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonPrimitive
 
 private val IonControlShape = RoundedCornerShape(8.dp)
+
+internal fun shouldRenderOuterNodeHeading(node: OpenUiNode): Boolean = !node.isHtmlSandbox()
+
+internal fun shouldShowTreeStreamingLabel(isStreaming: Boolean, nodes: List<OpenUiNode>): Boolean =
+    isStreaming && nodes.none { it.isHtmlSandbox() }
+
+private fun isImageCreditUrlOrPath(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return true
+    val lower = trimmed.lowercase()
+    return lower.startsWith("http://") ||
+        lower.startsWith("https://") ||
+        lower.startsWith("data:") ||
+        lower.startsWith("file://") ||
+        trimmed.startsWith("/") ||
+        lower.startsWith("workspace/") ||
+        trimmed.contains("://")
+}
+
+internal fun openUiImageFooterText(node: OpenUiNode): String? {
+    val caption = node.props.string("caption")?.trim()?.takeIf { it.isNotEmpty() }
+    val credit = node.props.string("credit")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !isImageCreditUrlOrPath(it) }
+    val parts = listOfNotNull(caption, credit).distinct()
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+@Composable
+private fun openUiSecondaryTextStyle(): TextStyle {
+    val base = MaterialTheme.typography.bodySmall
+    val scale = if (base.fontSize.value > 0f) base.fontSize.value / 12f else 1f
+    return base.copy(
+        fontSize = (13f * scale).sp,
+        lineHeight = (18f * scale).sp,
+    )
+}
 
 internal fun shouldRenderCartesianAxes(kinds: List<String>): Boolean =
     !(kinds.firstOrNull() == "pie" && kinds.size <= 1)
@@ -153,35 +224,78 @@ internal fun formatPieSliceReadout(
     return if (base.isBlank()) pctText else "$base ($pctText)"
 }
 
+internal fun openUiActionBlockReason(
+    treeState: String,
+    streaming: Boolean,
+    isHistoricalTurn: Boolean,
+    wsConnected: Boolean,
+    inFlightAction: Boolean,
+    node: OpenUiNode,
+): String? = when {
+    streaming || treeState.equals("streaming", ignoreCase = true) -> "正在生成中，请稍候"
+    isHistoricalTurn -> "历史对话中的交互已锁定"
+    !wsConnected -> "未连接服务器，无法发送"
+    inFlightAction -> "上一条操作正在发送，请稍候"
+    node.isHtmlSandbox() && !node.canSendSandboxAction() -> "该组件当前为只读"
+    node.type == "Actions" && !node.canSendAction() -> "该组件当前不可发送"
+    else -> null
+}
+
+internal fun openUiActionsAreChips(node: OpenUiNode, allItems: List<OpenUiActionItem>): Boolean {
+    if (allItems.isEmpty()) return false
+    return when (node.actionsVariant()) {
+        "quick_reply", "chips" -> true
+        "" -> allItems.all { item -> !item.label.contains('\n') && openUiDisplayUnits(item.label) <= 10 }
+        else -> false
+    }
+}
+
+private val webSurfaceTypes = setOf("Html", "WebWidget", "Svg")
+
 @Composable
-fun OpenUiTree(
+internal fun OpenUiTree(
     tree: OpenUiDelta,
     interactive: Boolean,
-    onAction: (widgetId: String, label: String) -> Unit,
+    onAction: (widgetId: String, label: String) -> Unit = { _, _ -> },
     selectedWidgetId: String? = null,
+    selectedWidgetIds: Map<String, String> = emptyMap(),
+    onNodeAction: (nodeId: String, widgetId: String, label: String) -> Unit = { _, widgetId, label ->
+        onAction(widgetId, label)
+    },
     imageHeaders: Map<String, String> = emptyMap(),
     imageBaseUrl: String = "",
     onNotice: (String) -> Unit = {},
     onChartApply: (widgetId: String, values: Map<String, String>, chart: OpenUiAction?) -> Boolean = { _, _, _ -> false },
     chartServerError: String? = null,
+    chartServerErrors: Map<String, String> = emptyMap(),
     active: Boolean = true,
     isHistoricalTurn: Boolean = false,
     inFlightAction: Boolean = false,
+    wsConnected: Boolean = true,
+    streaming: Boolean = false,
+    actionBlockReason: String? = null,
     readWidgetState: (widgetId: String) -> String? = { null },
-    writeWidgetState: (widgetId: String, stateJson: String) -> Unit = { _, _ -> },
+    writeWidgetState: (widgetId: String, stateJson: String) -> Boolean = { _, _ -> true },
     onStructuredAction: (OpenUiAction) -> Boolean = { false },
+    onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
+    session: OpenUiSession? = null,
+    messageId: String = "",
+    visible: (() -> Boolean)? = null,
 ) {
     if (tree.nodes.isEmpty()) return
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val ion = ionPalette(CloverTheme.isDark)
-    val canAct = interactive && tree.state != "streaming"
+    val isStreaming = streaming || tree.state.equals("streaming", ignoreCase = true)
+    val measureNodes = session != null && tree.nodes.count { it.type in webSurfaceTypes } > 1
+    val canAct = interactive && !isStreaming && wsConnected
     Column(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        if (tree.state == "streaming") {
+        if (shouldShowTreeStreamingLabel(isStreaming, tree.nodes)) {
             Text(
                 "生成中",
-                style = MaterialTheme.typography.labelSmall,
+                style = openUiSecondaryTextStyle(),
                 color = ion.text3,
             )
         }
@@ -189,35 +303,72 @@ fun OpenUiTree(
             if (index > 0) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(ion.line))
             }
-            key(tree.treeId, node.id) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    NodeHeading(node, ion)
+            val nodeKey = openUiNodeKey(tree.treeId, node.id)
+            val resolvedSelectedId = selectedWidgetIds[nodeKey] ?: selectedWidgetId
+            val resolvedChartError = chartServerErrors[nodeKey] ?: chartServerError
+            val resolvedBlockReason = actionBlockReason ?: openUiActionBlockReason(
+                treeState = tree.state,
+                streaming = isStreaming,
+                isHistoricalTurn = isHistoricalTurn,
+                wsConnected = wsConnected,
+                inFlightAction = inFlightAction,
+                node = node,
+            )
+            val entry = remember(session, messageId, tree.treeId, node) {
+                if (session == null || messageId.isBlank() || tree.treeId.isBlank() || node.id.isBlank()) null
+                else session.entry(OpenUiAddress(messageId, tree.treeId, node.id), node)
+            }
+            if (entry != null) SideEffect { entry.session.register(entry) }
+            // Let an already-rendered row rejoin even during a fling. New heavy content
+            // still waits for the settled visibility signal, including lazy prefetch.
+            val inViewport by remember(visible) { derivedStateOf { visible?.invoke() ?: true } }
+            key(session, messageId, tree.treeId, node.id, entry) {
+                // A single list item can itself contain many screens of WebWidgets.
+                val trackBounds = measureNodes && node.type in webSurfaceTypes
+                var onScreen by remember(trackBounds) { mutableStateOf(!trackBounds) }
+                val surfaceLive = lifecycle.isAtLeast(Lifecycle.State.STARTED) && onScreen &&
+                    if (visible != null && entry?.loaded == true) inViewport else active
+                Column(
+                    modifier = if (trackBounds) Modifier.onGloballyPositioned {
+                        onScreen = !it.boundsInWindow().isEmpty
+                    } else Modifier,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (shouldRenderOuterNodeHeading(node)) {
+                        NodeHeading(node, ion)
+                    }
                     val prompt = node.props.string("prompt") ?: node.props.string("question")
                     if (node.type == "Actions" && !prompt.isNullOrBlank() && prompt != node.heading()) {
-                        Text(prompt, color = ion.text3, style = MaterialTheme.typography.labelSmall)
+                        Text(prompt, color = ion.text3, style = openUiSecondaryTextStyle())
                     }
                     val actionsWaiting = tree.state == "waiting_input" && node.type == "Actions"
                     val body: @Composable () -> Unit = {
-                        OpenUiNodeView(
-                            treeId = tree.treeId,
-                            treeState = tree.state,
-                            node = node,
-                            interactive = canAct,
-                            selectedWidgetId = selectedWidgetId,
-                            onAction = onAction,
-                            imageHeaders = imageHeaders,
-                            imageBaseUrl = imageBaseUrl,
-                            ion = ion,
-                            onNotice = onNotice,
-                            onChartApply = onChartApply,
-                            chartServerError = chartServerError,
-                            active = active,
-                            isHistoricalTurn = isHistoricalTurn,
-                            inFlightAction = inFlightAction,
-                            readWidgetState = readWidgetState,
-                            writeWidgetState = writeWidgetState,
-                            onStructuredAction = onStructuredAction,
-                        )
+                        CompositionLocalProvider(LocalOpenUiEntry provides entry) {
+                            OpenUiNodeView(
+                                entry = entry,
+                                treeId = tree.treeId,
+                                treeState = tree.state,
+                                node = node,
+                                interactive = canAct,
+                                selectedWidgetId = resolvedSelectedId,
+                                onAction = { widgetId, label -> onNodeAction(node.id, widgetId, label) },
+                                imageHeaders = imageHeaders,
+                                imageBaseUrl = imageBaseUrl,
+                                ion = ion,
+                                onNotice = onNotice,
+                                onChartApply = onChartApply,
+                                chartServerError = resolvedChartError,
+                                active = surfaceLive,
+                                isHistoricalTurn = isHistoricalTurn,
+                                inFlightAction = inFlightAction,
+                                streaming = isStreaming,
+                                actionBlockReason = resolvedBlockReason,
+                                readWidgetState = readWidgetState,
+                                writeWidgetState = writeWidgetState,
+                                onStructuredAction = onStructuredAction,
+                                onOpenUiInvoke = onOpenUiInvoke,
+                            )
+                        }
                     }
                     if (actionsWaiting) {
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = 8.dp)) {
@@ -243,20 +394,21 @@ fun OpenUiTree(
 @Composable
 private fun NodeHeading(node: OpenUiNode, ion: IonPalette) {
     val title = node.heading()
-    val note = node.caption()
+    val note = if (node.type == "Image") null else node.caption()
     if (title == null && note == null) return
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (title != null) {
             Text(title, color = ion.text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
         }
         if (note != null) {
-            Text(note, color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text(note, color = ion.text3, style = openUiSecondaryTextStyle())
         }
     }
 }
 
 @Composable
 private fun OpenUiNodeView(
+    entry: OpenUiEntry?,
     treeId: String,
     treeState: String,
     node: OpenUiNode,
@@ -272,14 +424,27 @@ private fun OpenUiNodeView(
     active: Boolean = true,
     isHistoricalTurn: Boolean = false,
     inFlightAction: Boolean = false,
+    streaming: Boolean = false,
+    actionBlockReason: String? = null,
     readWidgetState: (widgetId: String) -> String? = { null },
-    writeWidgetState: (widgetId: String, stateJson: String) -> Unit = { _, _ -> },
+    writeWidgetState: (widgetId: String, stateJson: String) -> Boolean = { _, _ -> true },
     onStructuredAction: (OpenUiAction) -> Boolean = { false },
+    onOpenUiInvoke: ((OpenUiHostCall) -> Unit)? = null,
 ) {
     when (node.type) {
         "Table" -> OpenUiTable(node, ion)
         "List" -> OpenUiList(node, ion)
-        "Chart" -> OpenUiChart(node, ion, onNotice, onChartApply, chartServerError)
+        "Chart" -> OpenUiChart(
+            node = node,
+            ion = ion,
+            onNotice = onNotice,
+            onChartApply = onChartApply,
+            chartServerError = chartServerError,
+            interactive = interactive,
+            isHistoricalTurn = isHistoricalTurn,
+            inFlightAction = inFlightAction,
+            actionBlockReason = actionBlockReason,
+        )
         "Map" -> OpenUiMap(node, ion)
         "Citation" -> OpenUiCitation(node, ion)
         "Image" -> {
@@ -290,19 +455,39 @@ private fun OpenUiNodeView(
                 headers = imageHeaders,
                 baseUrl = imageBaseUrl,
             )
-            val credit = node.props.string("credit") ?: node.props.string("source")
-            if (alt.isNotBlank() || !credit.isNullOrBlank()) {
+            openUiImageFooterText(node)?.let { footer ->
                 Text(
-                    listOfNotNull(alt.takeIf { it.isNotBlank() }, credit).joinToString(" · "),
+                    footer,
                     color = ion.text3,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = openUiSecondaryTextStyle(),
                 )
             }
         }
         "Svg" -> {
             val markup = node.props.string("markup").orEmpty()
-            val svg = staticSvgDocument(markup)
-            if (svg != null) {
+            val configuration = LocalConfiguration.current
+            val viewport = configuration.screenHeightDp.toFloat()
+            val svgKey = remember(markup, configuration.screenWidthDp, configuration.screenHeightDp) {
+                LazyUiHeightCache.svgKey(
+                    source = markup,
+                    screenWidthDp = configuration.screenWidthDp,
+                    viewportDp = configuration.screenHeightDp,
+                    scope = "openui",
+                )
+            }
+            val cachedHeightDp = remember(svgKey, active) { LazyUiHeightCache.get(svgKey) }
+            val state = LocalOpenUiEntry.current?.native
+            var document by remember(state, markup) { mutableStateOf(state?.svg?.get()) }
+            var parsed by remember(state, markup) { mutableStateOf(document != null) }
+            LaunchedEffect(state, markup, active) {
+                if (active && !parsed) {
+                    document = withContext(Dispatchers.Default) { staticSvgDocument(markup) }
+                    state?.svg = document?.let { java.lang.ref.WeakReference(it) }
+                    parsed = true
+                }
+            }
+            val svg = document
+            if (svg != null || (!parsed && cachedHeightDp != null)) {
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -310,13 +495,37 @@ private fun OpenUiNodeView(
                         .background(ion.header)
                         .padding(8.dp),
                 ) {
-                    InlineSvgPreview(source = markup, svg = svg)
+                    if (svg != null && active) {
+                        InlineSvgPreview(source = markup, svg = svg, cacheScope = "openui", entry = entry)
+                    } else if (svg != null) {
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val widthDp = maxWidth.value.takeIf { it > 0f } ?: 320f
+                            val reservedDp = if (svg.frame != null) {
+                                svgCardHeight(svg.frame, widthDp, viewport)
+                            } else {
+                                cachedHeightDp
+                            }
+                            HeavyBlockPlaceholder(
+                                label = "示意图离屏，滚回来再画",
+                                reservedHeight = reservedDp?.dp,
+                            )
+                        }
+                    } else {
+                        HeavyBlockPlaceholder(
+                            label = if (active) "示意图加载中…" else "示意图离屏，滚回来再画",
+                            reservedHeight = cachedHeightDp?.dp,
+                        )
+                    }
                 }
             } else {
                 Text("示意图", color = ion.text2, style = MaterialTheme.typography.bodySmall)
             }
         }
-        "Markdown" -> MarkdownText(markdown = node.props.string("text").orEmpty(), color = ion.text)
+        "Markdown" -> MarkdownText(
+            markdown = node.props.string("text").orEmpty(),
+            color = ion.text,
+            active = active,
+        )
         "Actions" -> OpenUiActions(
             node = node,
             treeState = treeState,
@@ -328,10 +537,29 @@ private fun OpenUiNodeView(
             ion = ion,
         )
         "Html", "WebWidget" -> {
-            if (node.heading() != null || node.caption() != null) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(ion.line))
+            val canWrite = active && interactive && !isHistoricalTurn && !inFlightAction && node.canSendSandboxAction()
+            val gate = remember(treeId, node) { CardConfirmation() }
+            DisposableEffect(gate, canWrite) {
+                gate.active = canWrite
+                onDispose {
+                    gate.active = false
+                    gate.decide(false)
+                }
             }
+            // Function references to a local function may compare equal after the node changes.
+            // Hand both WebViews a new callback carrying the current node and confirmation gate.
+            val invokeHost: (String, String, (Result<String>) -> Unit) -> Unit =
+                remember(node, gate, onOpenUiInvoke) {
+                    { op, params, reply ->
+                        if (onOpenUiInvoke == null) {
+                            reply(Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
+                        } else {
+                            onOpenUiInvoke(OpenUiHostCall(node, op, params, gate::confirm, reply))
+                        }
+                    }
+                }
             OpenUiHtmlSandbox(
+                entry = entry,
                 treeId = treeId,
                 nodeId = node.id,
                 source = node.htmlSource(),
@@ -340,27 +568,81 @@ private fun OpenUiNodeView(
                 dataPatch = node.htmlDataPatch(),
                 initialState = node.htmlInitialState(),
                 allowExternalImages = node.htmlAllowExternalImages(),
-                canSendAction = interactive && !isHistoricalTurn && !inFlightAction && node.canSendSandboxAction(),
+                canSendAction = canWrite,
                 active = active,
+                streaming = streaming,
+                actionBlockReason = actionBlockReason,
                 headers = imageHeaders,
-                readWidgetState = readWidgetState,
-                writeWidgetState = writeWidgetState,
+                readWidgetState = { id -> readWidgetState(entry?.storageKey ?: id) },
+                writeWidgetState = { id, raw -> writeWidgetState(entry?.storageKey ?: id, raw) },
                 onStructuredAction = { action ->
-                    onStructuredAction(action.copy(treeId = treeId.ifBlank { action.treeId }))
+                    if (OpenUiHostRpcDispatcher.isDeterministicAction(action)) {
+                        if (onOpenUiInvoke == null || !canWrite || action.widgetId != node.id) {
+                            false
+                        } else {
+                            invokeHost(action.operation, OpenUiHostRpcDispatcher.actionParams(action).toString()) { result ->
+                                result.onFailure { onNotice(it.message ?: "操作失败") }
+                            }
+                            true
+                        }
+                    } else {
+                        onStructuredAction(action.copy(treeId = treeId.ifBlank { action.treeId }))
+                    }
                 },
                 onNotice = onNotice,
+                onOpenUiInvoke = invokeHost,
             )
+            gate.pending?.let { prompt ->
+                AlertDialog(
+                    onDismissRequest = { gate.decide(false) },
+                    title = { Text(prompt.title) },
+                    text = {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                            Text("卡片请求在已连接的电脑上执行以下操作。")
+                            Text(prompt.details, style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(enabled = canWrite, onClick = { gate.decide(true) }) { Text("确认执行") }
+                    },
+                    dismissButton = { TextButton(onClick = { gate.decide(false) }) { Text("取消") } },
+                )
+            }
         }
         else -> {}
+    }
+}
+
+private class CardConfirmation {
+    class Prompt(val title: String, val details: String, val result: CompletableDeferred<Boolean>)
+
+    var active = false
+    var pending by mutableStateOf<Prompt?>(null)
+        private set
+
+    suspend fun confirm(title: String, details: String): Boolean {
+        if (!active || pending != null) return false
+        val prompt = Prompt(title, details, CompletableDeferred())
+        pending = prompt
+        return try {
+            prompt.result.await() && active
+        } finally {
+            if (pending === prompt) pending = null
+        }
+    }
+
+    fun decide(approved: Boolean) {
+        pending?.result?.complete(approved && active)
     }
 }
 
 @Composable
 private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
     val columns = node.props.stringList("columns")
-    var expanded by remember(node.id) { mutableStateOf(false) }
-    var sortColumn by remember(node.id) { mutableStateOf(-1) }
-    var sortMode by remember(node.id) { mutableStateOf(OpenUiTableSortMode.None) }
+    val state = rememberOpenUiNativeState(node.id)
+    var expanded by state.expanded
+    var sortColumn by state.sortColumn
+    var sortMode by state.sortMode
     val (rawGrid, extra) = node.tableGrid(if (expanded) OpenUiTableExpandedRows else OpenUiTableCollapsedRows)
     val grid = openUiTableSort(rawGrid, headerRow = columns.isNotEmpty(), column = sortColumn, mode = sortMode)
     if (grid.isEmpty()) return
@@ -376,7 +658,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
     Box(
         Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+            .horizontalScroll(LocalOpenUiEntry.current?.native?.tableScroll ?: rememberScrollState()),
     ) {
         Column(Modifier.width(totalWidthDp)) {
             grid.forEachIndexed { row, cells ->
@@ -394,7 +676,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
                             cells.getOrNull(col).orEmpty() + mark,
                             color = if (header && sortColumn == col && sortMode != OpenUiTableSortMode.None) ion.clayEmphasis else if (header) ion.text3 else ion.text,
                             style = when {
-                                header -> MaterialTheme.typography.labelSmall
+                                header -> openUiSecondaryTextStyle()
                                 numeric[col] -> MaterialTheme.typography.bodySmall.tabularDigits()
                                 else -> MaterialTheme.typography.bodySmall
                             },
@@ -424,7 +706,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
                 Text(
                     "其余 $extra 行",
                     color = ion.clayEmphasis,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = openUiSecondaryTextStyle().copy(fontWeight = FontWeight.Medium),
                     modifier = Modifier
                         .padding(top = 12.dp)
                         .clickable { expanded = true },
@@ -433,7 +715,7 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
                 Text(
                     "仍有 $extra 行未显示",
                     color = ion.text3,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = openUiSecondaryTextStyle(),
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
@@ -443,8 +725,9 @@ private fun OpenUiTable(node: OpenUiNode, ion: IonPalette) {
 
 @Composable
 private fun OpenUiList(node: OpenUiNode, ion: IonPalette) {
-    var expanded by remember(node.id) { mutableStateOf(false) }
-    var openDetail by remember(node.id) { mutableStateOf(setOf<Int>()) }
+    val state = rememberOpenUiNativeState(node.id)
+    var expanded by state.expanded
+    var openDetail by state.openDetails
     val (items, extra) = node.listItems(if (expanded) OpenUiListExpandedItems else OpenUiListCollapsedItems)
     val details = node.props["items"]?.jsonArray.orEmpty()
     Column {
@@ -471,7 +754,7 @@ private fun OpenUiList(node: OpenUiNode, ion: IonPalette) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(item, color = ion.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     if (!detail.isNullOrBlank() && i in openDetail) {
-                        Text(detail, color = ion.text2, style = MaterialTheme.typography.labelSmall)
+                        Text(detail, color = ion.text2, style = openUiSecondaryTextStyle())
                     }
                 }
             }
@@ -480,13 +763,13 @@ private fun OpenUiList(node: OpenUiNode, ion: IonPalette) {
             Text(
                 "其余 $extra 项",
                 color = ion.clayEmphasis,
-                style = MaterialTheme.typography.labelMedium,
+                style = openUiSecondaryTextStyle().copy(fontWeight = FontWeight.Medium),
                 modifier = Modifier
                     .padding(top = 4.dp)
                     .clickable { expanded = true },
             )
         } else if (extra > 0) {
-            Text("仍有 $extra 项未显示", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text("仍有 $extra 项未显示", color = ion.text3, style = openUiSecondaryTextStyle())
         }
     }
 }
@@ -519,7 +802,7 @@ private fun OpenUiCitation(node: OpenUiNode, ion: IonPalette) {
         Text(
             line,
             color = ion.text2,
-            style = MaterialTheme.typography.labelSmall,
+            style = openUiSecondaryTextStyle(),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -548,26 +831,30 @@ private fun OpenUiChart(
     onNotice: (String) -> Unit,
     onChartApply: (widgetId: String, values: Map<String, String>, chart: OpenUiAction?) -> Boolean,
     chartServerError: String? = null,
+    interactive: Boolean = true,
+    isHistoricalTurn: Boolean = false,
+    inFlightAction: Boolean = false,
+    actionBlockReason: String? = null,
 ) {
     val rawSeries = node.chartSeries().filter { it.values.isNotEmpty() }
     val contract = node.chartContract()
+    val canMutate = interactive && !isHistoricalTurn && !inFlightAction
     var chartDraft by remember(node.id, contract?.dataVersion) {
         mutableStateOf<OpenUiChartDraft?>(null)
     }
     var chartPhase by remember(node.id, contract?.dataVersion) { mutableStateOf("complete") }
     var chartMessage by remember(node.id, contract?.dataVersion) { mutableStateOf("") }
-    val chartScreen = contract?.let { current ->
-        OpenUiChartScreen(
+    LaunchedEffect(contract, chartServerError) {
+        val current = contract ?: return@LaunchedEffect
+        val updated = OpenUiChartScreen(
             chart = current,
             draft = chartDraft,
             phase = chartPhase,
             message = chartMessage,
         ).onServerFrame(OpenUiDelta(treeId = "", state = "complete", nodes = listOf(node)), chartServerError)
-    }
-    if (chartScreen != null && (chartScreen.phase != chartPhase || chartScreen.message != chartMessage || chartScreen.draft != chartDraft)) {
-        chartPhase = chartScreen.phase
-        chartMessage = chartScreen.message
-        chartDraft = chartScreen.draft
+        chartPhase = updated.phase
+        chartMessage = updated.message
+        chartDraft = updated.draft
     }
     val unit = node.props.string("unit").orEmpty()
     val fullLabels = node.props.stringList("labels").ifEmpty { node.props.stringList("categories") }
@@ -575,15 +862,16 @@ private fun OpenUiChart(
     val sliceCount = rawSeries.firstOrNull()?.values?.size ?: 0
     val pieSum = rawSeries.firstOrNull()?.values?.sum() ?: 0f
     val resolvedKind = openUiChartKind(node.props.string("kind").orEmpty(), sliceCount, pieSum)
-    var chosenKind by remember(node.id) { mutableStateOf(resolvedKind) }
     val usable = rawSeries.any { ser -> ser.values.any { !it.isNaN() && it != 0f } }
     if (rawSeries.isEmpty() || pointCount == 0 || !usable) {
         Text("没有可显示的数据", color = ion.text2, style = MaterialTheme.typography.bodySmall)
         return
     }
     val range = node.chartRange()
-    var window by remember(node.id) { mutableStateOf(range?.value ?: pointCount.toFloat()) }
-    var brushOrigin by remember(node.id) { mutableStateOf<Int?>(null) }
+    val display = rememberOpenUiNativeState(node.id).chart(resolvedKind, range?.value ?: pointCount.toFloat())
+    var chosenKind by display.chosenKind
+    var window by display.window
+    var brushOrigin by display.brushOrigin
     val windowSize = window.toInt().coerceIn(1, pointCount)
     val tailStart = (brushOrigin ?: (pointCount - windowSize)).coerceIn(0, (pointCount - windowSize).coerceAtLeast(0))
     val cropped = rawSeries.map { ser ->
@@ -591,7 +879,7 @@ private fun OpenUiChart(
         ser.copy(values = values, xs = ser.xs.drop(tailStart).take(values.size))
     }
     val labels = List(windowSize) { i -> fullLabels.getOrElse(tailStart + i) { "" } }
-    var hidden by remember(node.id) { mutableStateOf(setOf<Int>()) }
+    var hidden by display.hidden
     val visible = cropped.mapIndexedNotNull { index, ser -> if (index in hidden) null else index to ser }
     val drawSliceCount = visible.firstOrNull()?.second?.values?.size ?: 0
     val drawPieSum = visible.firstOrNull()?.second?.values?.sum() ?: 0f
@@ -601,8 +889,9 @@ private fun OpenUiChart(
     val pieIsolated = drawKinds.size == 1 && drawKinds.first() == "pie" &&
         (chosenKind == "pie" || visible.any { it.second.kind == "pie" } || chosenKind == "mix")
     val cartesian = drawKinds.none { it == "pie" }
-    var readout by remember(node.id, windowSize, hidden, chosenKind) { mutableStateOf<String?>(null) }
-    var hit by remember(node.id, windowSize, hidden, chosenKind) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var readout by display.readout
+    var hit by display.hit
+    // Only a completed selection survives recycling, never a drag in progress.
     var brush by remember(node.id, windowSize, chosenKind) { mutableStateOf<Pair<Int, Int>?>(null) }
     val colors = ion.series
     Column(
@@ -612,8 +901,10 @@ private fun OpenUiChart(
             indication = null,
             onClick = {},
             onLongClick = {
-                if (contract != null && contract.fields.isNotEmpty()) {
+                if (canMutate && contract != null && contract.editable && contract.fields.isNotEmpty()) {
                     chartDraft = contract.draft(chartDraft?.fields.orEmpty())
+                } else if (!canMutate && contract != null && contract.editable && contract.fields.isNotEmpty()) {
+                    actionBlockReason?.let(onNotice)
                 }
             },
         ),
@@ -622,7 +913,7 @@ private fun OpenUiChart(
             Text(
                 if (chartPhase == "loading") "正在计算" else chartMessage,
                 color = if (chartPhase == "error") ion.clayEmphasis else ion.text2,
-                style = MaterialTheme.typography.labelSmall,
+                style = openUiSecondaryTextStyle(),
             )
         }
         chartDraft?.takeIf { contract != null && contract.fields.isNotEmpty() && chartPhase != "loading" }?.let { draft ->
@@ -631,9 +922,18 @@ private fun OpenUiChart(
                 fields = contract?.fields.orEmpty(),
                 draft = draft,
                 ion = ion,
+                canApply = canMutate,
+                errorMessage = if (chartPhase == "error") chartMessage else "",
                 onChange = { chartDraft = it },
                 onCancel = { chartDraft = null },
                 onApply = {
+                    if (!canMutate) {
+                        val reason = actionBlockReason ?: "当前不可提交"
+                        chartPhase = "error"
+                        chartMessage = reason
+                        onNotice(reason)
+                        return@ChartParameterDialog
+                    }
                     val sent = onChartApply(
                         node.id,
                         draft.applyValues(),
@@ -643,9 +943,10 @@ private fun OpenUiChart(
                         chartPhase = "loading"
                         chartMessage = ""
                     } else {
+                        val reason = actionBlockReason ?: "无法发给模型"
                         chartPhase = "error"
-                        chartMessage = "无法发给模型"
-                        onNotice("无法发给模型")
+                        chartMessage = reason
+                        onNotice(reason)
                     }
                 },
             )
@@ -655,7 +956,7 @@ private fun OpenUiChart(
                 Text(
                     readout.orEmpty(),
                     color = ion.clayEmphasis,
-                    style = MaterialTheme.typography.labelSmall.tabularDigits(),
+                    style = openUiSecondaryTextStyle().tabularDigits(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -663,7 +964,7 @@ private fun OpenUiChart(
                 Text(
                     "点击图表元素查看数值",
                     color = ion.text3,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = openUiSecondaryTextStyle(),
                     maxLines = 1,
                 )
             }
@@ -791,14 +1092,14 @@ private fun OpenUiChart(
             if (contract?.mode != "data") {
                 Text(
                     "应用这些参数",
-                    color = ion.text,
+                    color = if (canMutate) ion.text else ion.text3,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(ion.raised)
-                        .border(1.dp, ion.lineStrong, RoundedCornerShape(999.dp))
-                        .clickable {
+                        .border(1.dp, if (canMutate) ion.lineStrong else ion.line, RoundedCornerShape(999.dp))
+                        .clickable(enabled = canMutate) {
                             val values = openUiChartApplyValues(
                                 window = windowSize,
                                 kind = chosenKind,
@@ -817,7 +1118,7 @@ private fun OpenUiChart(
                                 )
                             }
                             val sent = onChartApply(node.id, values, chart)
-                            if (!sent) onNotice("无法发给模型")
+                            if (!sent) onNotice(actionBlockReason ?: "无法发给模型")
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
@@ -833,6 +1134,8 @@ private fun ChartParameterDialog(
     fields: List<com.luckyagent.android.data.openui.OpenUiChartField>,
     draft: OpenUiChartDraft,
     ion: IonPalette,
+    canApply: Boolean = true,
+    errorMessage: String = "",
     onChange: (OpenUiChartDraft) -> Unit,
     onCancel: () -> Unit,
     onApply: () -> Unit,
@@ -849,8 +1152,11 @@ private fun ChartParameterDialog(
             if (note.isNotBlank()) {
                 Text(note, color = ion.text2, style = MaterialTheme.typography.bodySmall)
             }
+            if (errorMessage.isNotBlank()) {
+                Text(errorMessage, color = ion.clayEmphasis, style = openUiSecondaryTextStyle())
+            }
             fields.forEach { field ->
-                Text(field.label, color = if (field.agentFilled) ion.clay else ion.text, style = MaterialTheme.typography.labelSmall)
+                Text(field.label, color = if (field.agentFilled) ion.clay else ion.text, style = openUiSecondaryTextStyle())
                 val options = field.optionsFor(field.type)
                 if (options.isEmpty()) {
                     Text(draft.fields[field.id].orEmpty().ifBlank { "未填" }, color = ion.text2, style = MaterialTheme.typography.bodySmall)
@@ -874,7 +1180,11 @@ private fun ChartParameterDialog(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("取消", color = ion.text2, modifier = Modifier.clickable(onClick = onCancel).padding(8.dp))
-                Text("应用", color = ion.clay, modifier = Modifier.clickable(onClick = onApply).padding(8.dp))
+                Text(
+                    "应用",
+                    color = if (canApply) ion.clay else ion.text3,
+                    modifier = Modifier.clickable(enabled = canApply, onClick = onApply).padding(8.dp),
+                )
             }
         }
     }
@@ -902,17 +1212,37 @@ private fun OpenUiChartCanvas(
 ) {
     val showAxes = shouldRenderCartesianAxes(kinds)
     val pie = !showAxes
-    val leftSeries = series.filterIndexed { i, _ -> kinds.getOrElse(i) { "bar" } != "pie" && series.getOrNull(i)?.yAxis != "right" }
-    val rightSeries = series.filterIndexed { i, _ -> kinds.getOrElse(i) { "bar" } != "pie" && series.getOrNull(i)?.yAxis == "right" }
-    val leftFinite = (if (rightSeries.isEmpty()) series else leftSeries.ifEmpty { series }).flatMap { it.values }.filter { !it.isNaN() }
-    val rightFinite = rightSeries.flatMap { it.values }.filter { !it.isNaN() }
-    val leftMax = (leftFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
-    val leftMin = (leftFinite.minOrNull() ?: 0f).coerceAtMost(0f)
-    val leftSpan = (leftMax - leftMin).let { if (it == 0f) 1f else it }
-    val rightMax = (rightFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
-    val rightMin = (rightFinite.minOrNull() ?: 0f).coerceAtMost(0f)
-    val rightSpan = (rightMax - rightMin).let { if (it == 0f) 1f else it }
-    val groups = series.maxOf { it.values.size }.coerceAtLeast(1)
+    val rightSeries = remember(series, kinds) {
+        series.filterIndexed { i, _ -> kinds.getOrElse(i) { "bar" } != "pie" && series.getOrNull(i)?.yAxis == "right" }
+    }
+    val leftScale = remember(series, kinds, rightSeries) {
+        val leftSeries = series.filterIndexed { i, _ -> kinds.getOrElse(i) { "bar" } != "pie" && series.getOrNull(i)?.yAxis != "right" }
+        val leftFinite = (if (rightSeries.isEmpty()) series else leftSeries.ifEmpty { series }).flatMap { it.values }.filter { !it.isNaN() }
+        val lMax = (leftFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
+        val lMin = (leftFinite.minOrNull() ?: 0f).coerceAtMost(0f)
+        val lSpan = (lMax - lMin).let { if (it == 0f) 1f else it }
+        Triple(lMin, lMax, lSpan)
+    }
+    val rightScale = remember(rightSeries) {
+        val rightFinite = rightSeries.flatMap { it.values }.filter { !it.isNaN() }
+        val rMax = (rightFinite.maxOrNull() ?: 0f).coerceAtLeast(0f)
+        val rMin = (rightFinite.minOrNull() ?: 0f).coerceAtMost(0f)
+        val rSpan = (rMax - rMin).let { if (it == 0f) 1f else it }
+        Triple(rMin, rMax, rSpan)
+    }
+    val (leftMin, leftMax, leftSpan) = leftScale
+    val (rightMin, rightMax, rightSpan) = rightScale
+    val groups = remember(series) { series.maxOf { it.values.size }.coerceAtLeast(1) }
+    val barIndexes = remember(kinds) { kinds.mapIndexedNotNull { i, kind -> if (kind == "bar") i else null } }
+    val scatterIndexes = remember(kinds) { kinds.mapIndexedNotNull { i, kind -> if (kind == "scatter") i else null } }
+    val pathIndexes = remember(kinds) { kinds.mapIndexedNotNull { i, kind -> if (kind == "line" || kind == "area") i else null } }
+    val density = LocalDensity.current
+    val crosshairDash = remember(density) {
+        val segment = with(density) { 4.dp.toPx() }
+        PathEffect.dashPathEffect(floatArrayOf(segment, segment))
+    }
+    val chartLinePaths = remember(pathIndexes.size) { List(pathIndexes.size) { Path() } }
+    val chartFillPaths = remember(pathIndexes.size) { List(pathIndexes.size) { Path().apply { fillType = PathFillType.NonZero } } }
     val colors = ion.series
     val mid = leftMin + leftSpan / 2f
     Row(Modifier.fillMaxWidth().height(148.dp)) {
@@ -1081,7 +1411,6 @@ private fun OpenUiChartCanvas(
                     start += sweep
                 }
             } else {
-                val barIndexes = kinds.mapIndexedNotNull { i, kind -> if (kind == "bar") i else null }
                 val slot = w / groups
                 val inner = slot * 0.72f
                 val gap = 2.dp.toPx()
@@ -1101,7 +1430,6 @@ private fun OpenUiChartCanvas(
                         drawRoundRect(if (marked) ion.clayEmphasis else colorAt(s), Offset(x, top), Size(barW, bh), radius)
                     }
                 }
-                val scatterIndexes = kinds.mapIndexedNotNull { i, kind -> if (kind == "scatter") i else null }
                 if (scatterIndexes.isNotEmpty()) {
                     val finiteX = scatterIndexes.flatMap { s ->
                         val ser = series.getOrNull(s) ?: return@flatMap emptyList()
@@ -1127,15 +1455,14 @@ private fun OpenUiChartCanvas(
                         }
                     }
                 }
-                val pathIndexes = kinds.mapIndexedNotNull { i, kind -> if (kind == "line" || kind == "area") i else null }
                 val denom = (groups - 1).coerceAtLeast(1)
-                pathIndexes.forEach { s ->
-                    val ser = series.getOrNull(s) ?: return@forEach
+                pathIndexes.forEachIndexed { pathSlot, s ->
+                    val ser = series.getOrNull(s) ?: return@forEachIndexed
                     val kind = kinds.getOrElse(s) { "line" }
                     val (sMin, _, sSpan) = scaleOf(s)
                     val sZero = originY - ((0f - sMin) / sSpan) * h
-                    val path = Path()
-                    val fill = Path().apply { fillType = PathFillType.NonZero }
+                    val path = chartLinePaths[pathSlot].apply { reset() }
+                    val fill = chartFillPaths[pathSlot].apply { reset() }
                     ser.values.forEachIndexed { i, v ->
                         val value = if (v.isNaN()) sMin else v
                         val x = originX + w * i / denom
@@ -1194,7 +1521,7 @@ private fun OpenUiChartCanvas(
                         Offset(x, pad),
                         Offset(x, originY),
                         strokeWidth = 1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
+                        pathEffect = crosshairDash,
                     )
                 }
             }
@@ -1268,8 +1595,9 @@ private fun OpenUiMap(node: OpenUiNode, ion: IonPalette) {
         Text("地图", color = ion.text2, style = MaterialTheme.typography.bodySmall)
         return
     }
-    var selected by remember(node.id) { mutableStateOf<Int?>(null) }
-    var expanded by remember(node.id) { mutableStateOf(false) }
+    val state = rememberOpenUiNativeState(node.id)
+    var selected by state.selectedPoint
+    var expanded by state.expanded
     val located = points.mapIndexedNotNull { index, point ->
         if (point.lat != null && point.lng != null) index to point else null
     }
@@ -1375,11 +1703,11 @@ private fun OpenUiMap(node: OpenUiNode, ion: IonPalette) {
                 }
             }
             }
-            Text("© OpenStreetMap", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text("© OpenStreetMap", color = ion.text3, style = openUiSecondaryTextStyle())
             Text(
                 "${located.size} 个点 · ${formatCoord(minLat)}–${formatCoord(maxLat)}",
                 color = ion.text3,
-                style = MaterialTheme.typography.labelSmall,
+                style = openUiSecondaryTextStyle(),
             )
         }
         val handler = LocalUriHandler.current
@@ -1403,11 +1731,11 @@ private fun OpenUiMap(node: OpenUiNode, ion: IonPalette) {
             Text(
                 "其余 $extra 个点",
                 color = ion.clayEmphasis,
-                style = MaterialTheme.typography.labelMedium,
+                style = openUiSecondaryTextStyle().copy(fontWeight = FontWeight.Medium),
                 modifier = Modifier.clickable { expanded = true },
             )
         } else if (extra > 0) {
-            Text("仍有 $extra 个点未显示", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text("仍有 $extra 个点未显示", color = ion.text3, style = openUiSecondaryTextStyle())
         }
     }
 }
@@ -1424,8 +1752,8 @@ private fun OpenUiActions(
     onAction: (String, String) -> Unit,
     ion: IonPalette,
 ) {
-    var expanded by remember(node.id) { mutableStateOf(false) }
-    val allItems = node.props["items"]?.jsonArray.orEmpty()
+    var expanded by rememberOpenUiNativeState(node.id).expanded
+    val allItems = node.actionItems()
     val (items, extra) = openUiActionItems(allItems, if (expanded) OpenUiActionExpandedItems else OpenUiActionCollapsedItems)
     val isQuickReply = node.actionsVariant() == "quick_reply"
     val effectiveSelectedId = selectedWidgetId ?: node.actionsPreselectedId()
@@ -1439,93 +1767,109 @@ private fun OpenUiActions(
             singleUse = singleUse,
             inFlight = inFlightAction,
         )
-    val chips = items.isNotEmpty() && (isQuickReply || items.all { el ->
-        val obj = runCatching { el.jsonObject }.getOrNull()
-        val label = obj?.get("label")?.jsonPrimitive?.content ?: obj?.get("id")?.jsonPrimitive?.content ?: node.id
-        !label.contains('\n') && openUiDisplayUnits(label) <= 10
-    })
+    val chips = openUiActionsAreChips(node, allItems)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (chips) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items.forEach { el ->
-                    val obj = runCatching { el.jsonObject }.getOrNull()
-                    val id = obj?.get("id")?.jsonPrimitive?.content ?: node.id
-                    val label = obj?.get("label")?.jsonPrimitive?.content ?: id
-                    val selected = effectiveSelectedId == id
+                items.forEach { item ->
+                    val isSelected = effectiveSelectedId == item.id
                     val borderColor = when {
-                        selected -> ion.clay
+                        isSelected -> ion.clay
                         !canSend -> ion.line
                         isQuickReply -> ion.clay.copy(alpha = 0.45f)
                         else -> ion.lineStrong
                     }
                     val container = when {
-                        selected -> ion.clay
+                        isSelected -> ion.clay
                         isQuickReply -> ion.header
                         else -> ion.raised
                     }
                     Button(
-                        onClick = { if (canSend) onAction(id, label) },
+                        onClick = { if (canSend) onAction(item.id, item.label) },
                         enabled = canSend,
-                        modifier = Modifier.heightIn(min = 32.dp),
-                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.heightIn(min = 32.dp).semantics { selected = isSelected },
+                        shape = RoundedCornerShape(CloverRadii.Pill),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = container,
-                            contentColor = if (selected) ion.onClay else ion.text,
-                            disabledContainerColor = if (selected) ion.clay else container,
-                            disabledContentColor = if (selected) ion.onClay else ion.text3,
+                            contentColor = if (isSelected) ion.onClay else ion.text,
+                            disabledContainerColor = if (isSelected) ion.clay else container,
+                            disabledContentColor = if (isSelected) ion.onClay else ion.text3,
                         ),
                         border = BorderStroke(1.dp, borderColor),
                     ) {
-                        Text(
-                            if (selected) "✓ $label" else label,
-                            style = if (isQuickReply) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (isSelected) Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                item.label,
+                                style = if (isQuickReply) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (inFlightAction && isSelected) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.5.dp,
+                                    color = ion.onClay,
+                                )
+                            }
+                        }
                     }
                 }
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items.forEach { el ->
-                    val obj = runCatching { el.jsonObject }.getOrNull()
-                    val id = obj?.get("id")?.jsonPrimitive?.content ?: node.id
-                    val label = obj?.get("label")?.jsonPrimitive?.content ?: id
-                    val hint = obj?.string("description") ?: obj?.string("detail")
-                    val selected = effectiveSelectedId == id
+                items.forEach { item ->
+                    val isSelected = effectiveSelectedId == item.id
                     Button(
-                        onClick = { if (canSend) onAction(id, label) },
+                        onClick = { if (canSend) onAction(item.id, item.label) },
                         enabled = canSend,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().semantics { selected = isSelected },
+                        shape = RoundedCornerShape(CloverRadii.Nested),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selected) ion.clay else ion.raised,
-                            contentColor = if (selected) ion.onClay else ion.text,
-                            disabledContainerColor = if (selected) ion.clay else ion.raised,
-                            disabledContentColor = if (selected) ion.onClay else ion.text3,
+                            containerColor = if (isSelected) ion.clay else ion.raised,
+                            contentColor = if (isSelected) ion.onClay else ion.text,
+                            disabledContainerColor = if (isSelected) ion.clay else ion.raised,
+                            disabledContentColor = if (isSelected) ion.onClay else ion.text3,
                         ),
-                        border = if (selected) BorderStroke(1.dp, ion.clay) else BorderStroke(1.dp, if (canSend) ion.lineStrong else ion.line),
+                        border = if (isSelected) BorderStroke(1.dp, ion.clay) else BorderStroke(1.dp, if (canSend) ion.lineStrong else ion.line),
                     ) {
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
-                            Text(
-                                if (selected) "✓ $label" else label,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Start,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!hint.isNullOrBlank()) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (isSelected) Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
                                 Text(
-                                    hint,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    item.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
                                     textAlign = TextAlign.Start,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    color = if (selected) ion.onClay.copy(alpha = 0.82f) else ion.text3,
+                                )
+                                if (item.hint.isNotBlank()) {
+                                    Text(
+                                        item.hint,
+                                        style = openUiSecondaryTextStyle(),
+                                        textAlign = TextAlign.Start,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (isSelected) ion.onClay.copy(alpha = 0.82f) else ion.text3,
+                                    )
+                                }
+                            }
+                            if (inFlightAction && isSelected) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = ion.onClay,
                                 )
                             }
                         }
@@ -1533,17 +1877,30 @@ private fun OpenUiActions(
                 }
             }
         }
+        if (inFlightAction && items.none { it.id == effectiveSelectedId }) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.5.dp,
+                    color = ion.text3,
+                )
+                Text("发送中…", color = ion.text3, style = openUiSecondaryTextStyle())
+            }
+        }
         if (extra > 0 && !expanded) {
             Text(
                 "其余 $extra 项",
                 color = ion.clayEmphasis,
-                style = MaterialTheme.typography.labelMedium,
+                style = openUiSecondaryTextStyle().copy(fontWeight = FontWeight.Medium),
                 modifier = Modifier
                     .padding(top = 4.dp)
                     .clickable { expanded = true },
             )
         } else if (extra > 0) {
-            Text("仍有 $extra 项未显示", color = ion.text3, style = MaterialTheme.typography.labelSmall)
+            Text("仍有 $extra 项未显示", color = ion.text3, style = openUiSecondaryTextStyle())
         }
     }
 }

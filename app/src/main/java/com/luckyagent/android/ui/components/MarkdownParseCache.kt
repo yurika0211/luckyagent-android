@@ -65,6 +65,13 @@ internal object MarkdownParseCache {
         true,
     )
 
+    fun peek(source: String, streaming: Boolean = false): ParsedMarkdown? {
+        val key = Key(source.hashCode(), source.length, streaming)
+        synchronized(entries) {
+            return entries[key]?.takeIf { it.source == source }?.parsed
+        }
+    }
+
     fun getOrParse(
         source: String,
         streaming: Boolean,

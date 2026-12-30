@@ -56,7 +56,10 @@ internal fun isTerminalAgentEvent(envelope: WsEnvelope): Boolean {
         "stream_end", "assistant_message", "final", "done", "chat_done", "message",
         "cancel", "cancelled", "error",
         -> true
-        "status", "info" -> envelope.data.stateField()?.lowercase() == "idle"
+        "status", "info" -> when (envelope.data.stateField()?.lowercase()) {
+            "idle", "cancelled" -> true
+            else -> false
+        }
         else -> false
     }
 }

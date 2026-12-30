@@ -24,10 +24,10 @@ fun paintedChatRows(
     readMessageId: String?,
 ): List<TimelineRow> {
     val base = withUnreadSeparator(messageIds, readMessageId)
-    val marks = dateRows(messageIds, days)
+    val marks = dateRows(messageIds, days).associateBy { it.beforeMessageId }
     return buildList {
         base.forEach { row ->
-            marks.firstOrNull { it.beforeMessageId == row.key }?.let { mark ->
+            marks[row.key]?.let { mark ->
                 add(DateSeparatorRow(mark.key, mark.label))
             }
             add(row)

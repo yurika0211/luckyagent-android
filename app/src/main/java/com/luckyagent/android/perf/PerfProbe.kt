@@ -10,18 +10,19 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class PerfProbe(
     var enabled: Boolean = false,
-    private val clock: PerfClock = PerfClock.system,
-    private val memory: MemoryProbe = MemoryProbe.runtime,
+    @PublishedApi internal val clock: PerfClock = PerfClock.system,
+    @PublishedApi internal val memory: MemoryProbe = MemoryProbe.runtime,
     private val capacity: Int = DEFAULT_CAPACITY,
 ) {
     private val samples = ArrayDeque<PerfSample>(capacity)
     private val counters = ConcurrentHashMap<String, AtomicLong>()
+    @PublishedApi internal val stackSampleCounter = AtomicLong()
 
     /** Set only while an opted-in diagnostic capture is active. */
     @Volatile
     var sink: ((PerfSample) -> Unit)? = null
 
-    fun <T> measure(
+    inline fun <T> measure(
         section: String,
         variant: PerfVariant = PerfVariant.TREATMENT,
         inputUnits: Int = 0,
@@ -31,7 +32,11 @@ class PerfProbe(
         if (!enabled) return block()
         val before = memory.sample()
         val started = clock.nanos()
-        val stack = StackSampler.capture(skip = 1)
+        // Keep timing for every span. A diagnostic upload only needs a sample
+        // of full thread stacks, which are much more expensive than the timer.
+        val stack = if (sink == null || stackSampleCounter.getAndIncrement() % 16L == 0L) {
+            StackSampler.capture(skip = 1)
+        } else UNSAMPLED_STACK
         try {
             return block()
         } finally {
@@ -75,9 +80,9 @@ class PerfProbe(
                 section = section,
                 variant = variant,
                 elapsedNanos = elapsedNanos.coerceAtLeast(0L),
-                memoryBefore = MemorySample(0L, 0L, 0L),
-                memoryAfter = MemorySample(0L, 0L, 0L),
-                stack = StackSnapshot("aggregated", emptyList()),
+                memoryBefore = EMPTY_MEMORY_SAMPLE,
+                memoryAfter = EMPTY_MEMORY_SAMPLE,
+                stack = EMPTY_STACK,
                 inputUnits = inputUnits,
                 attributes = attributes,
             ),
@@ -96,10 +101,14 @@ class PerfProbe(
     fun clear() {
         synchronized(samples) { samples.clear() }
         counters.clear()
+        stackSampleCounter.set(0L)
     }
 
     companion object {
         const val DEFAULT_CAPACITY = 256
+        private val EMPTY_MEMORY_SAMPLE = MemorySample(0L, 0L, 0L)
+        private val EMPTY_STACK = StackSnapshot("aggregated", emptyList())
+        @PublishedApi internal val UNSAMPLED_STACK = StackSnapshot("unsampled", emptyList())
 
         val shared = PerfProbe(enabled = false)
     }

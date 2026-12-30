@@ -8,6 +8,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -743,5 +744,101 @@ class OpenUiCatalogTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun nodeKeyDataPatchShadowingAndActionItemsHandleNullsAndFallbacks() {
+        assertNotEquals(openUiNodeKey("t1", "n1"), openUiNodeKey("t1", "n2"))
+        assertNotEquals(openUiNodeKey("a:b", "c"), openUiNodeKey("a", "b:c"))
+
+        val shadowedNode = OpenUiNode(
+            id = "w1",
+            type = "WebWidget",
+            props = Json.parseToJsonElement(
+                """{"data_patch":null,"dataPatch":null,"data":{"step":9},"initial_state":null,"initialState":{"draft":"hi"}}""",
+            ).jsonObject,
+        )
+        assertEquals("9", shadowedNode.htmlDataPatch()?.jsonObject?.get("step")?.toString())
+        assertEquals("\"hi\"", shadowedNode.htmlInitialState()?.jsonObject?.get("draft")?.toString())
+
+        val base = OpenUiDelta(
+            treeId = "t_alias",
+            state = "waiting_input",
+            nodes = listOf(
+                OpenUiNode(
+                    id = "w1",
+                    type = "WebWidget",
+                    props = Json.parseToJsonElement("""{"html":"<p>hi</p>","data_patch":{"step":1}}""").jsonObject,
+                ),
+            ),
+        )
+        val patchWithCamel = OpenUiDelta(
+            treeId = "t_alias",
+            state = "complete",
+            patch = true,
+            nodes = listOf(
+                OpenUiNode(
+                    id = "w1",
+                    type = "WebWidget",
+                    props = Json.parseToJsonElement("""{"data_patch":null,"dataPatch":{"step":2}}""").jsonObject,
+                ),
+            ),
+        )
+        val merged = base.mergePatch(patchWithCamel)
+        assertEquals("2", merged.nodes.single().htmlDataPatch()?.jsonObject?.get("step")?.toString())
+        assertFalse(merged.nodes.single().props.containsKey("data_patch"))
+
+        val actionsNode = OpenUiNode(
+            id = "act",
+            type = "Actions",
+            props = Json.parseToJsonElement(
+                """{"items":[{"id":null,"label":"第一项","description":{"bad":1}},{"label":"第二项","selected":true},{"id":""},42,null]}""",
+            ).jsonObject,
+        )
+        val parsedActions = actionsNode.actionItems()
+        assertEquals(
+            listOf(
+                OpenUiActionItem(id = "act:0", label = "第一项", hint = "", selected = false),
+                OpenUiActionItem(id = "act:1", label = "第二项", hint = "", selected = true),
+            ),
+            parsedActions,
+        )
+        assertEquals("act:1", actionsNode.actionsPreselectedId())
+    }
+
+    @Test
+    fun htmlSourceInitialStateAndAllowActionsSupportAllAliases() {
+        val fromSource = OpenUiNode(
+            id = "h1",
+            type = "Html",
+            props = Json.parseToJsonElement("""{"source":"<p>src</p>","state":{"tab":2},"allowActions":false}""").jsonObject,
+        )
+        assertEquals("<p>src</p>", fromSource.htmlSource())
+        assertEquals("2", fromSource.htmlInitialState()?.jsonObject?.get("tab")?.toString())
+        assertFalse(fromSource.htmlAllowActions())
+        assertFalse(fromSource.canSendSandboxAction())
+        assertFalse(fromSource.htmlAllowExternalImages())
+
+        val fromContent = OpenUiNode(
+            id = "h2",
+            type = "WebWidget",
+            props = Json.parseToJsonElement("""{"content":"<div>cnt</div>","allow_external_images":"false"}""").jsonObject,
+        )
+        assertEquals("<div>cnt</div>", fromContent.htmlSource())
+        assertTrue(fromContent.htmlAllowActions())
+        assertTrue(fromContent.canSendSandboxAction())
+        assertFalse(fromContent.htmlAllowExternalImages())
+
+        val parsedCamelAction = parseWebWidgetAction(
+            rawJson = """{"widgetId":"w_camel","actionId":"act-camel","operation":"switchModel","values":{"kind":"chat"},"payload":{"model":"gpt-5","provider":"openai"}}""",
+            treeId = "t_camel",
+            defaultWidgetId = "fallback",
+        )
+        assertNotNull(parsedCamelAction)
+        assertEquals("w_camel", parsedCamelAction?.widgetId)
+        assertEquals("act-camel", parsedCamelAction?.actionId)
+        assertEquals("switchModel", parsedCamelAction?.operation)
+        assertEquals(mapOf("kind" to "chat"), parsedCamelAction?.values)
+        assertEquals("\"gpt-5\"", parsedCamelAction?.payload?.jsonObject?.get("model")?.toString())
     }
 }

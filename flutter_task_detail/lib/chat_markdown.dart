@@ -1,6 +1,8 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
+
 /// Local formatting for the chat timeline. The full reader handles tables,
 /// formulas, diagrams, interactive cards and media actions.
 ///
@@ -34,9 +36,10 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
   String? _source;
   TextStyle? _style;
   ColorScheme? _colors;
+  CloverTones? _tones;
   List<Widget>? _blocks;
 
-  List<InlineSpan> _spans(String text) {
+  List<InlineSpan> _spans(String text, CloverProse prose) {
     final parts = <InlineSpan>[];
     var previous = 0;
     for (final match in _inline.allMatches(text)) {
@@ -46,7 +49,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
         text: code ?? match[2],
         style: code == null
             ? const TextStyle(fontWeight: FontWeight.w700)
-            : const TextStyle(fontFamily: 'monospace'),
+            : prose.code,
       ));
       previous = match.end;
     }
@@ -54,13 +57,16 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
     return parts;
   }
 
-  List<Widget> _parse(String body, TextStyle style, ColorScheme colors) {
+  List<Widget> _parse(String body, TextStyle style, ColorScheme colors,
+      CloverAppearance appearance) {
     ChatMarkdown.parseCount++;
     if (_htmlBlock.hasMatch(body)) {
       return <Widget>[
         Text('HTML 内容', style: style.copyWith(color: colors.onSurfaceVariant)),
       ];
     }
+    final prose = appearance.prose;
+    final tones = appearance.tones;
     final blocks = <Widget>[];
     final lines = body.split('\n');
     final paragraph = <String>[];
@@ -68,7 +74,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
     var inCode = false;
 
     Widget line(String text, [TextStyle? extra]) => Text.rich(
-          TextSpan(children: _spans(text)),
+          TextSpan(children: _spans(text, prose)),
           style: style.merge(extra),
         );
     void flushParagraph() {
@@ -83,11 +89,13 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
         width: double.infinity,
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: colors.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(8),
+          color: tones.codeBg,
+          border:
+              Border.all(color: tones.codeBorder, width: CloverRadii.hairline),
+          borderRadius: BorderRadius.circular(CloverRadii.chip),
         ),
         child: Text(code.join('\n'),
-            style: style.copyWith(fontFamily: 'monospace', fontSize: 13)),
+            style: prose.code.copyWith(color: tones.codeFg)),
       ));
       code.clear();
     }
@@ -104,13 +112,7 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
         flushParagraph();
       } else if (_heading.firstMatch(text) case final heading?) {
         flushParagraph();
-        blocks.add(line(
-            heading[2]!,
-            TextStyle(
-              fontSize:
-                  (style.fontSize ?? 16) + (heading[1]!.length <= 2 ? 3 : 1),
-              fontWeight: FontWeight.w700,
-            )));
+        blocks.add(line(heading[2]!, prose.heading(heading[1]!.length)));
       } else if (_bullet.firstMatch(text) case final bullet?) {
         flushParagraph();
         blocks.add(line('• ${bullet[1]}'));
@@ -130,14 +132,18 @@ class _ChatMarkdownState extends State<ChatMarkdown> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final appearance = CloverAppearance.of(context);
+    final style = widget.style.copyWith(fontFamily: appearance.prose.family);
     if (_blocks == null ||
         _source != widget.body ||
-        _style != widget.style ||
-        _colors != colors) {
-      _blocks = _parse(widget.body, widget.style, colors);
+        _style != style ||
+        _colors != colors ||
+        _tones != appearance.tones) {
+      _blocks = _parse(widget.body, style, colors, appearance);
       _source = widget.body;
-      _style = widget.style;
+      _style = style;
       _colors = colors;
+      _tones = appearance.tones;
     }
     return Column(
       mainAxisSize: MainAxisSize.min,

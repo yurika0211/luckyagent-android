@@ -2,6 +2,8 @@ package com.luckyagent.android.data.api
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,9 +22,14 @@ class CronModelsTest {
             ),
         )
 
-        assertTrue(encoded.contains("\"schedule\":\"每天 09:00\""))
-        assertTrue(encoded.contains("\"session_id\":\"session-1\""))
-        assertTrue(encoded.contains("\"platform\":\"android\""))
+        val wire = json.parseToJsonElement(encoded).jsonObject
+        // Check the actual POST body. Decoding as CronCreateRequest would restore
+        // its Kotlin default and mask a missing field on the wire.
+        assertEquals("agent", wire.getValue("mode").jsonPrimitive.content)
+        assertEquals("每天 09:00", wire.getValue("schedule").jsonPrimitive.content)
+        val metadata = wire.getValue("metadata").jsonObject
+        assertEquals("session-1", metadata.getValue("session_id").jsonPrimitive.content)
+        assertEquals("android", metadata.getValue("platform").jsonPrimitive.content)
         assertEquals("pause", json.decodeFromString(CronActionRequest.serializer(), "{\"action\":\"pause\"}").action)
     }
 

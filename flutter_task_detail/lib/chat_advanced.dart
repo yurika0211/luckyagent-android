@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'dart:async';
 import 'package:flutter/gestures.dart';
 
+import 'appearance.dart';
 import 'chat_markdown.dart';
 import 'workspace_ui.dart';
 
@@ -80,7 +81,7 @@ class _FlutterChatChromeState extends State<FlutterChatChrome> {
     final data = widget.data;
     final search = data['search'] as Map? ?? const {};
     final colors = Theme.of(context).colorScheme;
-    final chrome = const Color(0xfff7f8ef).withValues(
+    final chrome = colors.surfaceContainerLow.withValues(
         alpha: ((data['opacity'] as num? ?? 100) / 100).clamp(0.0, 1.0));
     return Container(
       color: chrome,
@@ -552,7 +553,8 @@ class ChatDetailReading extends StatelessWidget {
             onPressed:
                 page > 0 ? () => action('detailPage', '${page - 1}') : null,
           ),
-          Text('${page + 1} / $pages'),
+          Text('${page + 1} / $pages',
+              style: cloverNumeric(Theme.of(context).textTheme.bodyMedium)),
           IconButton(
             tooltip: '下一页正文',
             icon: const Icon(Icons.chevron_right),
@@ -571,11 +573,11 @@ class ChatDetailReading extends StatelessWidget {
                   data.isEmpty || data['loading'] == true ? '正在读取正文…' : '没有正文')
             else if (code)
               SelectableText(body,
-                  style: const TextStyle(fontFamily: 'monospace'))
+                  style: CloverAppearance.of(context).prose.code)
             else
               SelectionArea(
                 child: ChatMarkdown(body,
-                    style: Theme.of(context).textTheme.bodyLarge!),
+                    style: CloverAppearance.of(context).prose.body),
               ),
           ],
         ),

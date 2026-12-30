@@ -16,9 +16,10 @@ class SectionCard extends StatelessWidget {
                 : 1),
         elevation: 0,
         shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(CloverRadii.card),
             side: BorderSide(
-                color: Theme.of(context).colorScheme.outlineVariant)),
+                color: Theme.of(context).colorScheme.outlineVariant,
+                width: CloverRadii.hairline)),
         clipBehavior: Clip.antiAlias,
         child: Padding(
             padding: const EdgeInsets.all(14),
@@ -138,14 +139,15 @@ class StatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         decoration: BoxDecoration(
-            color: const Color(0xffedf4e8),
-            borderRadius: BorderRadius.circular(12)),
+            color: Theme.of(context).colorScheme.primaryContainer,
+            borderRadius: BorderRadius.circular(CloverRadii.chip)),
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         child: Text(label,
-            style: Theme.of(context)
+            style: cloverNumeric(Theme.of(context)
                 .textTheme
                 .labelMedium
-                ?.copyWith(color: const Color(0xff325b30))),
+                ?.copyWith(
+                    color: Theme.of(context).colorScheme.onPrimaryContainer))),
       );
 }
 
@@ -222,7 +224,8 @@ class _SearchFieldState extends State<SearchField> {
           filled: true,
           fillColor: Theme.of(context).colorScheme.surface,
           isDense: true,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+          border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(CloverRadii.nested)),
           suffixIcon: ValueListenableBuilder(
               valueListenable: controller,
               builder: (context, value, _) => value.text.isEmpty

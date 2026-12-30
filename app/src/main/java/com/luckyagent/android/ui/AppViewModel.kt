@@ -16,9 +16,13 @@ import kotlinx.coroutines.withContext
 import com.luckyagent.android.data.AppContainer
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiDelta
+import com.luckyagent.android.data.openui.OpenUiHostBackend
+import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
 import com.luckyagent.android.data.openui.asOpenUiDelta
 import com.luckyagent.android.data.openui.chartApplyErrorFor
 import com.luckyagent.android.data.openui.mergePatch
+import com.luckyagent.android.data.openui.openUiNodeKey
+import com.luckyagent.android.data.openui.openUiNodeKeyMatchesTree
 import com.luckyagent.android.data.notification.CronPopup
 import com.luckyagent.android.data.notification.RuntimeNoticeKind
 import com.luckyagent.android.data.notification.RuntimeNoticePolicy
@@ -27,6 +31,7 @@ import com.luckyagent.android.data.notification.cronUsesDurableDelivery
 import com.luckyagent.android.data.api.MemoryEntry
 import com.luckyagent.android.data.cache.CachedOutboundMessage
 import com.luckyagent.android.data.cache.HistorySync
+import com.luckyagent.android.data.cache.CachedSessionMeta
 import com.luckyagent.android.data.cache.LatestMerge
 import com.luckyagent.android.data.cache.MessagePage
 import com.luckyagent.android.data.cache.SessionCachePolicy
@@ -37,6 +42,12 @@ import com.luckyagent.android.data.cache.olderHistoryOffset
 import com.luckyagent.android.data.cache.olderPageEnd
 import com.luckyagent.android.data.cache.prependOlderPage
 import com.luckyagent.android.data.cache.withContentTruncation
+import com.luckyagent.android.data.api.AttachmentDownload
+import com.luckyagent.android.data.api.CompactSessionResult
+import com.luckyagent.android.data.api.DeliverableEntry
+import com.luckyagent.android.data.api.DeliverableLinkResponse
+import com.luckyagent.android.data.api.DeliverableLinkSummary
+import com.luckyagent.android.data.api.LuckyAgentApi
 import com.luckyagent.android.data.api.MediaAttachment
 import com.luckyagent.android.data.media.ChatImageUpload
 import com.luckyagent.android.data.api.ModelRef
@@ -84,6 +95,8 @@ import com.luckyagent.android.data.api.TaskOrigin
 import com.luckyagent.android.data.api.TaskSummary
 import com.luckyagent.android.data.api.executionSession
 import com.luckyagent.android.data.api.isTerminalTaskStatus
+import com.luckyagent.android.ui.components.deliverableStoredName
+import com.luckyagent.android.ui.components.resolveDeliverableShareLink
 import com.luckyagent.android.ui.screens.matchesChat
 import com.luckyagent.android.ui.screens.SessionCardKind
 import com.luckyagent.android.ui.screens.dismissedWorkCardIds
@@ -94,13 +107,16 @@ import com.luckyagent.android.data.api.toTaskNode
 import com.luckyagent.android.data.api.toTaskSummary
 import com.luckyagent.android.data.api.WsChatHandle
 import com.luckyagent.android.data.api.WsEvent
+import com.luckyagent.android.data.api.ConversationInbox
+import com.luckyagent.android.data.api.ConversationReturnOffer
+import com.luckyagent.android.data.api.ConversationTask
 import com.luckyagent.android.data.settings.ClientSettings
+import com.luckyagent.android.data.settings.sessionDraftStorageKey
 import com.luckyagent.android.data.settings.RuntimeEndpoint
 import com.luckyagent.android.ui.screens.ComputerLink
 import com.luckyagent.android.ui.screens.connectionFailureMessage
 import com.luckyagent.android.ui.screens.connectionHostLabel
 import com.luckyagent.android.ui.screens.manualConnection
-import com.luckyagent.android.data.standalone.StandaloneMessage
 import com.luckyagent.android.data.standalone.StandaloneSession
 import com.luckyagent.android.data.standalone.StandaloneSettings
 import com.luckyagent.android.data.standalone.buildStandaloneMessages
@@ -131,10 +147,15 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
@@ -143,15 +164,17 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 import com.luckyagent.android.ui.util.artifactDownloadUrl
 import com.luckyagent.android.ui.util.attachmentRunningUpdate
 import com.luckyagent.android.ui.util.attachmentTerminalNotice
-import com.luckyagent.android.ui.util.chatMediaFromAttachmentJson
+import com.luckyagent.android.ui.util.chatMediaFromAttachmentElement
 import com.luckyagent.android.ui.util.downloadPercent
 import com.luckyagent.android.ui.util.downloadProgressLabel
 import com.luckyagent.android.ui.util.downloadSpeedBytesPerSecond
+import com.luckyagent.android.ui.util.sanitizeFileName
 import java.io.File
 import java.util.UUID
 
@@ -251,7 +274,7 @@ internal fun normalizeAutoSessionTitle(raw: String): String? {
     return "$type(android): $summary".take(80).trimEnd()
 }
 
-enum class ProgressStatus { Active, Complete, Failed }
+enum class ProgressStatus { Active, Complete, Failed, NotExecuted }
 
 data class ChatProgressStep(
     val id: String,
@@ -273,6 +296,7 @@ data class ChatBubble(
     val toolOutput: String? = null,
     val toolDone: Boolean = false,
     val toolSuccess: Boolean? = null,
+    val toolAttempt: ToolAttempt? = null,
     val stepId: String? = null,
     val reasoningRound: Int? = null,
     val reasoningHasContent: Boolean = false,
@@ -332,11 +356,15 @@ data class PendingMedia(
 data class LuckyPendingSegment(
     val id: String,
     val sessionId: String,
+    internal val owner: String,
     val preview: String,
     val message: String,
     val attachments: List<MediaAttachment> = emptyList(),
     val error: String? = null,
-)
+) {
+    internal fun belongsTo(connection: ClientSettings, target: String = connection.sessionId): Boolean =
+        sessionId == target && owner == sessionDraftStorageKey(connection)
+}
 
 data class AttachmentNotice(
     val text: String,
@@ -366,6 +394,8 @@ data class AttachmentDownloadUi(
 }
 
 data class AppUiState(
+    val settingsReady: Boolean = true,
+    val settingsLoadFailed: Boolean = false,
     val destination: AppDestination = AppDestination.Chat,
     val settings: ClientSettings = ClientSettings(),
     val performanceDiagnosticsActive: Boolean = false,
@@ -373,6 +403,9 @@ data class AppUiState(
     val standaloneTokens: Int = 0,
     val sessions: List<RuntimeSession> = emptyList(),
     val sessionRecap: SessionRecapPreview? = null,
+    val mainSessionId: String? = null,
+    val conversationInbox: ConversationInbox? = null,
+    val conversationReturn: ConversationReturnOffer? = null,
     val sessionsLoading: Boolean = false,
     val sessionsError: String? = null,
     /** True when the visible sessions or history came from disk after a failed refresh. */
@@ -537,10 +570,12 @@ data class AppUiState(
     /** Segments accepted locally but not yet acknowledged by the runtime collector. */
     val luckyPending: List<LuckyPendingSegment> = emptyList(),
     val snackbarMessage: String? = null,
-    /** Widget id chosen on an OpenUI tree, keyed by tree id. */
+    /** Widget id chosen on an OpenUI node, keyed by openUiNodeKey(treeId, nodeId). */
     val openUiSelection: Map<String, String> = emptyMap(),
     /** OpenUI tree ids whose action send is currently in flight. */
     val openUiInFlightTreeIds: Set<String> = emptySet(),
+    /** Server error for a chart Apply, keyed by openUiNodeKey(treeId, nodeId). */
+    val openUiChartErrors: Map<String, String> = emptyMap(),
     /** Server error for a chart Apply that is still on the last good picture. */
     val openUiChartError: String? = null,
     val appearanceBusy: Boolean = false,
@@ -579,8 +614,10 @@ class AppViewModel(
 ) : ViewModel() {
     /** Survives configuration and layout changes; see [SessionSearchUiState]. */
     val sessionSearch = com.luckyagent.android.ui.screens.SessionSearchUiState()
+    internal val tabOwner = com.luckyagent.android.ui.screens.TabOwner()
     private val _ui = MutableStateFlow(
         AppUiState(
+            settingsReady = false,
             settings = container.settingsRepository.snapshot(),
             dismissedWorkCardIds = container.settingsRepository.dismissedWorkCardIds(),
             hiddenSessionCards = container.settingsRepository.hiddenSessionCards(),
@@ -588,6 +625,9 @@ class AppViewModel(
         ),
     )
     val ui: StateFlow<AppUiState> = _ui.asStateFlow()
+    internal val shellUi: StateFlow<AppUiState> = ui
+        .map { it.copy(bubbles = emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ui.value.copy(bubbles = emptyList()))
 
     private var eventsJob: Job? = null
     private var settingsReconnectJob: Job? = null
@@ -608,6 +648,10 @@ class AppViewModel(
     private var approvalFetch = 0L
     private var approvalRevision = 0L
     private val settlingApprovals = ApprovalSettlements(android.os.SystemClock::elapsedRealtime)
+    private var proactiveRefreshJob: Job? = null
+    private var sessionsRefreshJob: Job? = null
+    private var cachedPerfSessionId: String? = null
+    private var cachedPerfSessionHash: String = ""
     private var historyJob: Job? = null
     private var historyLoadError: String? = null
     /** Identifies the latest pull-to-refresh, so an older job cannot clear its indicator. */
@@ -647,6 +691,7 @@ class AppViewModel(
     private var turnSendBaseline: Int? = null
     /** Server ordinal of that user message, resolved once history catches up. */
     private var turnUserOrdinal: Int? = null
+    private var completedReply: CompletedReply? = null
     /** In-progress turn for a session that is not on screen. Keyed by session id. */
     private val parkedTurns = mutableMapOf<String, ParkedTurn>()
     private val toolStepIndex = mutableMapOf<String, String>()
@@ -681,7 +726,14 @@ class AppViewModel(
 
     private val activeRuns = mutableMapOf<String, LinkedHashMap<String, ActiveRun>>()
     private val foregroundRequestIds = mutableMapOf<String, String>()
+    private val openUiActionRequestIds = mutableMapOf<String, OpenUiActionRequest>()
+    private val hostCalls = OpenUiHostCalls()
     private var appInForeground = false
+    private var conversationVisitJob: Job? = null
+    private var conversationVisitOrigin: AppUiState? = null
+    private var conversationInputRevision = 0L
+    private var conversationInboxRevision = 0L
+
     private var updateDownloadJob: Job? = null
     private var attachmentNoticeJob: Job? = null
     private var attachmentDownloadJob: Job? = null
@@ -690,88 +742,28 @@ class AppViewModel(
     private var pluginsMutationJob: Job? = null
     /** In-flight slash command; cancelled when the phone leaves the computer connection. */
     private var runtimeCommandJob: Job? = null
-    /** The standalone reply in flight, if any. */
-    private var standaloneJob: Job? = null
-    /** Newest standalone attempt; only that one may settle 「正在回复」. */
+    private val standaloneRequests = Mutex()
+    @Volatile private var standaloneStopEpoch = 0
     private var standaloneRequestGeneration = 0
+    private var standaloneRender = 0
+    private var standaloneWrites = 0
 
     init {
-        if (BuildConfig.FLUTTER_TASK_DETAIL) restoreComposerDraft(currentSessionId())
         container.perfDiagnostics.contextProvider = {
-            mapOf(
-                "message_count" to _ui.value.bubbles.size.toString(),
-                "session_hash" to com.luckyagent.android.perf.PerfDiagnosticsManager.stableHash(
-                    _ui.value.settings.sessionId,
-                ),
-            )
-        }
-        viewModelScope.launch {
-            container.settingsRepository.settings.collect { s ->
-                var endpointChanged = false
-                val before = _ui.value
-                val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
-                    before.settings.standaloneApiBase != s.standaloneApiBase ||
-                    before.settings.standaloneApiKey != s.standaloneApiKey
-                val expansionScopeChanged = !before.settings.sameComposerExpansionScope(s)
-                if (expansionScopeChanged) composerExpansionRevision++
-                if (changedScope || before.settings.sessionId != s.sessionId) {
-                    historyExpansionTicket++
-                    expandingHistoryIndex = -1
+            val state = _ui.value
+            val sessionId = state.settings.sessionId
+            val sessionHash = if (sessionId == cachedPerfSessionId) {
+                cachedPerfSessionHash
+            } else {
+                com.luckyagent.android.perf.PerfDiagnosticsManager.stableHash(sessionId).also {
+                    cachedPerfSessionId = sessionId
+                    cachedPerfSessionHash = it
                 }
-                if (changedScope) {
-                    settlingApprovals.reset()
-                    attachmentDownloadJob?.cancel()
-                    attachmentNoticeJob?.cancel()
-                }
-                if (BuildConfig.FLUTTER_TASK_DETAIL && changedScope) persistComposerDraft()
-                _ui.update { current ->
-                    endpointChanged = current.settings.apiBase != s.apiBase ||
-                        current.settings.apiKey != s.apiKey ||
-                        current.settings.useBearer != s.useBearer
-                    val modelConnectionChanged = !current.settings.sameTaskConnection(s)
-                    val next = if (modelConnectionChanged) current.resetTaskConnection() else current
-                    val sessionChanged = current.settings.sessionId != s.sessionId
-                    next.copy(
-                        settings = s,
-                        expandingHistoryIndex = if (changedScope || sessionChanged) -1 else next.expandingHistoryIndex,
-                        composerExpanding = !expansionScopeChanged && next.composerExpanding,
-                        composerExpandError = if (expansionScopeChanged) null else next.composerExpandError,
-                        pendingApprovals = if (changedScope) emptyList() else next.pendingApprovals,
-                        approvalsLoading = !changedScope && next.approvalsLoading,
-                        approvalsError = if (changedScope) null else next.approvalsError,
-                        attachmentDownloadKey = if (changedScope) null else next.attachmentDownloadKey,
-                        attachmentNotice = if (changedScope) null else next.attachmentNotice,
-                        attachmentDownloads = if (changedScope) emptyMap() else next.attachmentDownloads,
-                        attachmentDownload = if (changedScope) AttachmentDownloadUi() else next.attachmentDownload,
-                        trajectory = if (sessionChanged) null else next.trajectory,
-                        trajectoryLoading = !sessionChanged && next.trajectoryLoading,
-                        trajectoryError = if (sessionChanged) null else next.trajectoryError,
-                        trajectoryJson = if (sessionChanged) null else next.trajectoryJson,
-                        computerLink = if (endpointChanged) ComputerLink.Unknown else current.computerLink,
-                        pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
-                        models = if (modelConnectionChanged) emptyList() else current.models,
-                        activeModels = if (modelConnectionChanged) emptyMap() else current.activeModels,
-                        modelsLoaded = !modelConnectionChanged && current.modelsLoaded,
-                        modelsLoading = !modelConnectionChanged && current.modelsLoading,
-                        modelsError = if (modelConnectionChanged) null else current.modelsError,
-                        modelSwitchingKey = if (modelConnectionChanged) null else current.modelSwitchingKey,
-                        modelEffort = if (modelConnectionChanged) null else current.modelEffort,
-                        modelEffortLoading = !modelConnectionChanged && current.modelEffortLoading,
-                        modelEffortSaving = !modelConnectionChanged && current.modelEffortSaving,
-                        modelEffortError = if (modelConnectionChanged) null else current.modelEffortError,
-                    )
-                }
-                if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
-                if (BuildConfig.FLUTTER_TASK_DETAIL && (changedScope || before.settings.sessionId != s.sessionId)) {
-                    if (changedScope) _ui.update { it.copy(draftSessionIds = emptySet(), draftPreviews = emptyMap()) }
-                    restoreComposerDraft(s.sessionId)
-                }
-                val shouldVerify = s.connectionMode != "standalone" &&
-                    s.apiBase.isNotBlank() &&
-                    s.apiKey.isNotBlank() &&
-                    (endpointChanged || _ui.value.computerLink == ComputerLink.Unknown)
-                if (shouldVerify) verifyComputerConnection()
             }
+            mapOf(
+                "message_count" to state.bubbles.size.toString(),
+                "session_hash" to sessionHash,
+            )
         }
         viewModelScope.launch {
             container.perfDiagnostics.active.collect { active ->
@@ -814,20 +806,125 @@ class AppViewModel(
         }
         observeWs()
         startRunRecoveryWatch()
-        ensureRuntimeWatch()
-        if (isStandaloneConnection()) {
-            showStandaloneSession()
-        } else {
-            historySessionId = currentSessionId()
-            restoreOutboundQueue()
-            restoreCachedSession()
-            refreshSessions()
-            refreshPersona()
-            connectSocket()
-            startApprovalPolling()
-            // Keep the composer chip useful as soon as the runtime is reachable; this is
-            // asynchronous and never gates sending a chat message.
-            loadModels()
+        viewModelScope.launch {
+            try {
+                container.settingsRepository.awaitReady()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _ui.update { it.copy(settingsLoadFailed = true) }
+                return@launch
+            }
+            val initial = container.settingsRepository.snapshot()
+            _ui.update { current ->
+                current.copy(
+                    settings = initial,
+                    dismissedWorkCardIds = container.settingsRepository.dismissedWorkCardIds(),
+                    hiddenSessionCards = container.settingsRepository.hiddenSessionCards(),
+                    hiddenMessageIds = container.settingsRepository.hiddenMessageIds(),
+                )
+            }
+            if (isStandaloneConnection()) {
+                showStandaloneSession()
+            } else {
+                historySessionId = currentSessionId()
+                restoreOutboundQueue()
+                val restoredHistory = restoreCachedSession()
+                refreshPersona()
+                loadModels()
+                if (initial.apiBase.isNotBlank() && initial.apiKey.isNotBlank()) {
+                    verifyComputerConnection(connectedName = null, restoredHistory = restoredHistory)
+                } else {
+                    refreshSessions()
+                    connectSocket()
+                }
+            }
+            restoreComposerDraft(currentSessionId())
+            _ui.update { it.copy(settingsReady = true) }
+            if (appInForeground) setAppForeground(true)
+            var previousSettings = initial
+            container.settingsRepository.settings.collect { s ->
+                if (s == previousSettings) return@collect
+                previousSettings = s
+                var endpointChanged = false
+                val before = _ui.value
+                val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
+                    before.settings.standaloneApiBase != s.standaloneApiBase ||
+                    before.settings.standaloneApiKey != s.standaloneApiKey
+                val draftChanged = changedScope || before.settings.draftSessionId() != s.draftSessionId()
+                val expansionScopeChanged = !before.settings.sameComposerExpansionScope(s)
+                if (expansionScopeChanged) composerExpansionRevision++
+                if (changedScope || before.settings.sessionId != s.sessionId) {
+                    historyExpansionTicket++
+                    expandingHistoryIndex = -1
+                }
+                if (changedScope) {
+                    settlingApprovals.reset()
+                    attachmentDownloadJob?.cancel()
+                    attachmentNoticeJob?.cancel()
+                }
+                if (changedScope || before.settings.standaloneSessionId != s.standaloneSessionId) persistComposerDraft()
+                if (changedScope) {
+                    luckyPending.replaceAll { _, segment ->
+                        if (segment.error == null && segment.belongsTo(before.settings, segment.sessionId)) {
+                            segment.copy(error = "连接已切换，请核对后重试")
+                        } else segment
+                    }
+                }
+                _ui.update { current ->
+                    endpointChanged = current.settings.apiBase != s.apiBase ||
+                        current.settings.apiKey != s.apiKey ||
+                        current.settings.useBearer != s.useBearer
+                    val modelConnectionChanged = !current.settings.sameTaskConnection(s)
+                    val next = if (modelConnectionChanged) current.resetTaskConnection() else current
+                    val sessionChanged = current.settings.sessionId != s.sessionId
+                    next.copy(
+                        settings = s,
+                        expandingHistoryIndex = if (changedScope || sessionChanged) -1 else next.expandingHistoryIndex,
+                        composerExpanding = !expansionScopeChanged && next.composerExpanding,
+                        composerExpandError = if (expansionScopeChanged) null else next.composerExpandError,
+                        pendingApprovals = if (changedScope) emptyList() else next.pendingApprovals,
+                        approvalsLoading = !changedScope && next.approvalsLoading,
+                        approvalsError = if (changedScope) null else next.approvalsError,
+                        attachmentDownloadKey = if (changedScope) null else next.attachmentDownloadKey,
+                        attachmentNotice = if (changedScope) null else next.attachmentNotice,
+                        attachmentDownloads = if (changedScope) emptyMap() else next.attachmentDownloads,
+                        attachmentDownload = if (changedScope) AttachmentDownloadUi() else next.attachmentDownload,
+                        trajectory = if (sessionChanged) null else next.trajectory,
+                        trajectoryLoading = !sessionChanged && next.trajectoryLoading,
+                        trajectoryError = if (sessionChanged) null else next.trajectoryError,
+                        trajectoryJson = if (sessionChanged) null else next.trajectoryJson,
+                        computerLink = if (endpointChanged) ComputerLink.Unknown else current.computerLink,
+                        composer = if (changedScope) "" else current.composer,
+                        pendingMedia = if (changedScope) emptyList() else current.pendingMedia,
+                        pendingQuote = if (changedScope || sessionChanged) null else current.pendingQuote,
+                        luckyPending = if (changedScope || sessionChanged) visibleLuckyPending(s) else current.luckyPending,
+                        luckyActive = !changedScope && current.luckyActive,
+                        luckySegments = if (changedScope) 0 else current.luckySegments,
+                        luckyAttachments = if (changedScope) 0 else current.luckyAttachments,
+                        models = if (modelConnectionChanged) emptyList() else current.models,
+                        activeModels = if (modelConnectionChanged) emptyMap() else current.activeModels,
+                        modelsLoaded = !modelConnectionChanged && current.modelsLoaded,
+                        modelsLoading = !modelConnectionChanged && current.modelsLoading,
+                        modelsError = if (modelConnectionChanged) null else current.modelsError,
+                        modelSwitchingKey = if (modelConnectionChanged) null else current.modelSwitchingKey,
+                        modelEffort = if (modelConnectionChanged) null else current.modelEffort,
+                        modelEffortLoading = !modelConnectionChanged && current.modelEffortLoading,
+                        modelEffortSaving = !modelConnectionChanged && current.modelEffortSaving,
+                        modelEffortError = if (modelConnectionChanged) null else current.modelEffortError,
+                    )
+                }
+                if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
+                if (draftChanged) {
+                    if (changedScope) _ui.update { it.copy(draftSessionIds = emptySet(), draftPreviews = emptyMap()) }
+                    restoreComposerDraft(s.sessionId)
+                }
+                val shouldVerify = s.connectionMode != "standalone" &&
+                    s.apiBase.isNotBlank() &&
+                    s.apiKey.isNotBlank() &&
+                    (endpointChanged || _ui.value.computerLink == ComputerLink.Unknown)
+                if (shouldVerify) verifyComputerConnection()
+            }
         }
     }
 
@@ -862,6 +959,7 @@ class AppViewModel(
         turnUserOrdinal = null
         resetAssistantStream()
         toolStepIndex.clear()
+        openUiActionRequestIds.clear()
         _ui.update {
             clearOpenUiOnEndpointChange(
                 it.copy(
@@ -885,7 +983,7 @@ class AppViewModel(
                 luckyActive = false,
                 luckySegments = 0,
                 luckyAttachments = 0,
-                luckyPending = luckyPending.values.filter { segment -> segment.sessionId == target },
+                luckyPending = visibleLuckyPending(settings, target),
                 progressSteps = emptyList(),
                 liveSummary = null,
                 processNotice = null,
@@ -921,10 +1019,7 @@ class AppViewModel(
                 ApprovalOption(id = "cancel", label = "取消", kind = "cancel"),
             )
         } else {
-            listOf(
-                ApprovalOption(id = "allow", label = "允许", kind = "allow_once"),
-                ApprovalOption(id = "deny", label = "拒绝", kind = "deny"),
-            )
+            approvalDecisions(text("action"))
         }
         val approval = PendingApproval(
             provider = text("provider") ?: "runtime",
@@ -957,14 +1052,19 @@ class AppViewModel(
     }
 
     private fun startApprovalPolling() {
-        if (isStandaloneConnection()) return
-        approvalPollingJob?.cancel()
+        if (!appInForeground || isStandaloneConnection()) return
+        if (approvalPollingJob?.isActive == true) return
         approvalPollingJob = viewModelScope.launch {
-            while (isActive) {
+            while (isActive && appInForeground && !isStandaloneConnection()) {
                 refreshApprovalsInternal()
                 delay(1500)
             }
         }
+    }
+
+    private fun stopApprovalPolling() {
+        approvalPollingJob?.cancel()
+        approvalPollingJob = null
     }
 
     private fun approvalConnectionMatches(origin: AppUiState): Boolean =
@@ -989,28 +1089,32 @@ class AppViewModel(
         val fetch = ++approvalFetch
         val revision = approvalRevision
         val generation = settlingApprovals.generation
-        val showLoading = origin.pendingApprovals.isEmpty()
+        val showLoading = origin.pendingApprovals.isEmpty() && !origin.approvalsLoading
         if (showLoading) _ui.update { it.copy(approvalsLoading = true, approvalsError = null) }
         container.api.listApprovals(origin.settings)
             .onSuccess { approvals ->
                 if (fetch != approvalFetch || generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@onSuccess
-                _ui.update {
-                    it.copy(
-                        pendingApprovals = if (revision != approvalRevision) it.pendingApprovals else approvals.filterNot { item ->
-                            settlingApprovals.isPending(item.id)
-                        },
-                        approvalsLoading = false,
-                        approvalsError = if (revision == approvalRevision) null else it.approvalsError,
-                    )
+                val current = _ui.value
+                val received = if (revision != approvalRevision) current.pendingApprovals else approvals.filterNot { item ->
+                    settlingApprovals.isPending(item.id)
+                }
+                val nextError = if (revision == approvalRevision) null else current.approvalsError
+                if (!samePolledList(current.pendingApprovals, received, current.approvalsLoading, false, current.approvalsError, nextError)) {
+                    _ui.update {
+                        it.copy(
+                            pendingApprovals = received,
+                            approvalsLoading = false,
+                            approvalsError = nextError,
+                        )
+                    }
                 }
             }
             .onFailure { error ->
                 if (fetch != approvalFetch || generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@onFailure
-                _ui.update {
-                    it.copy(
-                        approvalsLoading = false,
-                        approvalsError = if (revision == approvalRevision) error.message ?: "无法读取待审批请求" else it.approvalsError,
-                    )
+                val current = _ui.value
+                val nextError = if (revision == approvalRevision) error.message ?: "无法读取待审批请求" else current.approvalsError
+                if (current.approvalsLoading || current.approvalsError != nextError) {
+                    _ui.update { it.copy(approvalsLoading = false, approvalsError = nextError) }
                 }
             }
     }
@@ -1020,43 +1124,47 @@ class AppViewModel(
     }
 
     fun resolveApproval(approval: PendingApproval, decision: String, input: String = "") {
+        viewModelScope.launch { submitApproval(approval, decision, input) }
+    }
+
+    private suspend fun submitApproval(approval: PendingApproval, decision: String, input: String): Result<Unit> {
         val origin = _ui.value
+        val stale = Result.failure<Unit>(IllegalStateException("审批已失效或正在处理"))
         if (!approvalConnectionMatches(origin) ||
             origin.pendingApprovals.singleOrNull { it.id == approval.id } != approval ||
             approval.options.count { it.id.isNotBlank() && it.id == decision } != 1
-        ) return
+        ) return stale
         val generation = settlingApprovals.generation
-        if (!settlingApprovals.begin(approval.id)) return
+        if (!settlingApprovals.begin(approval.id)) return stale
         approvalRevision++
         _ui.update { it.copy(approvalsError = null, pendingApprovals = it.pendingApprovals.filterNot { item -> item.id == approval.id }) }
-        viewModelScope.launch {
-            var deferredConfirmation = false
-            try {
-                if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@launch
-                val sent = container.wsClient.sendApprovalResponse(
-                    sessionId = approval.sessionId?.takeIf { it.isNotBlank() } ?: origin.settings.sessionId.ifBlank { "android-main" },
-                    requestId = approval.id,
-                    provider = approval.provider,
-                    decision = decision,
-                    input = input,
-                    origin = origin.settings,
-                )
-                val failure = if (sent) null else container.api.resolveApproval(approval, decision, input, origin.settings).exceptionOrNull()
-                if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return@launch
-                if (failure == null) {
-                    settlingApprovals.awaitConfirmation(approval.id)
-                    deferredConfirmation = true
-                    refreshApprovalsInternal()
-                } else {
-                    approvalRevision++
-                    _ui.update {
-                        if (it.pendingApprovals.any { item -> item.id == approval.id }) it
-                        else it.copy(pendingApprovals = listOf(approval) + it.pendingApprovals, approvalsError = "审批处理失败")
-                    }
+        var deferredConfirmation = false
+        try {
+            if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return stale
+            val sent = container.wsClient.sendApprovalResponse(
+                sessionId = approval.sessionId?.takeIf { it.isNotBlank() } ?: origin.settings.sessionId.ifBlank { "android-main" },
+                requestId = approval.id,
+                provider = approval.provider,
+                decision = decision,
+                input = input,
+                origin = origin.settings,
+            )
+            val result = if (sent) Result.success(Unit) else container.api.resolveApproval(approval, decision, input, origin.settings)
+            if (generation != settlingApprovals.generation || !approvalConnectionMatches(origin)) return stale
+            if (result.isSuccess) {
+                settlingApprovals.awaitConfirmation(approval.id)
+                deferredConfirmation = true
+                refreshApprovalsInternal()
+            } else {
+                approvalRevision++
+                _ui.update {
+                    if (it.pendingApprovals.any { item -> item.id == approval.id }) it
+                    else it.copy(pendingApprovals = listOf(approval) + it.pendingApprovals, approvalsError = "审批处理失败")
                 }
-            } finally {
-                if (generation == settlingApprovals.generation && !deferredConfirmation) settlingApprovals.complete(approval.id)
             }
+            return result
+        } finally {
+            if (generation == settlingApprovals.generation && !deferredConfirmation) settlingApprovals.complete(approval.id)
         }
     }
 
@@ -1069,27 +1177,38 @@ class AppViewModel(
                 if (!inboundEventGate.admit(event, container.wsClient::isSupersededConnection)) return@collect
                 try {
                     val env = event.envelope
+                    if (isRunCancellation(event)) {
+                        applyRunCancellation(event)
+                        return@collect
+                    }
                     ensureReplayedRun(event)
                     touchRun(event)
                     markOutboundAccepted(event)
                     val foreground = isForegroundEvent(event)
                     when (env.type) {
                         "ui_delta" -> {
-                            if (!foreground) return@collect
+                            val reqId = eventRequestId(event)
                             val tree = env.data.asOpenUiDelta() ?: return@collect
-                            if (tree.nodes.isEmpty()) return@collect
-                            attachOpenUi(tree)
+                            if (!shouldAcceptOpenUiDelta(event.sessionId, currentSessionId(), foreground, reqId, tree, openUiActionRequestIds)) {
+                                return@collect
+                            }
+                            attachOpenUi(tree, reqId)
                         }
                         "stream_chunk", "assistant_delta", "delta", "chunk" -> {
                             if (!foreground) return@collect
                             val piece = extractText(env.data) ?: return@collect
-                            updatePhase("response", "Preparing response")
+                            if (assistantBufferId == null) updatePhase("response", "Preparing response")
                             appendAssistant(piece)
                         }
                         "stream_end", "assistant_message", "final", "done", "chat_done", "message" -> {
                             val requestId = terminalRequestId(event)
                             val visibleTurn = hasVisibleTurn(event.sessionId)
                             val terminalForeground = isForegroundEvent(event, requestId)
+                            if (isConcurrentOpenUiTerminal(requestId, event.sessionId, terminalForeground, openUiActionRequestIds)) {
+                                completeRun(event, requestId)
+                                settleOpenUiActions(event.sessionId, requestId, failed = false)
+                                return@collect
+                            }
                             if (!terminalFrameShouldSettle(visibleTurn, requestId)) {
                                 val piece = extractFullResponse(env.data) ?: extractText(env.data)
                                 if (!piece.isNullOrBlank()) {
@@ -1102,6 +1221,7 @@ class AppViewModel(
                                 return@collect
                             }
                             if (!completeRun(event, requestId) && !visibleTurn) return@collect
+                            settleOpenUiActions(event.sessionId, requestId, failed = false)
                             finishOutboundRequest(event.sessionId, requestId, success = true)
                             val piece = extractFullResponse(env.data) ?: extractText(env.data)
                             val attachments = distinctMedia(extractAttachments(env.data))
@@ -1112,6 +1232,7 @@ class AppViewModel(
                                     createdAt = extractField(env.data, "created_at") ?: env.timestamp,
                                     usage = extractUsage(env.data),
                                     attachments = attachments,
+                                    completedRequestId = requestId,
                                 )
                                 notifyChatCompleted(event.sessionId, requestId, piece ?: _ui.value.bubbles.lastOrNull { it.role == "assistant" }?.content, true)
                                 _ui.update { it.copy(isResponding = false) }
@@ -1123,42 +1244,20 @@ class AppViewModel(
                             refreshSessions()
                             if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) refreshContextInspect()
                         }
-                        "tool_call", "tool" -> if (foreground) handleToolCall(env.data)
-                        "tool_result" -> if (foreground) handleToolResult(env.data)
+                        "tool_call", "tool" -> if (foreground) handleToolCall(env.runId, env.data)
+                        "tool_result" -> if (foreground) handleToolResult(env.runId, env.data)
                         "approval", "approval_required" -> handleApprovalEvent(event)
                         "approval_resolved" -> handleApprovalResolved(event)
-                        "cancel", "cancelled" -> {
-                            val requestId = terminalRequestId(event)
-                            val visibleTurn = hasVisibleTurn(event.sessionId)
-                            val terminalForeground = isForegroundEvent(event, requestId)
-                            if (!completeRun(event, requestId) && !visibleTurn) return@collect
-                            finishOutboundRequest(event.sessionId, requestId, success = true)
-                            if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
-                                finishAssistant(null)
-                                _ui.update {
-                                    it.copy(
-                                        isResponding = false,
-                                        openUiInFlightTreeIds = emptySet(),
-                                        activityLine = "已取消。可以重新发送这一条。",
-                                        liveSummary = null,
-                                        processNotice = "已取消",
-                                        progressSteps = it.progressSteps.map { step ->
-                                            if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
-                                        },
-                                    )
-                                }
-                                prepareNextForeground(event.sessionId)
-                            } else {
-                                finishBackgroundRun(event.sessionId)
-                            }
-                        }
                         "error" -> {
                             val requestId = terminalRequestId(event)
                             val msg = errorText(env)
-                            if (event.sessionId == currentSessionId() &&
-                                chartApplyErrorFor(requestId, foregroundRequestIds[event.sessionId], msg) != null
-                            ) {
-                                failOpenUiChart(msg)
+                            if (isConcurrentOpenUiTerminal(requestId, event.sessionId, foreground, openUiActionRequestIds)) {
+                                completeRun(event, requestId)
+                                val settled = settleOpenUiActions(event.sessionId, requestId, failed = true)
+                                if (event.sessionId == currentSessionId() && settled?.isChartApply == true) {
+                                    failOpenUiChart(msg, settled.selectionKey)
+                                }
+                                return@collect
                             }
                             val matched = completeRun(event, requestId)
                             val visibleStuck = !matched &&
@@ -1182,6 +1281,10 @@ class AppViewModel(
                                 failInFlightOutbound(event.sessionId, msg)
                                 return@collect
                             }
+                            val settled = settleOpenUiActions(event.sessionId, requestId, failed = true)
+                            if (event.sessionId == currentSessionId() && settled?.isChartApply == true) {
+                                failOpenUiChart(msg, settled.selectionKey)
+                            }
                             finishOutboundRequest(event.sessionId, requestId, success = false, error = msg)
                             if (foreground || visibleStuck) {
                                 finishInterruptedAssistant()
@@ -1196,7 +1299,6 @@ class AppViewModel(
                                     it.copy(
                                         activityLine = "请求失败 · ${failureNextStep(msg)}",
                                         isResponding = false,
-                                        openUiInFlightTreeIds = emptySet(),
                                         liveSummary = null,
                                         processNotice = "请求失败",
                                         progressSteps = it.progressSteps.map { step ->
@@ -1245,11 +1347,17 @@ class AppViewModel(
                                     val requestId = terminalRequestId(event)
                                     val visibleTurn = hasVisibleTurn(event.sessionId)
                                     val terminalForeground = isForegroundEvent(event, requestId)
+                                    if (isConcurrentOpenUiTerminal(requestId, event.sessionId, terminalForeground, openUiActionRequestIds)) {
+                                        completeRun(event, requestId)
+                                        settleOpenUiActions(event.sessionId, requestId, failed = false)
+                                        return@collect
+                                    }
                                     if (!completeRun(event, requestId) && !visibleTurn) return@collect
+                                    settleOpenUiActions(event.sessionId, requestId, failed = false)
                                     finishOutboundRequest(event.sessionId, requestId, success = true)
                                     scheduleAutoSessionTitle(event.sessionId, requestId, null)
                                     if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
-                                        finishAssistant(null)
+                                        finishAssistant(null, completedRequestId = requestId)
                                         notifyChatCompleted(event.sessionId, requestId, _ui.value.bubbles.lastOrNull { it.role == "assistant" }?.content, true)
                                         _ui.update { current ->
                                             current.copy(
@@ -1385,7 +1493,7 @@ class AppViewModel(
             }
             // Stop may have run while listOutbound was reading an older snapshot.
             val (cancelled, pending) = restoredItems.partition {
-                it.sessionId in stopped && outboundChatQueue.findByRequestOrId(it.sessionId, it.id) == null
+                it.id in stopped && outboundChatQueue.findByRequestOrId(it.sessionId, it.id) == null
             }
             cancelled.forEach { removePersistedOutbound(it) }
             val inMemoryItems = outboundChatQueue.sessionIds().flatMap(outboundChatQueue::items)
@@ -1410,10 +1518,11 @@ class AppViewModel(
         }
     }
 
-    private fun persistOutbound(item: OutboundQueueItem): Job {
+    private fun persistOutbound(item: OutboundQueueItem) {
         val settings = container.settingsRepository.snapshot()
-        return enqueueOutboundPersistence(item.id) {
-            runCatching {
+        enqueueOutboundPersistence(item.id) {
+            val initial = item.status == OutboundQueueStatus.Persisting
+            val saved = writeOutboxRow {
                 container.sessionCache.saveOutbound(
                     apiBase = settings.apiBase,
                     apiKey = settings.apiKey,
@@ -1423,7 +1532,7 @@ class AppViewModel(
                         preview = item.preview,
                         message = item.message,
                         attachments = item.attachments,
-                        status = item.status.name,
+                        status = if (initial) OutboundQueueStatus.Queued.name else item.status.name,
                         requestId = item.requestId,
                         error = item.error,
                         createdAt = item.createdAt,
@@ -1431,19 +1540,34 @@ class AppViewModel(
                     ),
                 )
             }
+            if (!saved && !initial && currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) {
+                _ui.update { it.copy(snackbarMessage = "待发状态未保存，重连时请核对消息") }
+            }
+            if (initial) withContext(Dispatchers.Main.immediate) {
+                if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@withContext
+                val row = outboundChatQueue.finishPersistence(item, saved) ?: return@withContext
+                if (!saved) {
+                    if (!isCurrentSessionRunActive()) noteOutboundSendFailure(row, row.error.orEmpty())
+                }
+                publishOutboundQueue(item.sessionId)
+                dispatchNextOutbound(item.sessionId)
+            }
         }
     }
 
     private fun removePersistedOutbound(item: OutboundQueueItem): Job {
         val settings = container.settingsRepository.snapshot()
         return enqueueOutboundPersistence(item.id) {
-            runCatching {
+            val removed = writeOutboxRow {
                 container.sessionCache.removeOutbound(
                     apiBase = settings.apiBase,
                     apiKey = settings.apiKey,
                     sessionId = item.sessionId,
                     clientMessageId = item.id,
                 )
+            }
+            if (!removed && currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) {
+                _ui.update { it.copy(snackbarMessage = "未能清除本地待发记录，请在重启前核对消息") }
             }
         }
     }
@@ -1505,11 +1629,14 @@ class AppViewModel(
     }
 
     private fun trySendOutbound(item: OutboundQueueItem): Boolean {
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin) || origin.settings.wsUrl != container.settingsRepository.snapshot().wsUrl) return false
         val sessionId = item.sessionId
         val handle = container.wsClient.sendChat(
             item.message,
             attachments = item.attachments,
             sessionId = sessionId,
+            origin = origin.settings,
             requestId = item.id,
         )
         if (handle != null) {
@@ -1600,6 +1727,7 @@ class AppViewModel(
     }
 
     fun retryOutboundMessage(itemId: String) {
+        if (!composerConnectionCurrent(_ui.value)) return
         val item = outboundChatQueue.items(currentSessionId()).firstOrNull { it.id == itemId }
             ?: return
         if (item.status != OutboundQueueStatus.Failed) return
@@ -1608,10 +1736,9 @@ class AppViewModel(
         holdOutboundUntilSocketReady { force ->
             container.wsClient.connect(item.sessionId, force = force)
         }
-        val retried = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Queued, clearError = true)
+        val retried = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Persisting, clearError = true)
         if (retried != null) persistOutbound(retried)
         publishOutboundQueue(item.sessionId)
-        dispatchNextOutbound(item.sessionId)
     }
 
     /** Removes one outbound item (including stuck in-flight indicators) without touching the rest of the FIFO. */
@@ -1635,6 +1762,7 @@ class AppViewModel(
                 outboundQueue = outboundChatQueue.items(item.sessionId),
             )
         }
+        dispatchNextOutbound(item.sessionId)
     }
 
     /** Returns one queued/failed message to the composer and removes its row. */
@@ -1652,6 +1780,7 @@ class AppViewModel(
                 activityLine = null,
             )
         }
+        dispatchNextOutbound(item.sessionId)
     }
 
     private fun sessionRuns(sessionId: String): LinkedHashMap<String, ActiveRun> =
@@ -1702,13 +1831,7 @@ class AppViewModel(
         return requestId == foregroundRequestIds[event.sessionId]
     }
 
-    private fun isTerminalEvent(event: WsEvent): Boolean = when (event.envelope.type) {
-        "stream_end", "assistant_message", "final", "done", "chat_done", "message",
-        "cancel", "cancelled", "error",
-        -> true
-        "status", "info" -> extractField(event.envelope.data, "state")?.equals("idle", ignoreCase = true) == true
-        else -> false
-    }
+    private fun isTerminalEvent(event: WsEvent): Boolean = isTerminalFrame(event)
 
     private fun terminalRequestId(event: WsEvent): String? {
         if (!isTerminalEvent(event)) return eventRequestId(event)
@@ -1842,6 +1965,7 @@ class AppViewModel(
 
     private fun failStaleRun(sessionId: String, requestId: String, idleFor: Long) {
         if (!completeRun(sessionId, requestId)) return
+        settleOpenUiActions(sessionId, requestId, failed = true)
         val stale = idleFor >= RUN_STALL_HARD_LIMIT_MS
         val message = if (stale) {
             "服务端超过 ${RUN_STALL_HARD_LIMIT_MS / 60_000} 分钟没有回应。"
@@ -2054,7 +2178,7 @@ class AppViewModel(
         // Replay updates records. Only an explicit still-executing mark may
         // light 「生成中」. A historical status or reasoning frame must not.
         if (!replayRegistersLiveRun(event.envelope)) return
-        registerRun(container.wsClient.replayHandle(event.sessionId, requestId, event.connectionId))
+        registerRun(container.wsClient.replayHandle(event, requestId))
     }
 
     private fun errorText(env: com.luckyagent.android.data.api.WsEnvelope): String =
@@ -2126,34 +2250,24 @@ class AppViewModel(
     private fun markOutboundAccepted(event: WsEvent) {
         val requestId = eventRequestId(event) ?: return
         val item = outboundChatQueue.findByRequestOrId(event.sessionId, requestId) ?: return
-        val state = extractField(event.envelope.data, "state")?.lowercase().orEmpty()
-        val message = listOfNotNull(
-            extractField(event.envelope.data, "message"),
-            extractField(event.envelope.data, "summary"),
-            extractText(event.envelope.data),
-        ).firstOrNull().orEmpty().lowercase()
         val type = event.envelope.type.lowercase()
         if (type == "error" || isTerminalEvent(event)) return
+        val state = extractField(event.envelope.data, "state")?.lowercase().orEmpty()
         val next = when {
-            state in setOf("queued", "pending", "waiting", "enqueued") ||
-                message.contains("message queued") ||
-                message.contains("queued") ||
-                type in setOf("queued", "message_queued", "run_queued") -> OutboundQueueStatus.ServerQueued
-            state in setOf("thinking", "executing", "running", "processing") ||
-                type in setOf(
-                    "running",
-                    "stream_chunk",
-                    "assistant_delta",
-                    "delta",
-                    "chunk",
-                    "tool_call",
-                    "tool",
-                    "tool_result",
-                    "reasoning",
-                ) -> OutboundQueueStatus.Running
-            type in setOf("ack", "accepted", "run_accepted", "chat_accepted", "message_accepted") ||
-                event.envelope.parentId != null -> OutboundQueueStatus.Accepted
-            else -> return
+            state in QUEUED_STATES || type in QUEUED_TYPES -> OutboundQueueStatus.ServerQueued
+            state in RUNNING_STATES || type in RUNNING_TYPES -> OutboundQueueStatus.Running
+            else -> {
+                val message = (
+                    extractField(event.envelope.data, "message")
+                        ?: extractField(event.envelope.data, "summary")
+                        ?: extractText(event.envelope.data)
+                    ).orEmpty().lowercase()
+                when {
+                    message.contains("queued") -> OutboundQueueStatus.ServerQueued
+                    type in ACCEPTED_TYPES || event.envelope.parentId != null -> OutboundQueueStatus.Accepted
+                    else -> return
+                }
+            }
         }
         if (item.status == next) return
         val updated = outboundChatQueue.update(
@@ -2195,7 +2309,7 @@ class AppViewModel(
         return historyMessageCount.coerceAtLeast(historyStartIndex + historyMessages.size)
     }
 
-    private fun handleToolCall(data: kotlinx.serialization.json.JsonElement?) {
+    private fun handleToolCall(runId: String?, data: kotlinx.serialization.json.JsonElement?) {
         foldAssistantRound()
         val name = extractToolName(data) ?: "tool"
         // The tree reaches the client as `ui_delta`; showing the raw call would
@@ -2203,9 +2317,9 @@ class AppViewModel(
         if (name == "present_ui") return
         val stepId = extractField(data, "step_id").orEmpty()
         val args = extractToolArgs(data)
-        val stepKey = "$currentTurnId:$stepId"
+        val stepKey = toolStepKey(currentTurnId, runId, stepId, extractField(data, "tool_call_id"))
         val id = when {
-            stepId.isNotBlank() -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
+            stepKey != null -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
             else -> "tool-$currentTurnId-${System.currentTimeMillis()}"
         }
         upsertToolBubble(
@@ -2220,7 +2334,7 @@ class AppViewModel(
         _ui.update { it.copy(activityLine = "正在使用$name") }
     }
 
-    private fun handleToolResult(data: kotlinx.serialization.json.JsonElement?) {
+    private fun handleToolResult(runId: String?, data: kotlinx.serialization.json.JsonElement?) {
         val name = extractToolName(data) ?: "tool"
         // Its acknowledgement is a rendering instruction, not a result to read.
         if (name == "present_ui") return
@@ -2231,7 +2345,7 @@ class AppViewModel(
                 is JsonObject, is JsonArray -> rawElement.toString()
                 else -> extractText(data)
             }
-            val trace = raw?.let { runCatching { Json { ignoreUnknownKeys = true }.decodeFromString(MemorySearchTrace.serializer(), it) }.getOrNull() }
+            val trace = raw?.let { runCatching { sharedJson.decodeFromString(MemorySearchTrace.serializer(), it) }.getOrNull() }
             if (trace != null) {
                 _ui.update { it.copy(memoryLiveTraces = (listOf(ReceivedMemoryTrace(trace, System.currentTimeMillis())) + it.memoryLiveTraces).take(20)) }
             }
@@ -2242,22 +2356,16 @@ class AppViewModel(
             ?: extractField(data, "display")
             ?: extractText(data)
             ?: "")
-        val success = when (val raw = (data as? JsonObject)?.get("success")) {
-            is JsonPrimitive -> when {
-                raw.isString -> raw.contentOrNull?.toBooleanStrictOrNull() ?: true
-                else -> runCatching { raw.content.toBooleanStrict() }.getOrElse {
-                    raw.contentOrNull?.toBooleanStrictOrNull() ?: true
-                }
-            }
-            else -> true
-        }
-        val attachments = distinctMedia(extractAttachments(data))
-        val stepKey = "$currentTurnId:$stepId"
-        val id = when {
-            stepId.isNotBlank() -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
+        val attempt = liveToolAttempt(runId, data)
+        val success = attempt.liveSuccess(data, output)
+        val attachments = if (attempt.queued) emptyList() else distinctMedia(extractAttachments(data))
+        val stepKey = toolStepKey(currentTurnId, runId, stepId, extractField(data, "tool_call_id"))
+        val originalId = when {
+            stepKey != null -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
             else -> _ui.value.bubbles.lastOrNull { it.role == "tool" && it.toolName == name && !it.toolDone }?.id
                 ?: "tool-${System.currentTimeMillis()}"
         }
+        val id = _ui.value.bubbles.toolResultId(originalId, attempt)
         upsertToolBubble(
             id = id,
             name = name,
@@ -2265,17 +2373,30 @@ class AppViewModel(
             done = true,
             success = success,
             output = output,
+            attempt = attempt,
             attachments = attachments,
         )
         upsertProgress(
             ChatProgressStep(
                 id = "tool-$id",
-                label = if (success) "$name finished" else "$name failed",
-                status = if (success) ProgressStatus.Complete else ProgressStatus.Failed,
+                label = when (success) {
+                    true -> "$name finished"
+                    false -> "$name failed"
+                    null -> "$name · ${attempt.preparationLabel}"
+                },
+                status = when (success) {
+                    true -> ProgressStatus.Complete
+                    false -> ProgressStatus.Failed
+                    null -> ProgressStatus.NotExecuted
+                },
             ),
         )
         _ui.update {
-            it.copy(activityLine = if (success) "已完成$name" else "${name}失败。回到聊天后重试这一条。")
+            it.copy(activityLine = when (success) {
+                true -> "已完成$name"
+                false -> "${name}失败。回到聊天后重试这一条。"
+                null -> "$name · ${attempt.preparationLabel}"
+            })
         }
     }
 
@@ -2427,6 +2548,7 @@ class AppViewModel(
         done: Boolean,
         success: Boolean?,
         output: String?,
+        attempt: ToolAttempt? = null,
         attachments: List<ChatMedia> = emptyList(),
     ) {
         val safeArgs = args
@@ -2437,20 +2559,23 @@ class AppViewModel(
             val idx = list.indexOfLast { it.id == id }
             if (idx >= 0) {
                 val old = list[idx]
+                val result = attempt ?: old.toolAttempt
                 list[idx] = old.copy(
                     role = "tool",
+                    toolAttempt = result,
                     toolName = name,
                     toolArgs = safeArgs?.takeIf { it.isNotBlank() } ?: old.toolArgs,
                     toolOutput = safeOutput?.takeIf { it.isNotBlank() } ?: old.toolOutput,
                     toolDone = done || old.toolDone,
-                    toolSuccess = success ?: old.toolSuccess,
+                    toolSuccess = if (done) success else old.toolSuccess,
                     attachments = if (safeAttachments.isNotEmpty()) safeAttachments else old.attachments,
                     content = buildToolContent(
                         name = name,
                         args = safeArgs?.takeIf { it.isNotBlank() } ?: old.toolArgs,
                         output = safeOutput?.takeIf { it.isNotBlank() } ?: old.toolOutput,
                         done = done || old.toolDone,
-                        success = success ?: old.toolSuccess,
+                        success = if (done) success else old.toolSuccess,
+                        preparation = result?.preparationLabel,
                     ),
                     searchText = null,
                     stepId = old.stepId,
@@ -2460,7 +2585,8 @@ class AppViewModel(
                     ChatBubble(
                         id = id,
                         role = "tool",
-                        content = buildToolContent(name, safeArgs, safeOutput, done, success),
+                        content = buildToolContent(name, safeArgs, safeOutput, done, success, attempt?.preparationLabel),
+                        toolAttempt = attempt,
                         toolName = name,
                         toolArgs = safeArgs,
                         toolOutput = safeOutput,
@@ -2470,6 +2596,12 @@ class AppViewModel(
                         stepId = id.removePrefix("tool-").takeIf { it != id },
                     ),
                 )
+            }
+            if (done) list.annotateQueuedTools(currentTurnOnly = true)
+            if (done && name == "terminal") {
+                list.firstOrNull { it.id == id }?.terminalMonitor()?.let { card ->
+                    if (list.none { it.id == card.id }) list.insertBeforeStreamingAnswer(card)
+                }
             }
             st.copy(bubbles = list)
         }
@@ -2522,12 +2654,15 @@ class AppViewModel(
     }
 
     private fun extractAttachments(data: kotlinx.serialization.json.JsonElement?): List<ChatMedia> =
-        data?.let { chatMediaFromAttachmentJson(it.toString()) }.orEmpty().map { media ->
+        data?.let { chatMediaFromAttachmentElement(it) }.orEmpty().map { media ->
             media.copy(descriptor = media.descriptor.copy(type = normalizeMediaType(media.descriptor.type)))
         }
 
-    private fun artifactDescriptor(path: String): MediaAttachment? {
-        val downloadUrl = artifactDownloadUrl(path, container.settingsRepository.snapshot().apiBase) ?: return null
+    private fun artifactDescriptor(
+        path: String,
+        apiBase: String = container.settingsRepository.snapshot().apiBase,
+    ): MediaAttachment? {
+        val downloadUrl = artifactDownloadUrl(path, apiBase) ?: return null
         val fileName = path.replace('\\', '/').substringAfterLast('/').takeIf { it.isNotBlank() } ?: return null
         val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
             fileName.substringAfterLast('.', "").lowercase(),
@@ -2594,27 +2729,100 @@ class AppViewModel(
     }
 
 
-    private fun attachOpenUi(tree: OpenUiDelta) {
+    private fun registerOpenUiActionRun(handle: WsChatHandle, request: OpenUiActionRequest) {
+        val wasRunning = activeRuns[handle.sessionId]?.isNotEmpty() == true
+        openUiActionRequestIds[handle.requestId] = request
+        inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+        registerRun(handle)
+        if (!wasRunning) {
+            foregroundRequestIds[handle.sessionId] = handle.requestId
+            if (handle.sessionId == currentSessionId()) {
+                resetAssistantStream()
+                currentTurnId = "turn-${System.currentTimeMillis()}"
+                anchorForegroundTurn()
+            }
+        }
+    }
+
+    private fun settleOpenUiActions(
+        sessionId: String,
+        requestId: String? = null,
+        extraTreeId: String? = null,
+        failed: Boolean = false,
+    ): OpenUiActionRequest? {
+        if (sessionId != currentSessionId()) {
+            val (_, settled) = settleOpenUiActionsInState(
+                state = _ui.value,
+                requests = openUiActionRequestIds,
+                sessionId = sessionId,
+                requestId = requestId,
+                extraTreeId = extraTreeId,
+                failed = failed,
+            )
+            return settled
+        }
+        var settled: OpenUiActionRequest? = null
+        _ui.update { state ->
+            val (nextState, primary) = settleOpenUiActionsInState(
+                state = state,
+                requests = openUiActionRequestIds,
+                sessionId = sessionId,
+                requestId = requestId,
+                extraTreeId = extraTreeId,
+                failed = failed,
+            )
+            settled = primary
+            nextState
+        }
+        return settled
+    }
+
+    private fun attachOpenUi(tree: OpenUiDelta, requestId: String? = null) {
+        val sessionId = currentSessionId()
         val updatedBubbles = attachOpenUiDeltaToBubbles(_ui.value.bubbles, tree)
         if (updatedBubbles != null) {
-            _ui.update {
-                it.copy(
-                    bubbles = updatedBubbles,
-                    openUiInFlightTreeIds = it.openUiInFlightTreeIds - tree.treeId,
+            _ui.update { it.copy(bubbles = updatedBubbles) }
+            if (!tree.state.equals("streaming", ignoreCase = true)) {
+                settleOpenUiActions(
+                    sessionId = sessionId,
+                    requestId = requestId,
+                    extraTreeId = tree.treeId,
+                    failed = false,
                 )
             }
             return
         }
         val currentPending = pendingOpenUi
-        pendingOpenUi = if (tree.patch && currentPending != null &&
-            pendingOpenUiTurnId == currentTurnId && currentPending.treeId == tree.treeId
-        ) {
-            currentPending.mergePatch(tree)
+        if (tree.nodes.isEmpty()) {
+            if (currentPending != null &&
+                pendingOpenUiTurnId == currentTurnId &&
+                tree.treeId.isNotBlank() &&
+                currentPending.treeId == tree.treeId
+            ) {
+                pendingOpenUi = if (tree.patch) {
+                    currentPending.mergePatch(tree)
+                } else {
+                    currentPending.copy(state = tree.state.ifBlank { currentPending.state }, patch = false)
+                }
+            }
         } else {
-            tree
+            pendingOpenUi = if (tree.patch && currentPending != null &&
+                pendingOpenUiTurnId == currentTurnId && currentPending.treeId == tree.treeId
+            ) {
+                currentPending.mergePatch(tree)
+            } else {
+                tree
+            }
+            pendingOpenUiTurnId = currentTurnId
         }
-        pendingOpenUiTurnId = currentTurnId
-        _ui.update { it.copy(openUiInFlightTreeIds = it.openUiInFlightTreeIds - tree.treeId) }
+        if (!tree.state.equals("streaming", ignoreCase = true)) {
+            settleOpenUiActions(
+                sessionId = sessionId,
+                requestId = requestId,
+                extraTreeId = tree.treeId,
+                failed = false,
+            )
+        }
     }
 
     /** Hands the waiting tree to the answer bubble, once, inside its own turn. */
@@ -2666,12 +2874,14 @@ class AppViewModel(
         createdAt: String? = null,
         usage: TokenUsage? = null,
         attachments: List<ChatMedia> = emptyList(),
+        completedRequestId: String? = null,
     ) {
         assistantFlushJob?.cancel()
         assistantFlushJob = null
         val pending = assistantPending.toString()
         assistantPending.setLength(0)
         val id = assistantBufferId
+        val finalId = id ?: "a-${System.currentTimeMillis()}"
         val waitingTree = consumePendingOpenUi()
         _ui.update { st ->
             val updated = finalizeAssistantBubbles(
@@ -2685,19 +2895,23 @@ class AppViewModel(
                 waitingTree = waitingTree,
                 maxChars = MAX_UI_MESSAGE_CHARS,
                 maxAttachments = MAX_UI_ATTACHMENTS,
-                fallbackBubbleId = "a-${System.currentTimeMillis()}",
+                fallbackBubbleId = finalId,
                 isPlaceholder = ::isEmptyTurnStatusPlaceholder,
             )
             st.copy(
                 bubbles = updated,
                 isResponding = false,
-                openUiInFlightTreeIds = emptySet(),
                 liveSummary = null,
                 processNotice = null,
             )
         }
         assistantBufferId = null
         assistantBufferIndex = null
+        if (completedRequestId != null && _ui.value.bubbles.lastOrNull()?.id == finalId) {
+            completedReply = CompletedReply(
+                currentSessionId(), completedRequestId, finalId, turnUserOrdinal ?: turnSendBaseline,
+            )
+        }
         // The turn is over, so its anchor no longer applies to the next one.
         turnSendBaseline = null
         turnUserOrdinal = null
@@ -2772,7 +2986,7 @@ class AppViewModel(
     }
 
     fun navigate(dest: AppDestination) {
-        if (BuildConfig.FLUTTER_TASK_DETAIL && _ui.value.destination == AppDestination.Chat &&
+        if (_ui.value.destination == AppDestination.Chat &&
             dest != AppDestination.Chat
         ) persistComposerDraft()
         _ui.update {
@@ -2782,6 +2996,9 @@ class AppViewModel(
             } else next
             page.copy(destination = dest)
         }
+        if (dest != AppDestination.Tasks) stopTaskPolling()
+        if (dest != AppDestination.Background) stopBackgroundPolling()
+        if (dest != AppDestination.Cron) stopCronPolling()
         if (isStandaloneConnection()) return
         ensureRuntimeWatch()
         when (dest) {
@@ -2816,7 +3033,7 @@ class AppViewModel(
             clearSelectedBackgroundTask()
             return true
         }
-        if (_ui.value.destination == AppDestination.RuntimeConfig) {
+        if (_ui.value.destination == AppDestination.RuntimeConfig || _ui.value.destination == AppDestination.Gateways) {
             navigate(AppDestination.Settings)
             return true
         }
@@ -2826,15 +3043,21 @@ class AppViewModel(
     }
 
     fun setAppForeground(value: Boolean) {
-        if (!value && BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
         appInForeground = value
+        if (!_ui.value.settingsReady) return
+        if (!value) {
+            persistComposerDraft()
+            _ui.update { it.copy(conversationReturn = null) }
+        }
         if (value) {
             ensureRuntimeWatch()
-            startHostResourceWatch()
+            startApprovalPolling()
             refreshForegroundCronPending()
             startProactiveBannerPolling()
+            visitConversation()
         } else {
             stopRuntimeWatch()
+            stopApprovalPolling()
             stopHostResourceWatch()
             stopProactiveBannerPolling()
         }
@@ -2846,7 +3069,9 @@ class AppViewModel(
      * the worker retries. This is not FCM and does not clear stored tasks.
      */
     private fun refreshForegroundCronPending() {
-        if (!container.settingsRepository.snapshot().notifyOnCron) return
+        val origin = _ui.value
+        fun current() = taskConnectionMatches(origin) && container.settingsRepository.snapshot().notifyOnCron
+        if (!current()) return
         if (isStandaloneConnection()) return
         viewModelScope.launch {
             val capability = container.notifications.cronNotificationCapability()
@@ -2855,7 +3080,9 @@ class AppViewModel(
                 .getSharedPreferences(com.luckyagent.android.data.work.CronWatchWorker.PREFS, android.content.Context.MODE_PRIVATE)
                 .getString(com.luckyagent.android.data.work.CronWatchWorker.KEY_DEVICE_ID, null)
                 ?: return@launch
-            val pending = container.api.pendingCronResults(deviceId, limit = 10).getOrNull() ?: return@launch
+            if (!current()) return@launch
+            val pending = container.api.pendingCronResults(deviceId, limit = 10, origin = origin.settings).getOrNull() ?: return@launch
+            if (!current()) return@launch
             val item = newestPending(pending.items) ?: return@launch
             val prefs = container.appContext.getSharedPreferences(
                 com.luckyagent.android.data.work.CronWatchWorker.PREFS,
@@ -2867,7 +3094,7 @@ class AppViewModel(
             // Already submitted on this device: retry the ACK only. Do not
             // raise the in-app card or the system notification again.
             if (posted.contains(item.execution.id)) {
-                container.api.ackCronDelivery(item.delivery.id, deviceId)
+                container.api.ackCronDelivery(item.delivery.id, deviceId, origin.settings)
                 return@launch
             }
             val failed = item.execution.status.equals("failed", ignoreCase = true)
@@ -2889,7 +3116,8 @@ class AppViewModel(
                     posted.remember(item.execution.id).encoded(),
                 )
                 .apply()
-            container.api.ackCronDelivery(item.delivery.id, deviceId)
+            container.api.ackCronDelivery(item.delivery.id, deviceId, origin.settings)
+            if (!current()) return@launch
             _ui.update {
                 it.copy(cronPopup = CronPopup(
                     jobId = item.task.id,
@@ -3056,8 +3284,12 @@ class AppViewModel(
     private fun startProactiveBannerPolling() {
         if (proactivePollingJob?.isActive == true) return
         proactivePollingJob = viewModelScope.launch {
-            while (appInForeground) {
-                refreshProactiveBannersOnce()
+            while (isActive && appInForeground) {
+                val origin = _ui.value
+                if (origin.mainSessionId != null && origin.destination == AppDestination.Chat) {
+                    refreshConversationInbox(origin)
+                }
+                refreshProactiveBannersInternal()
                 delay(15_000L)
             }
         }
@@ -3066,38 +3298,158 @@ class AppViewModel(
     private fun stopProactiveBannerPolling() {
         proactivePollingJob?.cancel()
         proactivePollingJob = null
+        proactiveRefreshJob?.cancel()
+        proactiveRefreshJob = null
+    }
+
+    fun visitConversation() {
+        val origin = _ui.value
+        if (!origin.settingsReady || !appInForeground || isStandaloneConnection() ||
+            origin.destination != AppDestination.Chat
+        ) return
+        if (conversationVisitJob?.isActive == true && conversationVisitOrigin?.let(::chatCurrent) == true) return
+        conversationVisitJob?.cancel()
+        conversationVisitOrigin = origin
+        val input = conversationInputRevision
+        conversationVisitJob = viewModelScope.launch {
+            val mainId = container.api.mainConversation(origin.settings).getOrNull()?.sessionId?.takeIf { it.isNotBlank() }
+                ?: return@launch
+            if (!chatCurrent(origin) || !appInForeground) return@launch
+            _ui.update { it.copy(mainSessionId = mainId) }
+            val selected = origin.settings.sessionId
+            if (selected == "android-main" && _ui.value.bubbles.isEmpty() && returnIdle(origin, input) &&
+                container.api.defaultConversationAbsent(origin.settings).getOrNull() == true &&
+                _ui.value.bubbles.isEmpty() && returnIdle(origin, input)
+            ) {
+                selectSession(mainId)
+                return@launch
+            }
+            launch { refreshConversationInbox(origin) }
+            if (mainId != selected || origin.settings.mainReturnMode == "off") return@launch
+            delay(300L)
+            if (!returnIdle(origin, input)) return@launch
+            val deviceId = withContext(Dispatchers.IO) { proactiveDeviceId() }
+            val offer = container.api.claimConversationReturn(selected, deviceId, origin.settings)
+                .getOrNull()?.offer ?: return@launch
+            val show = returnIdle(origin, input)
+            val ack = container.api.ackConversationReturn(selected, deviceId, offer.ticket, show, origin.settings)
+            if (show && ack.getOrNull()?.shown == true && returnIdle(origin, input)) {
+                _ui.update { it.copy(conversationReturn = offer) }
+            }
+        }
+    }
+
+    private fun returnIdle(origin: AppUiState, input: Long): Boolean {
+        val current = _ui.value
+        return appInForeground && chatCurrent(origin) && current.destination == AppDestination.Chat &&
+            container.settingsRepository.snapshot().mainReturnMode == origin.settings.mainReturnMode &&
+            conversationInputRevision == input && current.composer.isBlank() && current.pendingMedia.isEmpty() &&
+            current.outboundQueue.isEmpty() && !current.isResponding
+    }
+
+    private suspend fun refreshConversationInbox(origin: AppUiState) {
+        val id = origin.settings.sessionId
+        val revision = ++conversationInboxRevision
+        val inbox = container.api.conversationInbox(id, origin.settings).getOrNull() ?: return
+        if (revision == conversationInboxRevision && chatCurrent(origin) && appInForeground) {
+            _ui.update { current ->
+                val through = maxOf(inbox.readThrough, current.conversationInbox?.readThrough ?: 0L)
+                current.copy(conversationInbox = inbox.copy(readThrough = through))
+            }
+        }
+    }
+
+    fun markConversationInboxRead() {
+        val origin = _ui.value
+        val through = origin.conversationInbox?.items?.maxOfOrNull { it.sequence } ?: return
+        viewModelScope.launch {
+            val ack = container.api.ackConversationInbox(origin.settings.sessionId, through, origin.settings).getOrNull()
+            if (ack?.acked == true && chatCurrent(origin)) {
+                _ui.update { current ->
+                    current.copy(conversationInbox = current.conversationInbox?.let {
+                        it.copy(readThrough = maxOf(it.readThrough, through))
+                    })
+                }
+            }
+        }
+    }
+
+    fun stopConversationTask(task: ConversationTask) {
+        val origin = _ui.value
+        if (task.deliverySessionId != origin.settings.sessionId) return
+        viewModelScope.launch {
+            val ack = container.api.cancelConversationTask(task.deliverySessionId, task.taskId, origin.settings).getOrNull()
+            if (!chatCurrent(origin)) return@launch
+            if (ack?.cancelled != true) showSnackbar("任务未停止，请刷新进度")
+            refreshConversationInbox(origin)
+        }
+    }
+
+    fun dismissConversationReturn() {
+        _ui.update { it.copy(conversationReturn = null) }
+    }
+
+    fun giveConversationFeedback(offer: ConversationReturnOffer, helpful: Boolean? = null, intrusive: Boolean? = null) {
+        val origin = _ui.value
+        if (origin.conversationReturn?.ticket != offer.ticket) return
+        viewModelScope.launch {
+            val feedback = container.api.conversationReturnFeedback(
+                origin.settings.sessionId, offer.ticket, helpful, intrusive, origin.settings,
+            ).getOrNull()
+            if (chatCurrent(origin)) {
+                showSnackbar(if (feedback?.recorded == true) "已记录反馈" else "暂时无法保存反馈")
+            }
+        }
     }
 
     fun refreshProactiveBannersOnce() {
         if (isStandaloneConnection()) return
-        viewModelScope.launch {
-            val deviceId = proactiveDeviceId()
-            proactiveCoordinator.reconcilePendingAcks(deviceId)
-            val listResp = container.api.getProactiveRecommendations(deviceId).getOrNull() ?: return@launch
-            val claimed = listResp.claims.toMutableList()
-            val alreadyClaimedRecs = claimed
-                .filter { it.deviceId == deviceId && it.claimToken.isNotBlank() && (it.state == "claimed" || it.state == "acked") }
-                .map { it.recommendationId }
-                .toMutableSet()
-            val dismissed = proactiveStorage.getDismissedIds()
-            for (rec in listResp.recommendations) {
-                if (rec.recommendationId.isBlank() || dismissed.contains(rec.recommendationId)) continue
-                if (alreadyClaimedRecs.contains(rec.recommendationId)) continue
-                val claimResp = container.api.claimProactiveRecommendation(rec.recommendationId, deviceId).getOrNull()
-                if (claimResp?.claim != null && claimResp.claim.claimToken.isNotBlank()) {
-                    claimed += claimResp.claim
-                    alreadyClaimedRecs += rec.recommendationId
-                }
+        if (proactiveRefreshJob?.isActive == true) return
+        proactiveRefreshJob = viewModelScope.launch {
+            refreshProactiveBannersInternal()
+        }
+    }
+
+    private suspend fun refreshProactiveBannersInternal() {
+        if (isStandaloneConnection()) return
+        val deviceId = withContext(Dispatchers.IO) { proactiveDeviceId() }
+        proactiveCoordinator.reconcilePendingAcks(deviceId)
+        val listResp = container.api.getProactiveRecommendations(deviceId).getOrNull() ?: return
+        val recommendations = listResp.recommendations.filterNot {
+            it.sessionId?.startsWith("la-main-") == true && !it.taskId.isNullOrBlank()
+        }
+        val claimed = listResp.claims.toMutableList()
+        val alreadyClaimedRecs = claimed
+            .filter { it.deviceId == deviceId && it.claimToken.isNotBlank() && (it.state == "claimed" || it.state == "acked") }
+            .map { it.recommendationId }
+            .toSet()
+        val dismissed = withContext(Dispatchers.IO) { proactiveStorage.getDismissedIds() }
+        val toClaim = recommendations.filter { rec ->
+            rec.recommendationId.isNotBlank() &&
+                !dismissed.contains(rec.recommendationId) &&
+                !alreadyClaimedRecs.contains(rec.recommendationId)
+        }
+        if (toClaim.isNotEmpty()) {
+            val newClaims = coroutineScope {
+                toClaim.map { rec ->
+                    async { container.api.claimProactiveRecommendation(rec.recommendationId, deviceId).getOrNull()?.claim }
+                }.mapNotNull { it.await() }.filter { it.claimToken.isNotBlank() }
             }
-            val visible = proactiveCoordinator.selectVisibleBanners(
-                recommendations = listResp.recommendations,
-                claims = claimed,
-                currentDeviceId = deviceId,
-            )
-            for (banner in visible) {
-                proactiveCoordinator.commitDisplayAndAck(banner)
+            claimed += newClaims
+        }
+        val visible = proactiveCoordinator.selectVisibleBanners(
+            recommendations = recommendations,
+            claims = claimed,
+            currentDeviceId = deviceId,
+        )
+        if (visible.isNotEmpty()) {
+            coroutineScope {
+                visible.map { banner -> async { proactiveCoordinator.commitDisplayAndAck(banner) } }
+                    .forEach { it.await() }
             }
-            _ui.update { it.copy(proactiveBanners = visible) }
+        }
+        _ui.update { current ->
+            if (current.proactiveBanners == visible) current else current.copy(proactiveBanners = visible)
         }
     }
 
@@ -3267,58 +3619,302 @@ class AppViewModel(
             toolOutput = bubble.toolOutput,
         )
 
-    fun readOpenUiWidgetState(treeId: String, widgetId: String): String? =
-        openUiWidgetStateStore.read(currentSessionId(), treeId, widgetId)
+    fun readOpenUiWidgetState(
+        treeId: String,
+        widgetId: String,
+        sessionId: String = currentSessionId(),
+    ): String? = openUiWidgetStateStore.read(sessionId, treeId, widgetId)
 
-    fun writeOpenUiWidgetState(treeId: String, widgetId: String, stateJson: String): Boolean =
-        openUiWidgetStateStore.write(currentSessionId(), treeId, widgetId, stateJson)
+    fun writeOpenUiWidgetState(
+        treeId: String,
+        widgetId: String,
+        stateJson: String,
+        sessionId: String = currentSessionId(),
+    ): Boolean = openUiWidgetStateStore.write(sessionId, treeId, widgetId, stateJson)
 
     fun sendOpenUiAction(treeId: String, widgetId: String, label: String) {
-        if (treeId.isBlank() || widgetId.isBlank()) return
+        sendOpenUiAction(treeId, widgetId, widgetId, label)
+    }
+
+    fun sendOpenUiAction(treeId: String, nodeId: String, widgetId: String, label: String) {
+        if (treeId.isBlank() || nodeId.isBlank() || widgetId.isBlank()) return
         if (treeId in _ui.value.openUiInFlightTreeIds) return
-        val previous = _ui.value.openUiSelection[treeId]
+        val sessionId = currentSessionId()
+        val selectionKey = openUiNodeKey(treeId, nodeId)
+        val previous = _ui.value.openUiSelection[selectionKey]
         _ui.update {
             it.copy(
-                openUiSelection = it.openUiSelection + (treeId to widgetId),
+                openUiSelection = it.openUiSelection + (selectionKey to widgetId),
                 openUiInFlightTreeIds = it.openUiInFlightTreeIds + treeId,
             )
         }
         val values = if (label.isBlank()) emptyMap() else mapOf("label" to label)
-        val sent = container.wsClient.sendUiAction(currentSessionId(), treeId, widgetId, values)
-        if (!sent) {
+        val handle = container.wsClient.sendUiActionHandle(sessionId, treeId, widgetId, values)
+        if (handle == null) {
             _ui.update { state ->
                 val next = state.openUiSelection.toMutableMap()
-                if (previous == null) next.remove(treeId) else next[treeId] = previous
+                if (previous == null) next.remove(selectionKey) else next[selectionKey] = previous
                 state.copy(
                     openUiSelection = next,
                     openUiInFlightTreeIds = state.openUiInFlightTreeIds - treeId,
                     snackbarMessage = "无法发送选项，请检查连接",
                 )
             }
+            return
         }
+        registerOpenUiActionRun(
+            handle = handle,
+            request = OpenUiActionRequest(
+                sessionId = handle.sessionId,
+                treeId = treeId,
+                selectionKey = selectionKey,
+                previousSelection = previous,
+                isChartApply = false,
+            ),
+        )
     }
 
     fun sendOpenUiStructuredAction(action: OpenUiAction): Boolean {
+        // Host actions require the bound native confirmation path in OpenUiTree.
+        if (OpenUiHostRpcDispatcher.isDeterministicAction(action)) return false
         if (action.treeId.isBlank() || action.widgetId.isBlank()) return false
         if (action.treeId in _ui.value.openUiInFlightTreeIds) return false
+        val sessionId = currentSessionId()
         _ui.update { it.copy(openUiInFlightTreeIds = it.openUiInFlightTreeIds + action.treeId) }
-        val sent = container.wsClient.sendUiAction(
-            currentSessionId(),
+        val handle = container.wsClient.sendUiActionHandle(
+            sessionId,
             action.treeId,
             action.widgetId,
             action.values,
             action,
         )
-        if (!sent) {
-            _ui.update {
-                it.copy(
-                    openUiInFlightTreeIds = it.openUiInFlightTreeIds - action.treeId,
-                    snackbarMessage = "无法发给模型",
-                )
-            }
+        if (handle == null) {
+            _ui.update { it.copy(openUiInFlightTreeIds = it.openUiInFlightTreeIds - action.treeId) }
             return false
         }
+        registerOpenUiActionRun(
+            handle = handle,
+            request = OpenUiActionRequest(
+                sessionId = handle.sessionId,
+                treeId = action.treeId,
+                isChartApply = false,
+            ),
+        )
         return true
+    }
+
+    internal fun openUiHostBackendFor(origin: AppUiState): OpenUiHostBackend = createOpenUiHostBackend(
+        api = container.api,
+        origin = origin,
+        artifactDescriptorFor = { path, apiBase -> artifactDescriptor(path, apiBase) },
+        downloadAttachment = { descriptor, settings ->
+            container.api.downloadAttachment(container.appContext, descriptor, settings)
+        },
+        downloadDeliverableBundle = { deliverables, bundleName, settings ->
+            container.api.downloadDeliverableBundle(
+                deliverables = deliverables,
+                bundleName = bundleName,
+                context = container.appContext,
+                origin = settings,
+            )
+        },
+        isTaskCurrent = { taskConnectionMatches(origin) },
+        submitApproval = ::submitApproval,
+        currentSessionIdProvider = { origin.settings.sessionId.ifBlank { currentSessionId() } },
+        onSwitchModelSuccess = { kind, model ->
+            showSnackbar("${modelKindLabel(kind)}模型已切换：$model")
+            loadModels(force = true)
+        },
+        onSetModelEffortSuccess = { next ->
+            _ui.update {
+                it.copy(
+                    modelEffort = next,
+                    modelEffortError = null,
+                    snackbarMessage = "思维强度已更新",
+                )
+            }
+        },
+        onPatchRuntimeConfigSuccess = { result ->
+            _ui.update { current ->
+                current.copy(
+                    runtimeConfig = result.config?.let { RuntimeConfigSnapshot(it, result.version) } ?: current.runtimeConfig,
+                    runtimeConfigEtag = result.version.ifBlank { current.runtimeConfigEtag },
+                    runtimeConfigDraft = result.config ?: current.runtimeConfigDraft,
+                    runtimeConfigPreview = result,
+                    configRevision = current.configRevision + 1,
+                    snackbarMessage = "配置已保存",
+                )
+            }
+            if (result.config == null) loadRuntimeConfig(force = true)
+        },
+        onSetPluginEnabledSuccess = { name, enabled ->
+            val label = if (enabled) "已设为启用" else "已设为停用"
+            showSnackbar("$label $name")
+            refreshPlugins()
+        },
+        onSetSkillEnabledSuccess = { name, enabled ->
+            val label = if (enabled) "已启用技能" else "已停用技能"
+            showSnackbar("$label $name")
+            refreshSkills()
+        },
+        onStartGatewaySuccess = { platform ->
+            showSnackbar("$platform 已启动")
+            refreshGateways()
+        },
+        onStopGatewaySuccess = { platform ->
+            showSnackbar("$platform 已停止")
+            refreshGateways()
+        },
+        onCompactSessionSuccess = { targetId, result ->
+            val title = origin.sessions.firstOrNull { it.id == targetId }?.title?.takeIf { it.isNotBlank() } ?: targetId
+            showSnackbar(compactResultLine(title, result))
+            if (targetId == currentSessionId()) {
+                loadHistory(targetId, reset = true)
+                refreshContextInspect(targetId)
+            }
+            refreshSessions()
+        },
+        onAttachmentDownloaded = { saved, mimeType ->
+            val prefix = if (mimeType == "application/zip") "打包下载完成" else "下载完成"
+            publishAttachmentNotice(
+                text = "$prefix · ${saved.displayName} · ${attachmentDownloadLocation(container.appContext, saved.displayName)}",
+                isComplete = true,
+                openUri = saved.uri.toString(),
+                mimeType = mimeType,
+            )
+        },
+    )
+
+    internal fun invokeOpenUiRpc(origin: AppUiState, bubble: ChatBubble, call: OpenUiHostCall) {
+        val blocked = openUiRpcBlockReason(
+            isStandalone = isStandaloneConnection(),
+            apiBaseBlank = origin.settings.apiBase.isBlank(),
+            connectionMatches = chatCurrent(origin),
+            op = call.operation,
+            isInteractive = origin.validCard(bubble, call.node, write = true),
+        )
+        if (blocked != null) {
+            call.reply(Result.failure(blocked))
+            return
+        }
+        viewModelScope.launch {
+            val result = hostCalls.execute(
+                origin, bubble, call,
+                current = { _ui.value.takeIf { chatCurrent(origin) && !isStandaloneConnection() } },
+                backend = { openUiHostBackendFor(origin) },
+            )
+            call.reply(result)
+        }
+    }
+
+    fun loadDeliverableShareLinks(onResult: (Result<List<DeliverableLinkSummary>>) -> Unit) {
+        val origin = _ui.value
+        if (isStandaloneConnection() || !taskConnectionMatches(origin)) {
+            onResult(Result.failure(IllegalStateException("请先连接电脑")))
+            return
+        }
+        viewModelScope.launch {
+            val result = container.api.listDeliverables(origin.settings).map { it.links }
+            if (!taskConnectionMatches(origin)) {
+                onResult(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            onResult(result)
+        }
+    }
+
+    fun createDeliverableShareLink(
+        deliverable: String,
+        ttlSeconds: Long? = null,
+        onResult: (Result<DeliverableLinkResponse>) -> Unit,
+    ) {
+        val origin = _ui.value
+        if (isStandaloneConnection()) {
+            onResult(Result.failure(IllegalStateException("独立模式不支持创建分享链接")))
+            return
+        }
+        if (!taskConnectionMatches(origin)) {
+            onResult(Result.failure(IllegalStateException("连接已切换")))
+            return
+        }
+        viewModelScope.launch {
+            val result = container.api.createDeliverableLink(deliverable, ttlSeconds, origin.settings)
+            if (!taskConnectionMatches(origin)) {
+                onResult(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            onResult(result)
+        }
+    }
+
+    fun revokeDeliverableShareLink(
+        token: String,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        val origin = _ui.value
+        if (isStandaloneConnection()) {
+            onResult(Result.failure(IllegalStateException("独立模式不支持撤销分享链接")))
+            return
+        }
+        if (!taskConnectionMatches(origin)) {
+            onResult(Result.failure(IllegalStateException("连接已切换")))
+            return
+        }
+        viewModelScope.launch {
+            val result = container.api.revokeDeliverableLink(token, origin.settings)
+            if (!taskConnectionMatches(origin)) {
+                onResult(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            if (result.isSuccess) {
+                showSnackbar("分享链接已撤销")
+            }
+            onResult(result)
+        }
+    }
+
+    fun downloadDeliverablesZip(
+        context: Context,
+        deliverables: List<String>,
+        bundleName: String = "",
+        onResult: (Result<AttachmentDownload>) -> Unit = {},
+    ) {
+        val origin = _ui.value
+        if (isStandaloneConnection()) {
+            val err = IllegalStateException("独立模式不支持打包下载")
+            publishAttachmentNotice(err.message ?: "打包下载失败", isError = true)
+            onResult(Result.failure(err))
+            return
+        }
+        if (!taskConnectionMatches(origin)) {
+            onResult(Result.failure(IllegalStateException("连接已切换")))
+            return
+        }
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val result = container.api.downloadDeliverableBundle(
+                deliverables = deliverables,
+                bundleName = bundleName,
+                context = appContext,
+                origin = origin.settings,
+            )
+            if (!taskConnectionMatches(origin)) {
+                onResult(Result.failure(IllegalStateException("连接已切换")))
+                return@launch
+            }
+            result.onSuccess { saved ->
+                publishAttachmentNotice(
+                    text = "打包下载完成 · ${saved.displayName} · ${attachmentDownloadLocation(appContext, saved.displayName)}",
+                    isComplete = true,
+                    openUri = saved.uri.toString(),
+                    mimeType = "application/zip",
+                )
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                publishAttachmentNotice("打包下载失败 · ${error.message ?: "未知错误"}", isError = true)
+            }
+            onResult(result)
+        }
     }
 
     /** Chart apply may be sent again. It does not lock Actions selection. */
@@ -3329,19 +3925,31 @@ class AppViewModel(
         chart: com.luckyagent.android.data.openui.OpenUiAction? = null,
     ): Boolean {
         if (treeId.isBlank() || widgetId.isBlank()) return false
-        val sent = container.wsClient.sendUiAction(currentSessionId(), treeId, widgetId, values, chart)
-        if (!sent) {
-            _ui.update { it.copy(snackbarMessage = "无法发给模型") }
-            return false
+        val sessionId = currentSessionId()
+        val key = openUiNodeKey(treeId, widgetId)
+        val handle = container.wsClient.sendUiActionHandle(sessionId, treeId, widgetId, values, chart)
+            ?: return false
+        registerOpenUiActionRun(
+            handle = handle,
+            request = OpenUiActionRequest(
+                sessionId = handle.sessionId,
+                treeId = treeId,
+                selectionKey = key,
+                isChartApply = true,
+            ),
+        )
+        _ui.update {
+            it.copy(
+                openUiChartError = null,
+                openUiChartErrors = it.openUiChartErrors - key,
+            )
         }
-        _ui.update { it.copy(openUiChartError = null) }
         return true
     }
 
     /** A chart Apply failed on the server. The last picture stays; the form reopens. */
-    fun failOpenUiChart(message: String) {
-        val text = message.trim().ifBlank { "计算失败" }
-        _ui.update { it.copy(openUiChartError = text) }
+    fun failOpenUiChart(message: String, selectionKey: String? = null) {
+        _ui.update { state -> failOpenUiChartInState(state, message, selectionKey) }
     }
 
     fun notifyCopied() {
@@ -3631,7 +4239,8 @@ class AppViewModel(
     }
 
     fun updateComposer(value: String) {
-        _ui.update { it.copy(composer = value) }
+        if (value != _ui.value.composer) conversationInputRevision++
+        _ui.update { it.copy(composer = value, conversationReturn = it.conversationReturn.takeIf { value.isBlank() }) }
     }
 
     private fun invalidateComposerExpansion() {
@@ -3883,7 +4492,6 @@ class AppViewModel(
             val endpoints = settings.runtimeEndpoints + endpoint
             settings.copy(runtimeEndpoints = endpoints, activeRuntimeEndpointId = endpoint.id)
         }
-        refreshSessions()
         verifyComputerConnection(endpoint.name)
     }
 
@@ -3915,7 +4523,6 @@ class AppViewModel(
             }
             settings.copy(runtimeEndpoints = endpoints, activeRuntimeEndpointId = currentId)
         }
-        refreshSessions()
         verifyComputerConnection(label)
     }
 
@@ -3982,7 +4589,7 @@ class AppViewModel(
             maxEdge = 512,
             apply = { settings, savedName -> settings.copy(avatarFile = savedName) },
             cleared = "已恢复默认头像",
-            saved = "头像已更换，对话页顶栏和助手消息旁会显示",
+            saved = "头像已更换",
             failed = "这张图片没能换成头像，换一张 JPG 或 PNG 再试",
         )
     }
@@ -3999,9 +4606,11 @@ class AppViewModel(
         if (_ui.value.appearanceBusy) return
         val context = container.appContext
         if (uri == null) {
-            com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
             updateSettings { apply(it, "") }
             _ui.update { it.copy(snackbarMessage = cleared) }
+            viewModelScope.launch(Dispatchers.IO) {
+                com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
+            }
             return
         }
         _ui.update { it.copy(appearanceBusy = true, snackbarMessage = "正在处理图片…") }
@@ -4027,7 +4636,7 @@ class AppViewModel(
 
     fun updateSettings(transform: (com.luckyagent.android.data.settings.ClientSettings) -> com.luckyagent.android.data.settings.ClientSettings) {
         val prev = container.settingsRepository.snapshot()
-        if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
+        persistComposerDraft()
         container.settingsRepository.update(transform)
         val next = container.settingsRepository.snapshot()
         if (!prev.sameComposerExpansionScope(next)) invalidateComposerExpansion()
@@ -4040,8 +4649,19 @@ class AppViewModel(
                 prev.connectionMode != next.connectionMode ||
                 prev.activeRuntimeEndpointId != next.activeRuntimeEndpointId
         if (endpointChanged) {
-            openUiWidgetStateStore.clearAll()
-            _ui.update { it.copy(openUiInFlightTreeIds = emptySet()) }
+            openUiActionRequestIds.clear()
+            _ui.update {
+                clearOpenUiOnEndpointChange(it, openUiWidgetStateStore)
+                    .copy(mainSessionId = null, conversationInbox = null, conversationReturn = null)
+            }
+        }
+        if (next.mainReturnMode == "off") _ui.update { it.copy(conversationReturn = null) }
+        if (prev.notifyOnCron != next.notifyOnCron) {
+            if (next.notifyOnCron && next.connectionMode == "runtime") {
+                CronWatchWork.enqueue(container.appContext, _ui.value.cronJobs)
+            } else {
+                CronWatchWork.cancel(container.appContext)
+            }
         }
         val connectionModeChanged = prev.connectionMode != next.connectionMode
         val settingsChanged =
@@ -4056,7 +4676,7 @@ class AppViewModel(
                     luckyActive = false,
                     luckySegments = 0,
                     luckyAttachments = 0,
-                    luckyPending = luckyPending.values.filter { segment -> segment.sessionId == next.sessionId },
+                    luckyPending = visibleLuckyPending(next),
                 )
             }
         }
@@ -4083,9 +4703,10 @@ class AppViewModel(
                 historyCountConfirmed = false
                 resetAssistantStream()
                 toolStepIndex.clear()
+                openUiActionRequestIds.clear()
                 container.wsClient.disconnect()
                 _ui.update {
-                    it.copy(
+                    clearOpenUiState(it).copy(
                         bubbles = emptyList(),
                         historyLoading = false,
                         historyLoadingMore = false,
@@ -4128,10 +4749,7 @@ class AppViewModel(
                 showStandaloneSession()
             } else {
                 // Leaving standalone proves the phone is done with that attempt.
-                container.standalone.cancel()
-                standaloneJob?.cancel()
-                standaloneJob = null
-                standaloneRequestGeneration += 1
+                invalidateStandaloneRequests()
                 val runtimeSessionId = next.sessionId.ifBlank { "android-main" }
                 historySessionId = runtimeSessionId
                 historyMessages = emptyList()
@@ -4201,7 +4819,7 @@ class AppViewModel(
         return detail.getOrNull()?.let { reading ->
             runCatching {
                 hostResourcesFromDetail(
-                    Json { ignoreUnknownKeys = true }.parseToJsonElement(reading.body) as? JsonObject,
+                    sharedJson.parseToJsonElement(reading.body) as? JsonObject,
                     reading.rttMs,
                 )
             }.getOrNull()
@@ -4213,8 +4831,13 @@ class AppViewModel(
      * /health/live does not check the key, so it cannot open the chat gate.
      */
     fun verifyComputerConnection(connectedName: String? = null) {
+        verifyComputerConnection(connectedName, restoredHistory = null)
+    }
+
+    private fun verifyComputerConnection(connectedName: String?, restoredHistory: Job?) {
         val settings = container.settingsRepository.snapshot()
         if (settings.connectionMode == "standalone") return
+        fun connectionMatches(): Boolean = settings.sameTaskConnection(container.settingsRepository.snapshot())
         if (settings.apiBase.isBlank() || settings.apiKey.isBlank()) {
             _ui.update {
                 it.copy(
@@ -4228,10 +4851,27 @@ class AppViewModel(
         connectionVerifyJob?.cancel()
         _ui.update { it.copy(computerLink = ComputerLink.Checking, connectionNotice = "正在连接…") }
         connectionVerifyJob = viewModelScope.launch {
-            val result = container.api.listSessions()
-            if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@launch
+            // Let the drawer paint its cached list while the authentication request runs.
+            launch paintCachedSessions@{
+                val cached = runCatching {
+                    dedupeSessions(container.sessionCache.listSessions(settings.apiBase, settings.apiKey))
+                }.getOrDefault(emptyList())
+                if (!isActive || cached.isEmpty() || isStandaloneConnection() ||
+                    !connectionMatches()
+                ) return@paintCachedSessions
+                _ui.update { current ->
+                    if (current.computerLink != ComputerLink.Ready &&
+                        current.sessions.isEmpty() && current.sessionQuery.isBlank()
+                    ) current.copy(sessions = cached) else current
+                }
+            }
+            val result = container.api.listSessions(origin = settings)
+            if (isStandaloneConnection() || !connectionMatches()) return@launch
             val connected = "已连接 $name"
             val failed = connectionFailureMessage(result.exceptionOrNull())
+            // Reuse the verification listing for the drawer. Reconciliation
+            // never prunes from this background probe.
+            val remote = result.getOrNull()?.let { dedupeSessions(it) }
             _ui.update {
                 it.copy(
                     computerLink = if (result.isSuccess) ComputerLink.Ready else ComputerLink.Failed,
@@ -4239,9 +4879,35 @@ class AppViewModel(
                     snackbarMessage = if (result.isSuccess) connected else it.snackbarMessage,
                     activityLine = if (result.isSuccess) connected else failed,
                     healthText = result.exceptionOrNull()?.message ?: it.healthText,
+                    sessions = if (remote != null && it.sessionQuery.isBlank()) remote else it.sessions,
+                    sessionsLoading = if (remote != null) false else it.sessionsLoading,
+                    sessionsError = if (remote != null) null else it.sessionsError,
+                    sessionRecap = if (remote != null && it.sessionQuery.isBlank()) {
+                        remote.firstOrNull { session -> session.id == it.settings.sessionId }
+                            ?.let { session -> SessionRecapPreview(session.id, settings.apiBase, session.recap) }
+                            ?: it.sessionRecap
+                    } else it.sessionRecap,
                 )
             }
-            if (result.isSuccess) connectSocket(force = true)
+            if (remote == null) return@launch
+            connectSocket(force = true)
+            try {
+                container.sessionCache.saveSessionList(settings.apiBase, remote, apiKey = settings.apiKey, pruneMissing = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A cache write failure cannot invalidate a successful connection.
+            }
+            restoredHistory?.join()
+            if (!connectionMatches() || isStandaloneConnection()) return@launch
+            reconcileOpenHistory(settings.apiBase, settings.apiKey, remote)
+            val selected = currentSessionId()
+            if (remote.none { it.id == selected }) {
+                val history = container.api.sessionHistory(selected, limit = 1, origin = settings).getOrNull()?.history
+                if (history != null && connectionMatches() && currentSessionId() == selected) {
+                    _ui.update { it.copy(sessionRecap = SessionRecapPreview(selected, settings.apiBase, history.recap)) }
+                }
+            }
         }
     }
 
@@ -4259,7 +4925,8 @@ class AppViewModel(
     fun refreshSessions() {
         if (isStandaloneConnection()) return
         val origin = _ui.value
-        viewModelScope.launch {
+        sessionsRefreshJob?.cancel()
+        sessionsRefreshJob = viewModelScope.launch {
             if (!taskConnectionMatches(origin)) return@launch
             val connection = origin.settings
             val apiBase = connection.apiBase
@@ -4304,7 +4971,7 @@ class AppViewModel(
                 if (!taskConnectionMatches(origin)) return@launch
                 val selected = currentSessionId()
                 if (remote.none { it.id == selected }) {
-                    val history = container.api.sessionHistory(selected, limit = 1).getOrNull()?.history
+                    val history = container.api.sessionHistory(selected, limit = 1, origin = connection).getOrNull()?.history
                     if (history != null && taskConnectionMatches(origin) && currentCacheConnectionMatches(apiBase, apiKey) && currentSessionId() == selected) {
                         _ui.update { it.copy(sessionRecap = SessionRecapPreview(selected, apiBase, history.recap)) }
                     }
@@ -4363,6 +5030,7 @@ class AppViewModel(
         if (leaving != target && !keepWorkCard) clearFocusedWorkCard()
         resetAssistantStream()
         toolStepIndex.clear()
+        openUiActionRequestIds.clear()
         val parked = parkedTurns.remove(target)
         if (parked != null && activeRuns[target]?.isNotEmpty() == true) {
             currentTurnId = parked.turnId
@@ -4375,23 +5043,25 @@ class AppViewModel(
             turnUserOrdinal = null
         }
         _ui.update {
-            it.copy(
-                bubbles = if (parked != null && activeRuns[target]?.isNotEmpty() == true) {
-                    parked.bubbles
-                } else {
-                    pendingOutboundBubbles(target)
-                },
-                historyLoading = true,
-                historyLoadingMore = false,
-                historyHasMore = false,
-                openUiInFlightTreeIds = emptySet(),
-                isResponding = activeRuns[target]?.isNotEmpty() == true,
+            clearOpenUiOnSessionSwitch(
+                it.copy(
+                    bubbles = if (parked != null && activeRuns[target]?.isNotEmpty() == true) {
+                        parked.bubbles
+                    } else {
+                        pendingOutboundBubbles(target)
+                    },
+                    historyLoading = true,
+                    historyLoadingMore = false,
+                    historyHasMore = false,
+                    isResponding = activeRuns[target]?.isNotEmpty() == true,
                 outboundQueue = outboundChatQueue.items(target),
                 progressSteps = if (parked != null && activeRuns[target]?.isNotEmpty() == true) parked.progressSteps else emptyList(),
                 liveSummary = if (parked != null && activeRuns[target]?.isNotEmpty() == true) parked.liveSummary else null,
                 processNotice = if (parked != null && activeRuns[target]?.isNotEmpty() == true) parked.processNotice else null,
                 contextInspect = null,
 
+                conversationInbox = it.conversationInbox.takeIf { leaving == target },
+                conversationReturn = it.conversationReturn.takeIf { leaving == target },
                 sessionRecap = it.sessions.firstOrNull { session -> session.id == target }
                     ?.let { session -> SessionRecapPreview(target, connection.apiBase, session.recap) },
                 contextInspectError = null,
@@ -4399,9 +5069,9 @@ class AppViewModel(
                 luckyActive = false,
                 luckySegments = 0,
                 luckyAttachments = 0,
-                luckyPending = luckyPending.values.filter { it.sessionId == target },
+                luckyPending = visibleLuckyPending(connection, target),
                 activityLine = "正在读取这轮对话",
-            )
+            ))
         }
         restoreComposerDraft(target)
         container.wsClient.replaySession(target)
@@ -4451,9 +5121,10 @@ class AppViewModel(
             val apiBase = connection.apiBase
             val apiKey = connection.apiKey
             try {
-                if (reset) {
+                // A disk snapshot or cache miss must not erase a newer socket reply.
+                if (reset && !(refreshing && forceSync)) {
                     val painted = paintCachedHistory(apiBase, apiKey, target)
-                    if (!painted && currentSessionId() == target) {
+                    if (!painted && currentSessionId() == target && _ui.value.bubbles.isEmpty()) {
                         historyMessages = emptyList()
                         historyLoadError = null
                         historyBodiesFull = true
@@ -4586,9 +5257,9 @@ class AppViewModel(
         }
     }
 
-    private fun restoreCachedSession() {
-        if (isStandaloneConnection()) return
-        viewModelScope.launch {
+    private fun restoreCachedSession(): Job? {
+        if (isStandaloneConnection()) return null
+        return viewModelScope.launch {
             val settings = container.settingsRepository.snapshot()
             val target = settings.sessionId.ifBlank { return@launch }
             if (historyMessages.isNotEmpty() || _ui.value.bubbles.isNotEmpty()) return@launch
@@ -4613,13 +5284,16 @@ class AppViewModel(
         forceSync: Boolean = false,
     ) {
         if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey)) return
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val cached = runCatching { container.sessionCache.sessionMeta(apiBase, sessionId, apiKey) }.getOrNull()
+        if (!taskConnectionMatches(origin) || currentSessionId() != sessionId || historySessionId != sessionId) return
         val remote = _ui.value.sessions.firstOrNull { it.id == sessionId }
         val action = when {
             !historyBodiesFull || historyMessages.any { it.contentTruncated } -> HistorySync.Invalidate
             historyMessages.isEmpty() && (remote?.messageCount ?: cached?.messageCount ?: 0) > 0 ->
                 HistorySync.Invalidate
-            else -> historySyncAction(cached, remote ?: RuntimeSession(id = sessionId))
+            else -> historySyncAction(cached, remote ?: RuntimeSession(id = sessionId), hasCompleteHistoryTail(cached))
         }
         // A turn that just finished, or an explicit pull, can land before the
         // session list reflects it. Do not trust an "unchanged" verdict then.
@@ -4642,8 +5316,9 @@ class AppViewModel(
             limit = SessionCachePolicy.LATEST_PAGE,
             offset = 0,
             includeFull = true,
+            origin = origin.settings,
         )
-        if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+        if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
         result.onSuccess { fetch ->
             if (isStandaloneConnection()) return@onSuccess
             if (fetch.notModified) {
@@ -4687,13 +5362,16 @@ class AppViewModel(
 
     private suspend fun syncFullHistory(apiBase: String, apiKey: String, sessionId: String) {
         if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey)) return
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val result = container.api.sessionHistory(
             sessionId,
             limit = null,
             offset = 0,
             includeFull = true,
+            origin = origin.settings,
         )
-        if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+        if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
         result.onSuccess { fetch ->
             if (fetch.notModified) {
                 finishHistoryRefresh(sessionId, offline = false, activity = historyLoadedLine(sessionId))
@@ -4805,17 +5483,20 @@ class AppViewModel(
         // server total, not from how many rows happen to be cached. Messages that
         // arrived since the cache was painted would otherwise push the page past
         // the window start and turn one "load older" into a full refetch.
+        val origin = _ui.value
         val cached = currentHistoryPage()
         var offset = olderHistoryOffset(cached.messageCount, cached.startIndex)
         var attempts = 0
         while (true) {
+            if (!taskConnectionMatches(origin)) return
             val result = container.api.sessionHistory(
                 sessionId,
                 limit = SessionCachePolicy.LATEST_PAGE,
                 offset = offset,
                 includeFull = true,
+                origin = origin.settings,
             )
-            if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+            if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
             val failure = result.exceptionOrNull()
             if (failure != null) {
                 if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId) return
@@ -4910,10 +5591,15 @@ class AppViewModel(
         if (currentSessionId() != sessionId || historyMessages.isEmpty()) return
         val match = remote.firstOrNull { it.id == sessionId } ?: return
         val meta = runCatching { container.sessionCache.sessionMeta(apiBase, sessionId, apiKey) }.getOrNull()
-        if (historySyncAction(meta, match) == HistorySync.Unchanged) return
+        if (historySyncAction(meta, match, hasCompleteHistoryTail(meta)) == HistorySync.Unchanged) return
         if (historyJob?.isActive == true) return
         syncLatestHistory(apiBase, apiKey, sessionId)
     }
+
+    private fun hasCompleteHistoryTail(meta: CachedSessionMeta?): Boolean =
+        meta != null && historyBodiesFull && historyCountConfirmed &&
+            historyMessageCount == meta.messageCount &&
+            historyStartIndex.toLong() + historyMessages.size == meta.messageCount.toLong()
 
     private fun currentHistoryPage(): MessagePage = MessagePage(
         messages = historyMessages,
@@ -5092,7 +5778,8 @@ class AppViewModel(
             }
             // A stored row and its still-pending outbox copy are one message.
             // Appending the copy put it under its own answer.
-            val stored = (bubbles + live).distinctBy { it.id }
+            val recent = completedReply?.missingRows(sessionId, current.bubbles, bubbles).orEmpty()
+            val stored = (bubbles + recent + live).distinctBy { it.id }
             val hidden = current.hiddenMessageIds
             val visible = stored.filterNot { bubble ->
                 com.luckyagent.android.data.settings.hiddenMessageKey(sessionId, bubble.id) in hidden
@@ -5330,7 +6017,7 @@ class AppViewModel(
 
     private fun compactTraceLabel(content: String): String {
         val parsed = runCatching {
-            Json { ignoreUnknownKeys = true }.decodeFromString(CompactTraceRecord.serializer(), content)
+            sharedJson.decodeFromString(CompactTraceRecord.serializer(), content)
         }.getOrNull()
         val pre = parsed?.preTokenEstimate
         val post = parsed?.postTokenEstimate
@@ -5375,7 +6062,7 @@ class AppViewModel(
         if (_ui.value.attachmentDownload.phase == AttachmentDownloadPhase.Running) return
         val descriptor = media.descriptor
         val downloadUrl = descriptor.fileUrl?.takeIf { it.isNotBlank() }
-            ?: descriptor.filePath?.let(::artifactDescriptor)?.fileUrl
+            ?: descriptor.filePath?.let { artifactDescriptor(it, origin.settings.apiBase)?.fileUrl }
         if (downloadUrl.isNullOrBlank()) {
             publishAttachmentNotice("附件没有可下载的地址", isError = true)
             return
@@ -5602,7 +6289,8 @@ class AppViewModel(
 
     fun persistComposerDraft() {
         val state = _ui.value
-        val sessionId = state.settings.sessionId
+        if (!state.settingsReady) return
+        val sessionId = state.settings.draftSessionId()
         if (sessionId.isBlank()) return
         val media = state.pendingMedia.map { item ->
             com.luckyagent.android.ui.util.draftMediaFrom(item.uri, item.fileName, item.mimeType, item.descriptor, item.sendOriginal)
@@ -5626,8 +6314,13 @@ class AppViewModel(
         }
     }
 
-    private fun restoreComposerDraft(sessionId: String) {
-        val draft = container.settingsRepository.sessionDraft(sessionId)
+    private fun ClientSettings.draftSessionId() = if (connectionMode == "standalone") standaloneSessionId else sessionId
+
+    private fun restoreComposerDraft(target: String) {
+        val owner = _ui.value.settings
+        val sessionId = if (owner.connectionMode == "standalone") owner.standaloneSessionId else target
+        if (sessionDraftStorageKey(owner) != sessionDraftStorageKey(container.settingsRepository.snapshot())) return
+        val draft = container.settingsRepository.sessionDraft(sessionId, owner)
         val quote = draft?.takeIf { it.quoteMessageId.isNotBlank() }?.let {
             MessageQuote(it.quoteMessageId, it.quoteRole, it.quoteContent)
         }
@@ -5641,7 +6334,7 @@ class AppViewModel(
                 error = if (item.fileUrl == null) "附件尚未上传，请重试" else null,
                 descriptor = item.fileUrl?.let {
                     com.luckyagent.android.data.api.MediaAttachment(
-                        type = "document",
+                        type = item.type,
                         fileId = item.fileId,
                         fileUrl = item.fileUrl,
                         filePath = item.filePath,
@@ -5680,7 +6373,15 @@ class AppViewModel(
         }
     }
 
+    private fun composerConnectionCurrent(origin: AppUiState): Boolean {
+        val stored = container.settingsRepository.snapshot()
+        return taskConnectionMatches(origin) && stored.wsUrl == origin.settings.wsUrl &&
+            stored.sessionId == origin.settings.sessionId && stored.standaloneApiBase == origin.settings.standaloneApiBase &&
+            stored.standaloneApiKey == origin.settings.standaloneApiKey
+    }
+
     fun sendComposer() {
+        if (!composerConnectionCurrent(_ui.value)) return
         if (_ui.value.settings.connectionMode == "standalone") {
             if (_ui.value.composer.trim().equals("/stop", ignoreCase = true)) {
                 _ui.update { it.copy(composer = "") }
@@ -5772,12 +6473,15 @@ class AppViewModel(
         checkStandalone()
     }
 
-    /** Aborts the standalone reply in flight and clears its indicators. */
-    private fun stopStandalone(notice: String? = "已停止") {
+    private fun invalidateStandaloneRequests() {
+        standaloneStopEpoch++
+        standaloneRequestGeneration++
+        standaloneRender++
         container.standalone.cancel()
-        standaloneJob?.cancel()
-        standaloneJob = null
-        standaloneRequestGeneration += 1
+    }
+
+    private fun stopStandalone(notice: String? = "已停止") {
+        invalidateStandaloneRequests()
         _ui.update { it.copy(isResponding = false, standaloneNotice = notice) }
     }
 
@@ -5790,16 +6494,28 @@ class AppViewModel(
     }
 
     fun compactStandalone() {
-        val settings = container.settingsRepository.snapshot()
-        val session = container.standaloneStore.load(settings.standaloneSessionId)
-        val compacted = compactStandaloneSession(session, keepRecentTokens = 800)
-        if (compacted == null) {
-            _ui.update { it.copy(standaloneNotice = "还没有足够的旧消息可以压缩") }
+        if (!isStandaloneConnection()) return
+        if (_ui.value.isResponding || standaloneWrites != 0) {
+            _ui.update { it.copy(standaloneNotice = "请在回复结束后压缩") }
             return
         }
-        container.standaloneStore.save(compacted)
-        showStandaloneSession(compacted)
-        _ui.update { it.copy(standaloneNotice = "已压缩更早的对话，最近几条还在") }
+        val settings = standaloneSettings()
+        val render = ++standaloneRender
+        viewModelScope.launch {
+            try {
+                val compacted = container.standaloneStore.update(settings.sessionId) {
+                    compactStandaloneSession(it, keepRecentTokens = 800)
+                }
+                if (render != standaloneRender || !isStandaloneRequestCurrent(settings)) return@launch
+                if (compacted != null) renderStandaloneSession(compacted, render)
+                if (render != standaloneRender || !isStandaloneRequestCurrent(settings)) return@launch
+                _ui.update { it.copy(standaloneNotice = if (compacted == null) "还没有足够的旧消息可以压缩" else "已压缩更早的对话，最近几条还在") }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (render == standaloneRender) standaloneStorageError()
+            }
+        }
     }
 
     private fun checkStandalone() {
@@ -5807,8 +6523,12 @@ class AppViewModel(
         // The probe shares the client's active call, so a stop cancels it too.
         // Capture the generation: a cancelled probe must not report a failure.
         val generation = standaloneRequestGeneration
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            container.standalone.check(settings).onSuccess { resolvedModel ->
+        viewModelScope.launch {
+            val probe = standaloneRequests.withLock {
+                if (generation != standaloneRequestGeneration || !isStandaloneRequestCurrent(settings)) return@launch
+                withContext(Dispatchers.IO) { container.standalone.check(settings) }
+            }
+            probe.onSuccess { resolvedModel ->
                 if (generation != standaloneRequestGeneration) return@onSuccess
                 if (!isStandaloneRequestCurrent(settings)) return@onSuccess
                 if (settings.model.isBlank() && resolvedModel.isNotBlank()) {
@@ -5845,10 +6565,10 @@ class AppViewModel(
             return
         }
         val sessionId = settings.sessionId
-        val stored = container.standaloneStore.load(sessionId)
+        val turnId = UUID.randomUUID().toString()
         val searchQuery = text.removePrefix("/search").trim().takeIf { text.startsWith("/search") && it.isNotBlank() }
         val userBubble = ChatBubble(
-            id = "su-${System.currentTimeMillis()}",
+            id = "su-$turnId",
             role = "user",
             content = text,
             createdAt = nowIsoTimestamp(),
@@ -5856,93 +6576,105 @@ class AppViewModel(
         pushBubble(userBubble)
         _ui.update { it.copy(composer = "", isResponding = true, standaloneNotice = if (searchQuery != null) "正在搜索" else "正在回复") }
         val generation = ++standaloneRequestGeneration
-        standaloneJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val epoch = standaloneStopEpoch
+        standaloneRender++
+        standaloneWrites++
+        viewModelScope.launch {
+            val store = container.standaloneStore
+            fun stopped() = epoch != standaloneStopEpoch || !isStandaloneSessionCurrent(sessionId)
+            var persisted = false
             try {
-                var session = stored.copy(messages = stored.messages + StandaloneMessage("user", text))
-                var promptSession = stored
-                // A stop bumps the generation; a blocking search/complete already in
-                // flight cannot be interrupted mid-call, so every step re-checks this
-                // before spending another request or writing the reply.
-                fun stopped() = generation != standaloneRequestGeneration
-                fun persistAbandoned() {
-                    container.standaloneStore.save(session)
+                try {
+                    store.addUser(sessionId, turnId, text)
+                    persisted = true
+                } finally {
+                    standaloneWrites--
                 }
-
-                val search = searchQuery?.let { query ->
-                    container.standalone.search(query).fold(
-                        onSuccess = { result ->
-                            val searchMessage = StandaloneMessage("assistant", result, kind = "search")
-                            session = session.copy(messages = session.messages + searchMessage)
-                            promptSession = promptSession.copy(messages = promptSession.messages + searchMessage)
-                            result
-                        },
-                        onFailure = { error ->
-                            val notice = "这次没有拿到外部结果：${error.message ?: "搜索失败"}"
-                            val searchMessage = StandaloneMessage("assistant", notice, kind = "search")
-                            session = session.copy(messages = session.messages + searchMessage)
-                            promptSession = promptSession.copy(messages = promptSession.messages + searchMessage)
-                            notice
-                        },
-                    )
-                }
-                if (stopped()) {
-                    persistAbandoned()
-                    return@launch
-                }
-                val prompt = buildStandaloneMessages(
-                    promptSession,
-                    if (search != null) "请结合这次搜索结果回答：\n$search\n\n用户问题：$text" else text,
-                )
-                val reply = container.standalone.complete(settings, prompt).fold(
-                    onSuccess = { it },
-                    onFailure = { error ->
-                        container.standaloneStore.save(session)
-                        // A cancelled call reports OkHttp's own text; the user asked
-                        // to stop, so keep 「已停止」 instead of showing a failure.
-                        if (stopped()) return@launch
-                        if (isStandaloneSessionCurrent(sessionId)) {
-                            showStandaloneSession(session)
-                            _ui.update { it.copy(standaloneNotice = error.message ?: "模型请求失败，已有消息还在") }
+                // The network client has one cancellable call. Queue replies, but
+                // allow later user turns to reach disk while the first call waits.
+                standaloneRequests.withLock {
+                    if (stopped() || !isStandaloneRequestCurrent(settings)) return@launch
+                    val history = store.load(sessionId)
+                    val prior = withContext(Dispatchers.Default) {
+                        val index = history.messages.indexOfFirst { it.turnId == turnId }
+                        if (index < 0) null else history.copy(messages = history.messages.take(index))
+                    } ?: return@launch
+                    if (stopped()) return@launch
+                    val search = searchQuery?.let { query ->
+                        withContext(Dispatchers.IO) {
+                            container.standalone.search(query).getOrElse { "这次没有拿到外部结果：${it.message ?: "搜索失败"}" }
                         }
-                        return@launch
-                    },
-                )
-                if (stopped()) {
-                    persistAbandoned()
-                    return@launch
+                    }
+                    if (stopped() || !isStandaloneRequestCurrent(settings)) return@launch
+                    val result = withContext(Dispatchers.IO) {
+                        val question = if (search != null) "请结合这次搜索结果回答：\n$search\n\n用户问题：$text" else text
+                        container.standalone.complete(settings, buildStandaloneMessages(prior, question))
+                    }
+                    if (stopped()) return@launch
+                    val saved = if (result.isSuccess || search != null) {
+                        store.addReply(sessionId, turnId, search, result.getOrNull(), ::stopped)
+                    } else store.load(sessionId)
+                    if (saved != null && !stopped() && standaloneWrites == 0) {
+                        renderStandaloneSession(saved, ++standaloneRender)
+                    }
+                    if (!stopped() && generation == standaloneRequestGeneration) {
+                        val notice = when {
+                            result.isFailure -> result.exceptionOrNull()?.message ?: "模型请求失败，已有消息还在"
+                            saved != null && saved.summary != history.summary -> "上下文已自动压缩"
+                            else -> null
+                        }
+                        _ui.update { it.copy(standaloneNotice = notice) }
+                    }
                 }
-                session = session.copy(
-                    title = session.title.ifBlank { text.take(24) },
-                    messages = session.messages + StandaloneMessage("assistant", reply),
-                )
-                val compacted = if (standaloneContextTokens(session) > 3000) compactStandaloneSession(session) else null
-                val saved = compacted ?: session
-                container.standaloneStore.save(saved)
-                if (!isStandaloneSessionCurrent(sessionId)) return@launch
-                showStandaloneSession(saved)
-                _ui.update { it.copy(standaloneNotice = if (compacted != null) "上下文已自动压缩" else null) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (isStandaloneRequestCurrent(settings)) {
+                    if (!persisted) _ui.update { state ->
+                        state.copy(
+                            composer = listOf(text, state.composer).filter(String::isNotEmpty).joinToString("\n"),
+                            bubbles = state.bubbles.filterNot { it.id == userBubble.id },
+                        )
+                    }
+                    standaloneStorageError()
+                }
             } finally {
-                // Every exit, including a cancel or a failed request, releases the
-                // indicator. A newer attempt owns it and settles it itself.
-                if (generation == standaloneRequestGeneration) {
-                    _ui.update { it.copy(isResponding = false) }
-                }
+                if (generation == standaloneRequestGeneration) _ui.update { it.copy(isResponding = false) }
             }
         }
     }
 
-    private fun showStandaloneSession(session: StandaloneSession? = null) {
+    private fun standaloneStorageError() {
+        _ui.update { it.copy(historyLoading = false, standaloneNotice = "会话读写失败，原文件已保留，请检查存储空间") }
+    }
+
+    private fun showStandaloneSession() {
         if (!isStandaloneConnection()) return
-        val settings = container.settingsRepository.snapshot()
-        val loaded = session ?: container.standaloneStore.load(settings.standaloneSessionId)
-        val bubbles = loaded.messages.mapIndexed { index, message ->
-            ChatBubble(
-                id = "standalone-$index-${message.content.hashCode()}",
-                role = if (message.kind == "search") "search" else message.role,
-                content = message.content,
-            )
+        val settings = standaloneSettings()
+        val render = ++standaloneRender
+        viewModelScope.launch {
+            try {
+                renderStandaloneSession(container.standaloneStore.load(settings.sessionId), render)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (render == standaloneRender && isStandaloneRequestCurrent(settings)) standaloneStorageError()
+            }
         }
-        _ui.update { it.copy(bubbles = bubbles, standaloneTokens = standaloneContextTokens(loaded), historyLoading = false) }
+    }
+
+    private suspend fun renderStandaloneSession(loaded: StandaloneSession, render: Int) {
+        val (bubbles, tokens) = withContext(Dispatchers.Default) {
+            loaded.messages.mapIndexed { index, message ->
+                ChatBubble(
+                    id = "standalone-$index-${message.content.hashCode()}",
+                    role = if (message.kind == "search") "search" else message.role,
+                    content = message.content,
+                )
+            } to standaloneContextTokens(loaded)
+        }
+        if (render != standaloneRender || !isStandaloneSessionCurrent(loaded.id)) return
+        _ui.update { it.copy(bubbles = bubbles, standaloneTokens = tokens, historyLoading = false) }
     }
 
     private fun standaloneSettings(): StandaloneSettings {
@@ -5980,11 +6712,9 @@ class AppViewModel(
             preview = preview,
             message = message,
             attachments = descriptors,
-            // The dispatcher promotes exactly one queued item to Sending.
-            status = OutboundQueueStatus.Queued,
+            status = OutboundQueueStatus.Persisting,
         )
         outboundChatQueue.add(item)
-        val persisted = persistOutbound(item)
         if (!wasRunning) {
             currentTurnId = "turn-${System.currentTimeMillis()}"
             turnSendBaseline = confirmedTurnBaseline()
@@ -6019,22 +6749,14 @@ class AppViewModel(
                 processNotice = null,
                 outboundQueue = outboundChatQueue.items(sessionId),
                 activityLine = if (wasRunning) {
-                    "消息已排队 · 当前队列 ${outboundChatQueue.items(sessionId).count { item -> item.status == OutboundQueueStatus.Sending || item.status == OutboundQueueStatus.Queued }} 条"
+                    "消息已排队 · 当前队列 ${outboundChatQueue.items(sessionId).count { item -> item.status == OutboundQueueStatus.Sending || item.status == OutboundQueueStatus.Queued || item.status == OutboundQueueStatus.Persisting }} 条"
                 } else {
                     it.activityLine
                 },
                 progressSteps = listOf(ChatProgressStep("phase-thinking", "Thinking through the request", ProgressStatus.Active)),
             )
         }
-        // Only the dispatcher sends, and only after this row is durable. A
-        // process death before that replays the same id instead of losing it.
-        persisted.invokeOnCompletion { cause ->
-            if (cause == null) viewModelScope.launch {
-                if (outboundChatQueue.findByRequestOrId(sessionId, item.id) != null) {
-                    dispatchNextOutbound(sessionId)
-                }
-            }
-        }
+        persistOutbound(item)
     }
 
     private fun dispatchPendingSessions() {
@@ -6079,6 +6801,7 @@ class AppViewModel(
         val segment = LuckyPendingSegment(
             id = id,
             sessionId = sessionId,
+            owner = sessionDraftStorageKey(_ui.value.settings),
             preview = displayText.ifBlank { "附件" }.take(80),
             message = message,
             attachments = descriptors,
@@ -6107,19 +6830,29 @@ class AppViewModel(
     }
 
     private fun deliverLuckySegment(segment: LuckyPendingSegment) {
+        val origin = _ui.value
+        fun current() = composerConnectionCurrent(origin) && segment.belongsTo(origin.settings) && luckyPending[segment.id] === segment
+        if (!current()) return
         val handle = container.wsClient.sendChat(
             segment.message,
             attachments = segment.attachments,
             sessionId = segment.sessionId,
             trackLease = false,
             requestId = segment.id,
+            origin = origin.settings,
         )
         if (handle != null) {
             inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
             return
         }
         viewModelScope.launch {
-            if (!container.wsClient.awaitConnected(segment.sessionId)) {
+            if (!current()) return@launch
+            val connected = container.wsClient.awaitConnected(segment.sessionId)
+            if (!current()) {
+                if (luckyPending[segment.id] === segment) markLuckySegmentFailed(segment.id, "会话已切换，请核对后重试")
+                return@launch
+            }
+            if (!connected) {
                 markLuckySegmentFailed(segment.id, container.wsClient.lastError.value ?: "连接超时，没有送进收集，点重试")
                 return@launch
             }
@@ -6129,6 +6862,7 @@ class AppViewModel(
                 sessionId = segment.sessionId,
                 trackLease = false,
                 requestId = segment.id,
+                origin = origin.settings,
             )
             if (retry == null) markLuckySegmentFailed(segment.id, "没有送进收集，点重试")
             else inboundEventGate.reopenRun(retry.sessionId, retry.requestId)
@@ -6143,7 +6877,7 @@ class AppViewModel(
     private fun markLuckySegmentFailed(id: String, error: String) {
         val current = luckyPending[id] ?: return
         luckyPending[id] = current.copy(error = error)
-        publishLuckyPending(error)
+        if (current.belongsTo(_ui.value.settings)) publishLuckyPending(error)
     }
 
     private fun publishLuckyPending(activity: String? = null) {
@@ -6156,12 +6890,19 @@ class AppViewModel(
         }
     }
 
-    private fun visibleLuckyPending(): List<LuckyPendingSegment> =
-        luckyPending.values.filter { it.sessionId == currentSessionId() }
+    private fun visibleLuckyPending(
+        settings: ClientSettings = _ui.value.settings,
+        target: String = settings.sessionId,
+    ): List<LuckyPendingSegment> {
+        if (luckyPending.isEmpty()) return emptyList()
+        val owner = sessionDraftStorageKey(settings)
+        return luckyPending.values.filter { it.sessionId == target && it.owner == owner }
+    }
 
     fun retryLuckySegment(id: String) {
         val segment = luckyPending[id] ?: return
-        if (segment.sessionId != currentSessionId()) return
+        val origin = _ui.value
+        if (segment.error == null || !composerConnectionCurrent(origin) || !segment.belongsTo(origin.settings)) return
         container.wsClient.connect(segment.sessionId, force = true)
         luckyPending[id] = segment.copy(error = null)
         publishLuckyPending("正在重新送进 Lucky 收集")
@@ -6183,7 +6924,7 @@ class AppViewModel(
             return
         }
         if (action == "cancel") {
-            luckyPending.entries.removeIf { it.value.sessionId == sessionId }
+            luckyPending.entries.removeIf { it.value.belongsTo(_ui.value.settings, sessionId) }
         }
         when (action) {
             "on" -> _ui.update { it.copy(luckyActive = true, activityLine = "Lucky 已开启，接下来的消息会先收集") }
@@ -6335,29 +7076,71 @@ class AppViewModel(
         }
     }
 
+    private fun applyRunCancellation(event: WsEvent) {
+        val sessionId = event.sessionId
+        // Never fall back to an unrelated foreground or the first in-flight row.
+        val run = activeRuns[sessionId]?.values?.singleOrNull { it.handle.matchesCancellation(event) } ?: return
+        val requestId = run.handle.requestId
+        val foreground = foregroundRequestIds[sessionId] == requestId
+        if (!completeRun(sessionId, requestId)) return
+        inboundEventGate.markCancelled(sessionId, requestId)
+        settleOpenUiActions(sessionId, requestId, failed = true)
+        val item = outboundChatQueue.findByRequestOrId(sessionId, requestId)
+        if (item != null) {
+            stoppedDuringRestore?.add(item.id)
+            outboundChatQueue.remove(item.id)?.let(::removePersistedOutbound)
+            publishOutboundQueue(sessionId)
+        }
+        if (foreground && sessionId == currentSessionId()) {
+            finishAssistant(null)
+            _ui.update {
+                it.copy(
+                    activityLine = "已取消。可以重新发送这一条。",
+                    isResponding = false,
+                    liveSummary = null,
+                    processNotice = "已取消",
+                    progressSteps = it.progressSteps.map { step ->
+                        if (step.status == ProgressStatus.Active) step.copy(label = "已取消", status = ProgressStatus.Complete) else step
+                    },
+                )
+            }
+            prepareNextForeground(sessionId)
+        }
+        if (item != null) dispatchNextOutbound(sessionId)
+    }
+
     fun cancelRun() {
         val sessionId = currentSessionId()
-        activeRuns[sessionId]?.keys?.forEach { inboundEventGate.markCancelled(sessionId, it) }
-        activeRuns[sessionId]?.values?.firstOrNull()?.let { run ->
-            container.wsClient.cancel(run.handle)
+        val runs = activeRuns[sessionId]
+        if (runs.isNullOrEmpty()) {
+            // No server target. Stop at most one local unsent item, including
+            // a pending disk write. Leave unrelated queued and failed rows intact.
+            val local = outboundChatQueue.items(sessionId).firstOrNull {
+                it.status == OutboundQueueStatus.Persisting || it.status == OutboundQueueStatus.Queued
+            }
+            if (local == null) {
+                _ui.update { it.copy(activityLine = "没有可定位的回复，未发送取消请求") }
+                return
+            }
+            stoppedDuringRestore?.add(local.id)
+            outboundChatQueue.remove(local.id)?.let(::removePersistedOutbound)
+            publishOutboundQueue(sessionId)
+            _ui.update { state ->
+                val pending = state.outboundQueue.any { it.status != OutboundQueueStatus.Failed }
+                state.copy(
+                    activityLine = "已取消本地待发消息",
+                    isResponding = pending,
+                    progressSteps = if (pending) state.progressSteps else emptyList(),
+                )
+            }
+            dispatchNextOutbound(sessionId)
+            return
         }
-        // Stop covers the whole session. Serialize each delete behind previous
-        // saves so a late write cannot replay a cancelled turn on restart.
-        stoppedDuringRestore?.add(sessionId)
-        outboundChatQueue.removeSession(sessionId).forEach { removePersistedOutbound(it) }
-        publishOutboundQueue(sessionId)
-        clearRuns(sessionId)
-        finishAssistant(null)
+        val run = foregroundRequestIds[sessionId]?.let { runs[it] } ?: runs.values.singleOrNull()
+        val sent = run != null && container.wsClient.cancel(run.handle)
+        // A successful WebSocket write is not a cancellation acknowledgement.
         _ui.update {
-            it.copy(
-                activityLine = "已取消。可以重新发送这一条。",
-                isResponding = false,
-                liveSummary = null,
-                processNotice = "已取消",
-                progressSteps = it.progressSteps.map { step ->
-                    if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
-                },
-            )
+            it.copy(activityLine = if (sent) "正在等待服务端确认取消" else "取消未送达，请在连接恢复后重试")
         }
     }
 
@@ -6468,6 +7251,7 @@ class AppViewModel(
     }
 
     private var taskListRequest = 0L
+    private var completeTerminalTaskVisit: Long? = null
 
     private suspend fun refreshTasksNow(forSelection: Boolean = false) {
         val start = _ui.value
@@ -6564,7 +7348,8 @@ class AppViewModel(
         stopTaskPolling()
         stopBackgroundPolling()
         stopCronPolling()
-        if (container.settingsRepository.snapshot().notifyOnCron) {
+        val settings = container.settingsRepository.snapshot()
+        if (settings.notifyOnCron && settings.connectionMode == "runtime") {
             CronWatchWork.enqueue(container.appContext, _ui.value.cronJobs)
         }
     }
@@ -6663,48 +7448,67 @@ class AppViewModel(
             _ui.update { it.finishTaskLoad(start, null, "没找到这个任务。回到聊天后重试这一条。") }
             return
         }
+        val loadedSummary = start.selectedTask?.root?.summary
+        if (!populateList && start.taskDetailError == null && completeTerminalTaskVisit == start.taskVisit &&
+            loadedSummary?.id == id && summary.status.isTerminalTaskStatus() &&
+            loadedSummary.status.equals(summary.status, ignoreCase = true) &&
+            (summary.completedAt == null || loadedSummary.completedAt == summary.completedAt)
+        ) return
+
         var partial = false
         val detailResult = if (summary.origin == TaskOrigin.Legacy) {
-            container.api.getLegacyTask(id, connection = start.settings).map { legacy ->
-                TaskDetail(
-                    root = legacy.toTaskNode(),
-                    result = legacy.result,
-                    messages = container.api.listAgentMessages(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList()),
-                    origin = TaskOrigin.Legacy,
-                )
+            coroutineScope {
+                val legacyRequest = async { container.api.getLegacyTask(id, connection = start.settings) }
+                val messagesRequest = async { container.api.listAgentMessages(id, connection = start.settings) }
+                val legacy = legacyRequest.await()
+                val messages = messagesRequest.await()
+                partial = messages.isFailure
+                legacy.map {
+                    TaskDetail(
+                        root = it.toTaskNode(),
+                        result = it.result,
+                        messages = messages.getOrDefault(emptyList()),
+                        origin = TaskOrigin.Legacy,
+                    )
+                }
             }
         } else {
             val tree = container.api.getTaskTree(id, connection = start.settings)
             if (tree.isFailure) {
                 tree.map { node -> TaskDetail(root = node.toTaskNode(), origin = TaskOrigin.Unified) }
             } else {
-                val events = container.api.getTaskEvents(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
                 if (!active()) return
-                val result = container.api.getTaskResult(id, connection = start.settings).onFailure { partial = true }.getOrNull()
-                if (!active()) return
-                val blackboard = container.api.listBlackboard(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
-                if (!active()) return
-                val messages = container.api.listAgentMessages(id, connection = start.settings).onFailure { partial = true }.getOrDefault(emptyList())
-                if (!active()) return
-                val plannerTrace = container.api.getTaskTrace(id, connection = start.settings).onFailure {
-                    if (it.message?.startsWith("task trace 404:") != true) partial = true
-                }.getOrNull()
-                tree.map { node ->
-                    TaskDetail(
-                        root = node.toTaskNode(result),
-                        events = events,
-                        result = result,
-                        blackboard = blackboard,
-                        messages = messages,
-                        plannerTrace = plannerTrace,
-                        origin = TaskOrigin.Unified,
-                    )
+                coroutineScope {
+                    val eventsRequest = async { container.api.getTaskEvents(id, connection = start.settings) }
+                    val resultRequest = async { container.api.getTaskResult(id, connection = start.settings) }
+                    val blackboardRequest = async { container.api.listBlackboard(id, connection = start.settings) }
+                    val messagesRequest = async { container.api.listAgentMessages(id, connection = start.settings) }
+                    val traceRequest = async { container.api.getTaskTrace(id, connection = start.settings) }
+                    val events = eventsRequest.await()
+                    val result = resultRequest.await()
+                    val blackboard = blackboardRequest.await()
+                    val messages = messagesRequest.await()
+                    val trace = traceRequest.await()
+                    partial = events.isFailure || result.isFailure || blackboard.isFailure || messages.isFailure ||
+                        (trace.isFailure && trace.exceptionOrNull()?.message?.startsWith("task trace 404:") != true)
+                    tree.map { node ->
+                        TaskDetail(
+                            root = node.toTaskNode(result.getOrNull()),
+                            events = events.getOrDefault(emptyList()),
+                            result = result.getOrNull(),
+                            blackboard = blackboard.getOrDefault(emptyList()),
+                            messages = messages.getOrDefault(emptyList()),
+                            plannerTrace = trace.getOrNull(),
+                            origin = TaskOrigin.Unified,
+                        )
+                    }
                 }
             }
         }
         if (!active()) return
         val detail = detailResult.getOrNull()?.takeIf { it.root.summary.id == id }
         val error = if (detail == null) "任务详情读取失败，请刷新重试。" else null
+        completeTerminalTaskVisit = start.taskVisit.takeIf { !partial && detail?.root?.summary?.status?.isTerminalTaskStatus() == true }
         _ui.update { it.finishTaskLoad(start, detail, error, eligible = true, partial = partial) }
     }
 
@@ -7172,11 +7976,12 @@ class AppViewModel(
                 historyCountConfirmed = true
                 autoTitleBlocked.remove(session.id)
                 if (isPlaceholderSessionTitle(session.title ?: title)) autoTitleCandidates += session.id
-                if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
+                persistComposerDraft()
                 if (!setSelectedSession(origin, session.id)) return@launch
                 foregroundRequestIds.remove(session.id)
                 resetAssistantStream()
                 toolStepIndex.clear()
+                openUiActionRequestIds.clear()
                 _ui.update {
                     clearOpenUiOnSessionCreate(
                         it.copy(
@@ -7289,6 +8094,9 @@ class AppViewModel(
                     val connection = origin.settings
                     runCatching { container.sessionCache.removeSession(connection.apiBase, id, connection.apiKey) }
                     if (!taskConnectionMatches(origin)) return@launch
+                    parkedTurns.remove(id)
+                    activeRuns.remove(id)
+                    foregroundRequestIds.remove(id)
                     val remaining = _ui.value.sessions.filter { it.id != id }
                     val current = container.settingsRepository.snapshot().sessionId
                     if (current == id) {
@@ -7306,8 +8114,9 @@ class AppViewModel(
                             historyMessageCount = 0
                             historyCountConfirmed = false
                             if (!setSelectedSession(origin, "")) return@launch
+                            openUiActionRequestIds.clear()
                             _ui.update {
-                                it.copy(
+                                clearOpenUiState(it).copy(
                                     bubbles = emptyList(),
                                     historyLoading = false,
                                     historyRefreshing = false,
@@ -7579,6 +8388,23 @@ class AppViewModel(
     }
 
     private companion object {
+        val sharedJson = Json { ignoreUnknownKeys = true }
+        val QUEUED_STATES = setOf("queued", "pending", "waiting", "enqueued")
+        val QUEUED_TYPES = setOf("queued", "message_queued", "run_queued")
+        val RUNNING_STATES = setOf("thinking", "executing", "running", "processing")
+        val RUNNING_TYPES = setOf(
+            "running",
+            "stream_chunk",
+            "assistant_delta",
+            "delta",
+            "chunk",
+            "tool_call",
+            "tool",
+            "tool_result",
+            "reasoning",
+        )
+        val ACCEPTED_TYPES = setOf("ack", "accepted", "run_accepted", "chat_accepted", "message_accepted")
+
         const val DEFAULT_SESSION_TITLE = "Android session"
         const val AUTO_TITLE_TIMEOUT_MS = 30_000L
         const val MAX_AUTO_TITLE_SOURCE_CHARS = 2_000
@@ -7615,6 +8441,9 @@ class AppViewModel(
         stopHostResourceWatch()
         stopTaskPolling()
         stopBackgroundPolling()
+        stopCronPolling()
+        stopApprovalPolling()
+        stopProactiveBannerPolling()
         runRecoveryJob?.cancel()
         container.wsClient.disconnect()
         super.onCleared()
@@ -7665,11 +8494,138 @@ internal class OpenUiWidgetStateStore(
     fun size(): Int = entries.size
 }
 
+internal data class OpenUiActionRequest(
+    val sessionId: String,
+    val treeId: String,
+    val selectionKey: String? = null,
+    val previousSelection: String? = null,
+    val isChartApply: Boolean = false,
+)
+
+internal fun failOpenUiChartInState(
+    state: AppUiState,
+    message: String,
+    selectionKey: String? = null,
+): AppUiState {
+    val text = message.trim().ifBlank { "计算失败" }
+    return if (selectionKey.isNullOrBlank()) {
+        state.copy(openUiChartError = text)
+    } else {
+        state.copy(openUiChartErrors = state.openUiChartErrors + (selectionKey to text))
+    }
+}
+
+internal fun isConcurrentOpenUiTerminal(
+    requestId: String?,
+    sessionId: String,
+    terminalForeground: Boolean,
+    requests: Map<String, OpenUiActionRequest>,
+): Boolean = !terminalForeground &&
+    !requestId.isNullOrBlank() &&
+    requests[requestId]?.sessionId == sessionId
+
+internal fun shouldAcceptOpenUiDelta(
+    eventSessionId: String,
+    currentSessionId: String,
+    foreground: Boolean,
+    requestId: String?,
+    tree: OpenUiDelta,
+    requests: Map<String, OpenUiActionRequest>,
+): Boolean {
+    val isActionReply = !requestId.isNullOrBlank() &&
+        requests[requestId]?.sessionId == eventSessionId &&
+        eventSessionId == currentSessionId
+    if (!foreground && !isActionReply) return false
+    if (tree.nodes.isNotEmpty()) return true
+    return tree.treeId.isNotBlank() &&
+        (tree.patch || tree.state.lowercase() in setOf("complete", "waiting_input", "streaming"))
+}
+
+internal fun settleOpenUiActionsInState(
+    state: AppUiState,
+    requests: MutableMap<String, OpenUiActionRequest>,
+    sessionId: String,
+    requestId: String? = null,
+    extraTreeId: String? = null,
+    failed: Boolean = false,
+): Pair<AppUiState, OpenUiActionRequest?> {
+    val matchedEntries = when {
+        !requestId.isNullOrBlank() -> {
+            val hit = requests[requestId]?.takeIf { it.sessionId == sessionId }
+            if (hit != null) listOf(requestId to hit) else emptyList()
+        }
+        !extraTreeId.isNullOrBlank() -> {
+            requests.entries.filter { (_, req) -> req.sessionId == sessionId && req.treeId == extraTreeId }
+                .map { it.key to it.value }
+        }
+        else -> {
+            requests.entries.filter { (_, req) -> req.sessionId == sessionId }
+                .map { it.key to it.value }
+        }
+    }
+    matchedEntries.forEach { (id, _) -> requests.remove(id) }
+    val primary = matchedEntries.firstOrNull()?.second
+    val clearedTreeIds = buildSet {
+        matchedEntries.forEach { (_, req) ->
+            if (req.treeId.isNotBlank()) add(req.treeId)
+        }
+        if (!extraTreeId.isNullOrBlank()) add(extraTreeId)
+    }
+    val nextInFlight = if (requestId == null && extraTreeId == null) {
+        emptySet()
+    } else {
+        state.openUiInFlightTreeIds - clearedTreeIds
+    }
+    var nextSelection = state.openUiSelection
+    var nextChartErrors = state.openUiChartErrors
+    var nextChartError = state.openUiChartError
+    if (failed) {
+        val rolledBack = nextSelection.toMutableMap()
+        var changed = false
+        matchedEntries.forEach { (_, req) ->
+            val key = req.selectionKey ?: return@forEach
+            if (!req.isChartApply) {
+                if (req.previousSelection == null) rolledBack.remove(key) else rolledBack[key] = req.previousSelection
+                changed = true
+            }
+        }
+        if (changed) nextSelection = rolledBack
+    } else {
+        val keysToClear = matchedEntries.mapNotNull { (_, req) -> req.selectionKey?.takeIf { req.isChartApply } }.toSet()
+        if (keysToClear.isNotEmpty() || clearedTreeIds.isNotEmpty()) {
+            nextChartErrors = nextChartErrors.filterKeys { key ->
+                key !in keysToClear && clearedTreeIds.none { tid -> openUiNodeKeyMatchesTree(key, tid) }
+            }
+        }
+        nextChartError = null
+    }
+    val nextState = state.copy(
+        openUiSelection = nextSelection,
+        openUiInFlightTreeIds = nextInFlight,
+        openUiChartErrors = nextChartErrors,
+        openUiChartError = nextChartError,
+    )
+    return nextState to primary
+}
+
 internal fun attachOpenUiDeltaToBubbles(
     bubbles: List<ChatBubble>,
     tree: OpenUiDelta,
 ): List<ChatBubble>? {
     val updated = bubbles.toMutableList()
+    if (tree.nodes.isEmpty()) {
+        if (tree.treeId.isBlank()) return null
+        val matchIdx = updated.indexOfLast { it.openUi?.treeId == tree.treeId }
+        if (matchIdx < 0) return null
+        val existing = updated[matchIdx].openUi!!
+        val next = if (tree.patch) {
+            existing.mergePatch(tree)
+        } else {
+            existing.copy(state = tree.state.ifBlank { existing.state }, patch = false)
+        }
+        updated[matchIdx] = updated[matchIdx].copy(openUi = next)
+        return updated
+    }
     if (tree.patch && tree.treeId.isNotBlank()) {
         val patchIdx = updated.indexOfLast { it.openUi?.treeId == tree.treeId }
         if (patchIdx >= 0) {
@@ -7677,30 +8633,52 @@ internal fun attachOpenUiDeltaToBubbles(
             return updated
         }
     }
-    val idx = updated.indexOfLast {
-        it.role.equals("assistant", true) && !it.isIntermediate && (it.streaming || it.openUi != null)
-    }
-    if (idx < 0) return null
+    val lastUserIdx = updated.indexOfLast { it.role.equals("user", true) }
+    val searchStart = (lastUserIdx + 1).coerceAtLeast(0)
+    val idx = (updated.lastIndex downTo searchStart).firstOrNull { i ->
+        val b = updated[i]
+        b.role.equals("assistant", true) && !b.isIntermediate && (b.streaming || b.openUi != null)
+    } ?: return null
     val existing = updated[idx].openUi
-    val nextTree = if (tree.patch && existing != null && (existing.treeId == tree.treeId || existing.treeId.isBlank() || tree.treeId.isBlank())) {
-        existing.mergePatch(tree)
-    } else {
-        tree
+    if (tree.patch) {
+        if (existing == null || (existing.treeId != tree.treeId && existing.treeId.isNotBlank() && tree.treeId.isNotBlank())) {
+            return null
+        }
+        updated[idx] = updated[idx].copy(openUi = existing.mergePatch(tree))
+        return updated
     }
-    updated[idx] = updated[idx].copy(openUi = nextTree)
+    if (existing != null &&
+        !existing.state.equals("streaming", ignoreCase = true) &&
+        existing.treeId.isNotBlank() &&
+        tree.treeId.isNotBlank() &&
+        existing.treeId != tree.treeId
+    ) {
+        return null
+    }
+    updated[idx] = updated[idx].copy(openUi = tree)
     return updated
 }
+
+internal fun clearOpenUiState(state: AppUiState): AppUiState = state.copy(
+    openUiSelection = emptyMap(),
+    openUiInFlightTreeIds = emptySet(),
+    openUiChartErrors = emptyMap(),
+    openUiChartError = null,
+)
 
 internal fun clearOpenUiOnEndpointChange(
     state: AppUiState,
     store: OpenUiWidgetStateStore,
 ): AppUiState {
     store.clearAll()
-    return state.copy(openUiInFlightTreeIds = emptySet())
+    return clearOpenUiState(state)
 }
 
+internal fun clearOpenUiOnSessionSwitch(state: AppUiState): AppUiState =
+    clearOpenUiState(state)
+
 internal fun clearOpenUiOnSessionCreate(state: AppUiState): AppUiState =
-    state.copy(openUiInFlightTreeIds = emptySet())
+    clearOpenUiState(state)
 
 internal fun applySocketStateToUi(
     state: AppUiState,
@@ -7715,3 +8693,350 @@ internal fun applySocketStateToUi(
         openUiInFlightTreeIds = if (disconnected) emptySet() else state.openUiInFlightTreeIds,
     )
 }
+
+internal enum class OpenUiStructuredActionRoute { DeterministicHost, WebSocketTurn }
+
+internal fun classifyOpenUiStructuredAction(action: OpenUiAction): OpenUiStructuredActionRoute =
+    if (OpenUiHostRpcDispatcher.isDeterministicAction(action)) {
+        OpenUiStructuredActionRoute.DeterministicHost
+    } else {
+        OpenUiStructuredActionRoute.WebSocketTurn
+    }
+
+internal fun openUiRpcBlockReason(
+    isStandalone: Boolean,
+    apiBaseBlank: Boolean,
+    connectionMatches: Boolean = true,
+    op: String,
+    isInteractive: Boolean,
+): Throwable? {
+    if (isStandalone) return IllegalStateException("独立模式不支持宿主机调用")
+    if (apiBaseBlank) return IllegalStateException("未配置服务器地址")
+    if (!connectionMatches) return IllegalStateException("连接已切换")
+    val trimmed = op.trim()
+    if (OpenUiHostRpcDispatcher.isMutationOperation(trimmed) && !isInteractive) {
+        return IllegalArgumentException("非交互状态下禁止执行变更操作: $trimmed")
+    }
+    return null
+}
+
+private val OpenUiRpcJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+internal fun createOpenUiHostBackend(
+    api: LuckyAgentApi,
+    origin: AppUiState,
+    artifactDescriptorFor: (path: String, apiBase: String) -> MediaAttachment? = { path, apiBase ->
+        artifactDownloadUrl(path, apiBase)?.let { url ->
+            MediaAttachment(
+                fileUrl = url,
+                filePath = path,
+                fileName = sanitizeFileName(path.replace('\\', '/').substringAfterLast('/')),
+            )
+        }
+    },
+    downloadAttachment: suspend (MediaAttachment, ClientSettings) -> Result<AttachmentDownload>,
+    downloadDeliverableBundle: suspend (List<String>, String, ClientSettings) -> Result<AttachmentDownload>,
+    isTaskCurrent: () -> Boolean = { true },
+    submitApproval: suspend (PendingApproval, String, String) -> Result<Unit> = { _, _, _ ->
+        Result.failure(IllegalStateException("当前没有可用的审批入口"))
+    },
+    currentSessionIdProvider: () -> String = { origin.settings.sessionId.ifBlank { "android-main" } },
+    onSwitchModelSuccess: (kind: String, model: String) -> Unit = { _, _ -> },
+    onSetModelEffortSuccess: (ModelEffortResponse) -> Unit = {},
+    onPatchRuntimeConfigSuccess: (RuntimeConfigPatchResponse) -> Unit = {},
+    onSetPluginEnabledSuccess: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onSetSkillEnabledSuccess: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onStartGatewaySuccess: (platform: String) -> Unit = {},
+    onStopGatewaySuccess: (platform: String) -> Unit = {},
+    onCompactSessionSuccess: (targetId: String, CompactSessionResult) -> Unit = { _, _ -> },
+    onAttachmentDownloaded: (AttachmentDownload, mimeType: String?) -> Unit = { _, _ -> },
+): OpenUiHostBackend = object : OpenUiHostBackend {
+    private val settings = origin.settings
+
+    override suspend fun listTerminalTasks(): Result<JsonElement> =
+        api.listTerminalTasks(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun getTerminalTaskOutput(taskId: String, offset: Long, limit: Int): Result<JsonElement> =
+        api.getTerminalTaskOutput(taskId, offset, limit, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun queryRuntimeLogs(
+        level: String?,
+        component: String?,
+        q: String?,
+        afterSeq: Long,
+        limit: Int,
+    ): Result<JsonElement> =
+        api.queryRuntimeLogs(level, component, q, afterSeq, limit, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun getUsageInsights(window: String?, sessionId: String?, groupBy: String?): Result<JsonElement> =
+        api.getUsageInsights(window, sessionId, groupBy, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listWorkspaceFiles(path: String, recursive: Boolean, limit: Int): Result<JsonElement> =
+        api.listWorkspaceFiles(path, recursive, limit, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun previewWorkspaceFile(path: String, startLine: Int, maxLines: Int): Result<JsonElement> =
+        api.previewWorkspaceFile(path, startLine, maxLines, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listWorkspaceLocks(): Result<JsonElement> =
+        api.listWorkspaceLocks(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listDeliverables(): Result<JsonElement> =
+        api.listDeliverables(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listToolDownloads(): Result<JsonElement> =
+        api.listToolDownloads(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listModels(kind: String?, refresh: Boolean): Result<JsonElement> =
+        api.listModels(kind, refresh, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun getConfig(): Result<JsonElement> =
+        api.getRuntimeConfig(settings).map { snapshot ->
+            buildJsonObject {
+                put("config", snapshot.config)
+                snapshot.etag?.takeIf { it.isNotBlank() }?.let { put("etag", it) }
+            }
+        }
+
+    override suspend fun listSkills(): Result<JsonElement> =
+        api.listSkills(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listPlugins(): Result<JsonElement> =
+        api.listPlugins(settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listGateways(): Result<JsonElement> =
+        api.listGateways(settings).map { list ->
+            buildJsonObject {
+                put("gateways", OpenUiRpcJson.encodeToJsonElement(list))
+                put("count", list.size)
+            }
+        }
+
+    override suspend fun listApprovals(): Result<JsonElement> =
+        api.listApprovals(settings).map { list ->
+            buildJsonObject {
+                put("approvals", OpenUiRpcJson.encodeToJsonElement(list))
+                put("count", list.size)
+            }
+        }
+
+    override suspend fun getMemoryGraph(limit: Int, includeIsolated: Boolean): Result<JsonElement> =
+        api.memoryGraph(limit, includeIsolated, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun listSessions(query: String): Result<JsonElement> =
+        api.listSessions(query, settings).map { list ->
+            buildJsonObject {
+                put("sessions", OpenUiRpcJson.encodeToJsonElement(list))
+                put("count", list.size)
+            }
+        }
+
+    override suspend fun switchModel(kind: String, model: String, provider: String?): Result<JsonElement> =
+        api.switchModel(kind, model, provider, settings).map {
+            if (isTaskCurrent()) onSwitchModelSuccess(kind, model)
+            buildJsonObject {
+                put("ok", true)
+                put("kind", kind)
+                put("model", model)
+                provider?.takeIf { it.isNotBlank() }?.let { put("provider", it) }
+            }
+        }
+
+    override suspend fun setModelEffort(effort: String): Result<JsonElement> =
+        api.setModelEffort(effort, settings).map { next ->
+            if (isTaskCurrent()) onSetModelEffortSuccess(next)
+            OpenUiRpcJson.encodeToJsonElement(next)
+        }
+
+    override suspend fun patchRuntimeConfig(
+        patch: JsonObject,
+        clearSecrets: List<String>,
+        ifMatch: String?,
+        dryRun: Boolean,
+    ): Result<JsonElement> {
+        val effectiveIfMatch = ifMatch?.takeIf { it.isNotBlank() } ?: origin.runtimeConfigEtag
+        return api.patchRuntimeConfig(patch, clearSecrets, effectiveIfMatch, dryRun, settings).map { result ->
+            if (!dryRun && !result.dryRun && isTaskCurrent()) {
+                onPatchRuntimeConfigSuccess(result)
+            }
+            OpenUiRpcJson.encodeToJsonElement(result)
+        }
+    }
+
+    override suspend fun setPluginEnabled(name: String, enabled: Boolean): Result<JsonElement> =
+        api.setPluginEnabled(name, enabled, settings).map { changed ->
+            if (isTaskCurrent()) onSetPluginEnabledSuccess(name, enabled)
+            OpenUiRpcJson.encodeToJsonElement(changed)
+        }
+
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean): Result<JsonElement> =
+        api.setSkillEnabled(name, enabled, settings).map {
+            if (isTaskCurrent()) onSetSkillEnabledSuccess(name, enabled)
+            buildJsonObject {
+                put("ok", true)
+                put("name", name)
+                put("enabled", enabled)
+            }
+        }
+
+    override suspend fun startGateway(platform: String, token: String?): Result<JsonElement> =
+        api.startGateway(platform, token, settings).map {
+            if (isTaskCurrent()) onStartGatewaySuccess(platform)
+            buildJsonObject {
+                put("ok", true)
+                put("platform", platform)
+                put("running", true)
+            }
+        }
+
+    override suspend fun stopGateway(platform: String): Result<JsonElement> =
+        api.stopGateway(platform, settings).map {
+            if (isTaskCurrent()) onStopGatewaySuccess(platform)
+            buildJsonObject {
+                put("ok", true)
+                put("platform", platform)
+                put("running", false)
+            }
+        }
+
+    override suspend fun resolveApproval(
+        provider: String,
+        approvalId: String,
+        decision: String,
+        input: String,
+    ): Result<JsonElement> {
+        val choice = OpenUiHostRpcDispatcher.ApprovalChoice(provider, approvalId, decision, input)
+        val approval = origin.openUiApproval(choice)
+            ?: return Result.failure(IllegalStateException("审批已失效，请在聊天页确认"))
+        return submitApproval(approval, decision, input).map {
+            buildJsonObject {
+                put("ok", true)
+                put("provider", approval.provider)
+                put("approval_id", approvalId)
+                put("decision", decision)
+            }
+        }
+    }
+
+    override suspend fun compactSession(sessionId: String?, forceLocal: Boolean): Result<JsonElement> {
+        val targetId = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: currentSessionIdProvider()
+        return api.compactSession(targetId, dryRun = false, forceLocal = forceLocal, origin = settings).map { result ->
+            if (isTaskCurrent()) onCompactSessionSuccess(targetId, result)
+            OpenUiRpcJson.encodeToJsonElement(result)
+        }
+    }
+
+    override suspend fun downloadDeliverable(
+        deliverable: String,
+        fileUrl: String?,
+        fileName: String?,
+        mimeType: String?,
+    ): Result<JsonElement> {
+        var matchedEntry: DeliverableEntry? = null
+        val resolvedUrl = fileUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: artifactDescriptorFor(deliverable, settings.apiBase)?.fileUrl
+            ?: deliverable.trim().takeIf {
+                it.startsWith("/api/") || it.startsWith("http://") || it.startsWith("https://")
+            }
+            ?: api.listDeliverables(settings).getOrNull()?.let { resp ->
+                val items = resp.deliverables.ifEmpty { resp.entries }
+                matchedEntry = items.firstOrNull { it.id == deliverable }
+                    ?: items.firstOrNull {
+                        !Regex("[0-9a-f]{16}").matches(deliverable) &&
+                            (it.filePath == deliverable || it.fileName == deliverable)
+                    }
+                matchedEntry?.fileUrl?.takeIf { it.isNotBlank() }
+                    ?: matchedEntry?.filePath?.let { artifactDescriptorFor(it, settings.apiBase)?.fileUrl }
+            }
+        if (resolvedUrl.isNullOrBlank() || deliverableStoredName(resolvedUrl, settings.apiBase) == null) {
+            return Result.failure(IllegalArgumentException("未找到可下载的交付物地址"))
+        }
+        val resolvedFileName = fileName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedEntry?.fileName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: deliverable.substringAfterLast('/')
+        val resolvedMimeType = mimeType?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedEntry?.mimeType?.trim()?.takeIf { it.isNotEmpty() }
+        val descriptor = MediaAttachment(
+            fileId = deliverable,
+            fileUrl = resolvedUrl,
+            filePath = matchedEntry?.filePath?.takeIf { it.isNotBlank() } ?: deliverable,
+            fileName = sanitizeFileName(resolvedFileName),
+            mimeType = resolvedMimeType,
+        )
+        return downloadAttachment(descriptor, settings).map { saved ->
+            if (isTaskCurrent()) onAttachmentDownloaded(saved, descriptor.mimeType)
+            encodeAttachmentDownloadResult(saved.displayName, saved.uri.toString())
+        }
+    }
+
+    override suspend fun createDeliverableLink(deliverable: String, ttlSeconds: Long?): Result<JsonElement> =
+        api.createDeliverableLink(deliverable, ttlSeconds, settings).mapCatching { response ->
+            val link = resolveDeliverableShareLink(response, settings.apiBase)
+                ?: error("返回的分享链接无效")
+            OpenUiRpcJson.encodeToJsonElement(response.copy(url = link.url, token = link.token))
+        }
+
+    override suspend fun revokeDeliverableLink(token: String): Result<JsonElement> =
+        api.revokeDeliverableLink(token, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("token", token)
+                put("revoked", true)
+            }
+        }
+
+    override suspend fun downloadDeliverableBundle(deliverables: List<String>, bundleName: String): Result<JsonElement> =
+        downloadDeliverableBundle(deliverables, bundleName, settings).map { saved ->
+            if (isTaskCurrent()) onAttachmentDownloaded(saved, "application/zip")
+            encodeAttachmentDownloadResult(saved.displayName, saved.uri.toString())
+        }
+
+    override suspend fun sendTerminalInput(taskId: String, input: String, eof: Boolean): Result<JsonElement> =
+        api.sendTerminalInput(taskId, input, eof, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("task_id", taskId)
+            }
+        }
+
+    override suspend fun killTerminalTask(taskId: String): Result<JsonElement> =
+        api.killTerminalTask(taskId, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("task_id", taskId)
+            }
+        }
+
+    override suspend fun lockWorkspacePath(path: String, reason: String): Result<JsonElement> =
+        api.addWorkspaceLock(path, reason, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun unlockWorkspacePath(path: String): Result<JsonElement> =
+        api.removeWorkspaceLock(path, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("path", path)
+                put("unlocked", true)
+            }
+        }
+
+    override suspend fun installToolDownload(name: String): Result<JsonElement> =
+        api.installToolDownload(name, settings).map { OpenUiRpcJson.encodeToJsonElement(it) }
+
+    override suspend fun deleteToolDownload(name: String): Result<JsonElement> =
+        api.deleteToolDownload(name, settings).map {
+            buildJsonObject {
+                put("ok", true)
+                put("name", name)
+                put("deleted", true)
+            }
+        }
+}
+
+internal fun encodeAttachmentDownloadResult(displayName: String, uriString: String): JsonObject =
+    buildJsonObject {
+        put("ok", true)
+        put("display_name", displayName)
+        put("uri", uriString)
+    }

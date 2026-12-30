@@ -1,6 +1,5 @@
 package com.luckyagent.android.ui.components
 
-import android.provider.Settings
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.compose.foundation.Canvas
@@ -20,6 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,7 +38,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -50,6 +51,9 @@ import com.luckyagent.android.data.api.MemoryGraphEdge
 import com.luckyagent.android.data.api.MemoryGraphNode
 import com.luckyagent.android.ui.graph.*
 import com.luckyagent.android.ui.theme.CloverTheme
+import com.luckyagent.android.ui.theme.CloverRadii
+import com.luckyagent.android.ui.theme.memoryNodeColor
+import com.luckyagent.android.ui.theme.memoryTraceColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -72,7 +76,6 @@ fun MemoryGraphPanel(
     truncated: Boolean = false,
 ) {
     val cloverColors = CloverTheme.colors
-    val isDark = CloverTheme.isDark
     val nodeMap = remember(nodes) { nodes.associateBy { it.id } }
     val topology = remember(nodes, edges) {
         GraphTopology(nodes.map { it.id }, edges.map { GraphLink(it.source, it.target, it.weight ?: 1) })
@@ -85,14 +88,14 @@ fun MemoryGraphPanel(
     var forces by remember { mutableStateOf(GraphForces()) }
     var optionsOpen by remember { mutableStateOf(false) }
     var browserOpen by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    var paused by remember {
-        mutableStateOf(Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f)
-    }
+    val reducedMotion = rememberSystemReducedMotion()
+    var pauseOverride by remember { mutableStateOf<Boolean?>(null) }
+    val paused = pauseOverride ?: reducedMotion ?: true
     var reheat by remember { mutableIntStateOf(0) }
     var layoutActive by remember { mutableStateOf(false) }
     var dragged by remember { mutableStateOf<GraphPin?>(null) }
     // Keep hidden nodes' positions so switching search/local views does not reshuffle the vault.
+    val retainedPositions = remember { HashMap<String, GraphPoint>() }
     var positions by remember { mutableStateOf(emptyMap<String, GraphPoint>()) }
     var camera by remember { mutableStateOf(GraphCamera()) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
@@ -100,13 +103,15 @@ fun MemoryGraphPanel(
     val density = LocalDensity.current
     val padding = with(density) { 32.dp.toPx() }
     val hitRadius = with(density) { 24.dp.toPx() }
+    val dashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) }
+    }
     val labelFontSize = MaterialTheme.typography.labelMedium.fontSize
     val labelSize = with(density) { labelFontSize.toPx() }
     val labelWidth = with(density) { 160.dp.toPx() }
 
     LaunchedEffect(topology) {
         if (localRoot !in topology.nodeIds) localRoot = null
-        positions = positions.filterKeys { it in nodeMap }
     }
     val graph = remember(topology, search, localRoot, depth, incoming, outgoing, showUnresolved, includeIsolated) {
         val term = search.trim()
@@ -141,14 +146,28 @@ fun MemoryGraphPanel(
         }
     }
 
-    LaunchedEffect(graph, forces, paused, reheat, dragged?.id) {
+    val edgeHops = remember(graph, revealedEdges) {
+        Array(graph.links.size) { i ->
+            val edge = graph.links[i]
+            revealedEdges["${edge.source}|${edge.target}"] ?: revealedEdges["${edge.target}|${edge.source}"]
+        }
+    }
+    val latestAutoFit by rememberUpdatedState(autoFit)
+    val latestViewport by rememberUpdatedState(viewport)
+    LaunchedEffect(graph, forces, paused, reducedMotion, reheat, dragged?.id) {
         layoutActive = false
-        if (graph.nodeIds.isEmpty()) return@LaunchedEffect
-        val seeds = positions.filterKeys { it in nodeMap }
+        if (reducedMotion == null && pauseOverride == null) return@LaunchedEffect
+        retainedPositions.putAll(positions)
+        retainedPositions.keys.retainAll(nodeMap.keys)
+        if (graph.nodeIds.isEmpty()) {
+            positions = emptyMap()
+            return@LaunchedEffect
+        }
+        val seeds = retainedPositions.filterKeys { it in visibleIds }
         val simulation = withContext(Dispatchers.Default) { ForceSimulation(graph, seeds, forces) }
         if (paused && seeds.isEmpty()) {
             // System reduced-motion users receive one settled frame, then the layout stops.
-            positions = withContext(Dispatchers.Default) {
+            val settled = withContext(Dispatchers.Default) {
                 var steps = 0
                 while (simulation.active && steps < 300) {
                     ensureActive()
@@ -157,10 +176,23 @@ fun MemoryGraphPanel(
                 }
                 simulation.snapshot()
             }
+            positions = settled
+            val vp = latestViewport
+            if (latestAutoFit && vp.width > 0 && vp.height > 0) {
+                camera = GraphCamera.fit(settled.values,
+                    vp.width.toFloat(), vp.height.toFloat(), padding)
+            }
             return@LaunchedEffect
         }
-        positions = seeds + simulation.snapshot()
-        if (paused) return@LaunchedEffect
+        val initialPositions = simulation.snapshot()
+        positions = initialPositions
+        if (paused) {
+            val vp = latestViewport
+            if (latestAutoFit && vp.width > 0 && vp.height > 0) {
+                camera = GraphCamera.fit(initialPositions.values, vp.width.toFloat(), vp.height.toFloat(), padding)
+            }
+            return@LaunchedEffect
+        }
         layoutActive = true
         try {
             var lastTick = 0L
@@ -175,22 +207,22 @@ fun MemoryGraphPanel(
                     simulation.snapshot()
                 }
                 if (!simulation.active && pin == null) break
-                positions = positions.filterKeys { it in nodeMap } + frame
-                // A pointer update during a worker tick must not be overwritten by that old pin.
-                dragged?.let { positions = positions + (it.id to it.point) }
+                val nextPositions = if (dragged == null) frame else frame + (dragged!!.id to dragged!!.point)
+                positions = nextPositions
+                val vp = latestViewport
+                if (latestAutoFit && vp.width > 0 && vp.height > 0) {
+                    camera = GraphCamera.fit(nextPositions.values,
+                        vp.width.toFloat(), vp.height.toFloat(), padding)
+                }
             }
         } finally {
             layoutActive = false
         }
     }
-    LaunchedEffect(positions, graph, viewport, autoFit, padding) {
-        if (autoFit && viewport.width > 0 && viewport.height > 0) {
-            camera = GraphCamera.fit(
-                positions.filterKeys { it in visibleIds }.values,
-                viewport.width.toFloat(),
-                viewport.height.toFloat(),
-                padding,
-            )
+    LaunchedEffect(graph, viewport, autoFit, padding) {
+        if (autoFit && viewport.width > 0 && viewport.height > 0 && positions.isNotEmpty()) {
+            camera = GraphCamera.fit(positions.filterKeys { it in visibleIds }.values,
+                viewport.width.toFloat(), viewport.height.toFloat(), padding)
         }
     }
 
@@ -215,12 +247,13 @@ fun MemoryGraphPanel(
     val latestSelected by rememberUpdatedState(selected)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestNodeMap by rememberUpdatedState(nodeMap)
+    val panelShape = RoundedCornerShape(CloverRadii.Card)
     Column(
         modifier
-            .shadow(2.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
+            .shadow(2.dp, panelShape)
+            .clip(panelShape)
             .background(cloverColors.surface)
-            .border(1.dp, cloverColors.border, RoundedCornerShape(20.dp)),
+            .border(1.dp, cloverColors.border, panelShape),
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -249,9 +282,9 @@ fun MemoryGraphPanel(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             TextButton(onClick = { autoFit = true }) { Text("适配") }
-            TextButton(onClick = { zoom(.8f) }, modifier = Modifier.semantics { contentDescription = "缩小" }) { Text("−") }
-            TextButton(onClick = { zoom(1.25f) }, modifier = Modifier.semantics { contentDescription = "放大" }) { Text("+") }
-            TextButton(onClick = { if (!paused && !layoutActive) reheat++ else paused = !paused }) {
+            IconButton(onClick = { zoom(.8f) }) { Icon(Icons.Outlined.Remove, contentDescription = "缩小") }
+            IconButton(onClick = { zoom(1.25f) }) { Icon(Icons.Outlined.Add, contentDescription = "放大") }
+            TextButton(onClick = { if (!paused && !layoutActive) reheat++ else pauseOverride = !paused }) {
                 Text(if (paused) "继续布局" else if (layoutActive) "暂停布局" else "重新分布")
             }
             FilterChip(localRoot == null, { localRoot = null; autoFit = true }, label = { Text("全部笔记") })
@@ -355,17 +388,16 @@ fun MemoryGraphPanel(
             val width = size.width
             val height = size.height
             fun screen(point: GraphPoint): Offset = camera.toScreen(point, width, height).let { Offset(it.x, it.y) }
-            graph.links.forEach { edge ->
-                val from = positions[edge.source] ?: return@forEach
-                val to = positions[edge.target] ?: return@forEach
+            graph.links.forEachIndexed { linkIndex, edge ->
+                val from = positions[edge.source] ?: return@forEachIndexed
+                val to = positions[edge.target] ?: return@forEachIndexed
                 val a = screen(from)
                 val b = screen(to)
                 if ((a.x < 0 && b.x < 0) || (a.x > width && b.x > width) ||
-                    (a.y < 0 && b.y < 0) || (a.y > height && b.y > height)
-                ) return@forEach
-                val hop = revealedEdges["${edge.source}|${edge.target}"] ?: revealedEdges["${edge.target}|${edge.source}"]
+                    (a.y < 0 && b.y < 0) || (a.y > height && b.y > height)) return@forEachIndexed
+                val hop = edgeHops.getOrNull(linkIndex)
                 val color = when {
-                    hop != null -> memoryTraceColor(hop, isDark)
+                    hop != null -> cloverColors.memoryTraceColor(hop)
                     revealed.isNotEmpty() -> cloverColors.border.copy(alpha = .35f)
                     selected == edge.source || selected == edge.target -> cloverColors.accent
                     selected != null -> cloverColors.border.copy(alpha = .35f)
@@ -382,19 +414,12 @@ fun MemoryGraphPanel(
                 if (p.x + radius + 80.dp.toPx() < 0 || p.x - radius - 80.dp.toPx() > width ||
                     p.y + radius + labelSize * 2 < 0 || p.y - radius - labelSize * 2 > height
                 ) return@forEach
-                val fill = revealed[id]?.let { memoryTraceColor(it, isDark) }
-                    ?: memoryNodeColor(node.degree ?: 0, isDark, cloverColors.accent)
+                val fill = revealed[id]?.let { cloverColors.memoryTraceColor(it) }
+                    ?: cloverColors.memoryNodeColor(node.degree ?: 0)
                 val alpha = if (focusIds.isNotEmpty() && id !in focusIds && id !in revealed) .3f else 1f
                 if (node.resolved != false) drawCircle(fill.copy(alpha = alpha), radius, p)
-                else drawCircle(
-                    cloverColors.accent.copy(alpha = alpha),
-                    radius,
-                    p,
-                    style = Stroke(
-                        2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
-                    ),
-                )
+                else drawCircle(cloverColors.accent.copy(alpha = alpha), radius, p, style = Stroke(2.dp.toPx(),
+                    pathEffect = dashEffect))
                 if (id == selected || id == localRoot) drawCircle(cloverColors.accent, radius + 4.dp.toPx(), p, style = Stroke(2.dp.toPx()))
                 if (id == selected || id == localRoot || id in revealed || id in standingLabels || camera.scale > 1.5f) {
                     labelPaint.color = cloverColors.textSecondary.copy(alpha = alpha).toArgb()
@@ -414,12 +439,12 @@ fun MemoryGraphPanel(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (revealed.isEmpty()) {
-                LegendDot("0–2 关联", memoryNodeColor(0, isDark, cloverColors.accent), cloverColors.textTertiary)
-                LegendDot("3–5", cloverColors.accent, cloverColors.textTertiary)
-                LegendDot("6–11", memoryNodeColor(6, isDark, cloverColors.accent), cloverColors.textTertiary)
-                LegendDot("12+", memoryNodeColor(12, isDark, cloverColors.accent), cloverColors.textTertiary)
+                LegendDot("0–2 关联", cloverColors.memoryNodeColor(0), cloverColors.textTertiary)
+                LegendDot("3–5", cloverColors.memoryNodeColor(3), cloverColors.textTertiary)
+                LegendDot("6–11", cloverColors.memoryNodeColor(6), cloverColors.textTertiary)
+                LegendDot("12+", cloverColors.memoryNodeColor(12), cloverColors.textTertiary)
             } else (0..3).forEach {
-                LegendDot(if (it == 0) "种子" else "第 $it 跳", memoryTraceColor(it, isDark), cloverColors.textTertiary)
+                LegendDot(if (it == 0) "种子" else "第 $it 跳", cloverColors.memoryTraceColor(it), cloverColors.textTertiary)
             }
             LegendDot("待解析", cloverColors.accent, cloverColors.textTertiary, hollow = true)
         }
@@ -506,20 +531,6 @@ private fun GraphToggle(label: String, checked: Boolean, onChange: (Boolean) -> 
 private fun ForceSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Text(label, style = MaterialTheme.typography.labelMedium)
     Slider(value, onChange, valueRange = range, modifier = Modifier.semantics { contentDescription = label })
-}
-
-internal fun memoryNodeColor(degree: Int, darkTheme: Boolean, accent: Color): Color = when {
-    degree >= 12 -> if (darkTheme) Color(0xFF7EA9FF) else Color(0xFF2D68D8)
-    degree >= 6 -> if (darkTheme) Color(0xFF5DC4AB) else Color(0xFF1F826A)
-    degree >= 3 -> accent
-    else -> if (darkTheme) Color(0xFF93A1B8) else Color(0xFF5D6B82)
-}
-
-internal fun memoryTraceColor(depth: Int, darkTheme: Boolean): Color = when (depth) {
-    0 -> if (darkTheme) Color(0xFF70D7BD) else Color(0xFF17876F)
-    1 -> if (darkTheme) Color(0xFFFFC66D) else Color(0xFFB57214)
-    2 -> if (darkTheme) Color(0xFFFF8E6E) else Color(0xFFC94B2B)
-    else -> if (darkTheme) Color(0xFFD38BFF) else Color(0xFF833FC4)
 }
 
 @Composable

@@ -6,6 +6,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  luckyagent_android_fonts:
+    path: ../app/src/main
 dev_dependencies:
   flutter_test:
     sdk: flutter

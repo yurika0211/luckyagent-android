@@ -303,7 +303,7 @@ internal fun FlutterChat(
                     }
                     "historyMedia", "mediaPreview", "richClose", "richOriginal", "richBlock",
                     "richNode", "richCitation", "richLink", "richLoadFull", "richChoice", "richAttachment", "richDownload",
-                    "richCancelDownload", "richOpenFile" -> richMedia.handle(name, value)
+                    "richCancelDownload", "richOpenFile", "richBundleZip" -> richMedia.handle(name, value)
                     "sessionCard" -> if (value == current.settings.showSessionCard.toString()) {
                         vm.updateSettings { it.copy(showSessionCard = !it.showSessionCard) }
                     }

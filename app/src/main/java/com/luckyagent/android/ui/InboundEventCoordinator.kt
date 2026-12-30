@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui
 
 import com.luckyagent.android.data.api.TokenUsage
+import com.luckyagent.android.data.api.WsChatHandle
 import com.luckyagent.android.data.api.WsEvent
 import com.luckyagent.android.data.openui.OpenUiDelta
 import kotlinx.serialization.json.JsonObject
@@ -17,18 +18,35 @@ internal val TERMINAL_EVENT_TYPES: Set<String> = setOf(
     "error",
 )
 
+internal fun isRunCancellation(event: WsEvent): Boolean = when (event.envelope.type) {
+    "cancel", "cancelled" -> true
+    "status", "info" -> (event.envelope.data as? JsonObject)?.get("state").textOrNull()
+        ?.equals("cancelled", ignoreCase = true) == true
+    else -> false
+}
+
+/** A cancellation acknowledgement may name the cancel frame as its parent. */
+internal fun WsChatHandle.matchesCancellation(event: WsEvent): Boolean {
+    if (event.sessionId != sessionId || event.cursorKey != cursorKey) return false
+    val target = event.envelope.runId?.takeIf(String::isNotBlank)
+    return if (target != null) target == runId
+    else event.envelope.parentId?.takeIf(String::isNotBlank) == requestId
+}
+
 /** Mirrors the ViewModel's notion of a frame that ends a run. */
 internal fun isTerminalFrame(event: WsEvent): Boolean {
     val type = event.envelope.type
     if (type in TERMINAL_EVENT_TYPES) return true
     if (type != "status" && type != "info") return false
     val state = (event.envelope.data as? JsonObject)?.get("state").textOrNull()
-    return state?.equals("idle", ignoreCase = true) == true
+    return state?.equals("idle", ignoreCase = true) == true || isRunCancellation(event)
 }
 
-private fun terminalRunId(event: WsEvent): String? =
-    event.envelope.parentId?.takeIf { it.isNotBlank() }
-        ?: event.envelope.runId?.takeIf { it.isNotBlank() }
+private fun terminalRunId(event: WsEvent): String? {
+    val parent = event.envelope.parentId?.takeIf(String::isNotBlank)
+    val run = event.envelope.runId?.takeIf(String::isNotBlank)
+    return if (isRunCancellation(event)) run ?: parent else parent ?: run
+}
 
 /**
  * Single idempotent admission boundary for all inbound WebSocket events.
@@ -54,6 +72,8 @@ internal class InboundEventGate(
 
     fun admit(event: WsEvent, isSuperseded: (WsEvent) -> Boolean): Boolean {
         if (isSuperseded(event)) return false
+        val frameSession = event.envelope.sessionId
+        if (isRunCancellation(event) && !frameSession.isNullOrBlank() && frameSession != event.sessionId) return false
         val eventId = event.envelope.eventId?.takeIf { it.isNotBlank() }
             ?: event.envelope.id?.takeIf { it.isNotBlank() }
         val runKey = if (isTerminalFrame(event)) terminalRunId(event)?.let { runTerminalKey(event.sessionId, it) } else null
@@ -77,7 +97,7 @@ internal class InboundEventGate(
         synchronized(lock) { seen.remove(runTerminalKey(sessionId, requestId)) }
     }
 
-    /** A local Stop already settled this run, even if its terminal frame is delayed. */
+    /** Also remember the request ID when a cancelled run has a distinct wire ID. */
     fun markCancelled(sessionId: String, requestId: String) {
         synchronized(lock) { seen[runTerminalKey(sessionId, requestId)] = Unit }
     }

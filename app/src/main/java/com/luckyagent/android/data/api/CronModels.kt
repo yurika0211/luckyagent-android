@@ -33,10 +33,13 @@ data class CronJob(
 )
 
 @Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class CronCreateRequest(
     val name: String = "",
     val description: String = "",
     val schedule: String,
+    // The cron API interprets a missing mode as shell.
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val mode: String = "agent",
     val command: String,
     val metadata: Map<String, String> = emptyMap(),

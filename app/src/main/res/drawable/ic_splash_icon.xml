@@ -1,59 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Android 12+ splash icon. The system masks the icon to a circle two thirds of
-  the canvas wide (radius 36 in this 108 viewport). Scaled to 85% to keep the
-  leaf tips and curved stem clear of the circular mask.
-  Same artwork as ic_splash_clover, which the pre-12 starting window uses.
--->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:scaleX="0.85"
-        android:scaleY="0.85">
-        <path
-            android:fillColor="#00000000"
-            android:pathData="M54,54 Q54,69 58.5,83"
-            android:strokeColor="#28681E"
-            android:strokeLineCap="round"
-            android:strokeWidth="4.2" />
-        <group
-            android:rotation="-45"
-            android:translateX="54"
-            android:translateY="51">
-            <path
-                android:fillColor="#307A24"
-                android:pathData="M0,-2.2 C-2.6,-7.5 -12.4,-11.5 -12.0,-19.5 C-11.6,-25.0 -5.4,-27.4 0,-22.2 C5.4,-27.4 11.6,-25.0 12.0,-19.5 C12.4,-11.5 2.6,-7.5 0,-2.2 Z" />
-        </group>
-        <group
-            android:rotation="40"
-            android:scaleX="1.05"
-            android:scaleY="1.05"
-            android:translateX="54"
-            android:translateY="51">
-            <path
-                android:fillColor="#9DC74B"
-                android:pathData="M0,-2.2 C-2.6,-7.5 -12.4,-11.5 -12.0,-19.5 C-11.6,-25.0 -5.4,-27.4 0,-22.2 C5.4,-27.4 11.6,-25.0 12.0,-19.5 C12.4,-11.5 2.6,-7.5 0,-2.2 Z" />
-        </group>
-        <group
-            android:rotation="135"
-            android:translateX="54"
-            android:translateY="51">
-            <path
-                android:fillColor="#307A24"
-                android:pathData="M0,-2.2 C-2.6,-7.5 -12.4,-11.5 -12.0,-19.5 C-11.6,-25.0 -5.4,-27.4 0,-22.2 C5.4,-27.4 11.6,-25.0 12.0,-19.5 C12.4,-11.5 2.6,-7.5 0,-2.2 Z" />
-        </group>
-        <group
-            android:rotation="-135"
-            android:translateX="54"
-            android:translateY="51">
-            <path
-                android:fillColor="#307A24"
-                android:pathData="M0,-2.2 C-2.6,-7.5 -12.4,-11.5 -12.0,-19.5 C-11.6,-25.0 -5.4,-27.4 0,-22.2 C5.4,-27.4 11.6,-25.0 12.0,-19.5 C12.4,-11.5 2.6,-7.5 0,-2.2 Z" />
-        </group>
-    </group>
-</vector>
+<!-- Android 12+ crops the system splash to the middle two thirds.
+     Playback starts only in the app and never gates the first frame. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="22%"
+    android:drawable="@drawable/ic_splash_clover" />

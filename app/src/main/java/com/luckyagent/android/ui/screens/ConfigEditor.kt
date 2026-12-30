@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.screens
 
 import com.luckyagent.android.data.api.RuntimeConfigSchema
+import com.luckyagent.android.data.api.RuntimeConfigSchemaField
 import com.luckyagent.android.ui.AppUiState
 import kotlinx.serialization.json.*
 
@@ -34,7 +35,41 @@ internal data class ConfigEdits(val patch: JsonObject, val clear: List<String>)
 // into the complete server config, or echo stored values into a page snapshot.
 internal fun parseConfigEdits(schema: RuntimeConfigSchema, payload: String): ConfigEdits? = runCatching {
     require(payload.length in 1..1_048_576)
-    val edits = Json.parseToJsonElement(payload).jsonObject
+    parseConfigEdits(schema, Json.parseToJsonElement(payload).jsonObject)
+}.getOrNull()
+
+internal fun configValue(type: String, text: String): JsonElement? = runCatching {
+    when (type) {
+        "boolean" -> JsonPrimitive(text.toBooleanStrict())
+        "integer" -> JsonPrimitive(text.toLong())
+        "number" -> JsonPrimitive(text.toDouble().also { require(it.isFinite()) })
+        "array" -> Json.parseToJsonElement(text).jsonArray
+        "object" -> Json.parseToJsonElement(text).jsonObject
+        "string" -> JsonPrimitive(text)
+        else -> null
+    }
+}.getOrNull()
+
+// Compose shares the same schema allowlist and explicit secret-clearing rules as
+// the optional renderer. Never replay unedited (potentially redacted) config data.
+internal fun nativeConfigEdits(
+    schema: RuntimeConfigSchema,
+    changed: List<RuntimeConfigSchemaField>,
+    draft: JsonObject,
+    clear: Set<String>,
+): ConfigEdits? {
+    val edits = changed.associate { field ->
+        val path = field.path
+        if (path in clear) path to JsonNull else {
+            val value = draft.getPath(path) ?: return null
+            val text = (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
+            path to JsonPrimitive(text)
+        }
+    }
+    return parseConfigEdits(schema, JsonObject(edits))
+}
+
+private fun parseConfigEdits(schema: RuntimeConfigSchema, edits: JsonObject): ConfigEdits? = runCatching {
     require(edits.isNotEmpty())
     val clear = mutableListOf<String>()
     val paths = schema.fields.groupBy { it.path }
@@ -59,15 +94,7 @@ internal fun parseConfigEdits(schema: RuntimeConfigSchema, payload: String): Con
         require(input is JsonPrimitive && input.isString)
         val text = input.content
         require(!field.secret || text.isNotBlank())
-        val value = when (field.type) {
-            "boolean" -> JsonPrimitive(text.toBooleanStrict())
-            "integer" -> JsonPrimitive(text.toLong())
-            "number" -> JsonPrimitive(text.toDouble().also { require(it.isFinite()) })
-            "array" -> Json.parseToJsonElement(text).jsonArray
-            "object" -> Json.parseToJsonElement(text).jsonObject
-            "string" -> JsonPrimitive(text)
-            else -> error("不支持的配置类型")
-        }
+        val value = requireNotNull(configValue(field.type, text))
         patch = insert(patch, parts, value)
     }
     ConfigEdits(patch, clear)

@@ -54,6 +54,11 @@ class ForceSimulation(
     private val degrees = IntArray(bodies.size).also { counts ->
         links.forEach { (a, b) -> counts[a]++; counts[b]++ }
     }
+    private val cellX = IntArray(bodies.size)
+    private val cellY = IntArray(bodies.size)
+    private val collisionBuckets = HashMap<Long, MutableList<Int>>()
+    private val spareBuckets = ArrayList<MutableList<Int>>()
+    private val maxBodyRadius = bodies.maxOfOrNull { it.radius } ?: 0f
     var temperature = 1f
         private set
     val active: Boolean get() = bodies.isNotEmpty() && temperature > .001f
@@ -113,7 +118,14 @@ class ForceSimulation(
         var sumX = 0f
         var sumY = 0f
         val members = ArrayList<Int>(4)
+        private val childSlots by lazy(LazyThreadSafetyMode.NONE) { arrayOfNulls<Quad>(4) }
         var children: Array<Quad?>? = null
+            private set
+
+        fun split() {
+            children = childSlots
+        }
+
         fun contains(body: Body) = body.x >= left && body.x <= left + size &&
             body.y >= top && body.y <= top + size
 
@@ -125,20 +137,29 @@ class ForceSimulation(
             sumX = 0f
             sumY = 0f
             members.clear()
-            children?.forEach { it?.reset(0f, 0f, 0f) }
+            children?.fill(null)
             children = null
         }
     }
 
-    private val treeScratch = Quad(0f, 0f, 1f)
+    private val quadPool = ArrayList<Quad>()
+    private var usedQuads = 0
+
+    private fun obtainQuad(left: Float, top: Float, size: Float): Quad {
+        val quad = quadPool.getOrNull(usedQuads) ?: Quad(left, top, size).also(quadPool::add)
+        usedQuads++
+        quad.reset(left, top, size)
+        return quad
+    }
 
     private fun buildTree(): Quad {
         val left = bodies.minOf { it.x }
         val top = bodies.minOf { it.y }
         val size = max(bodies.maxOf { it.x } - left, bodies.maxOf { it.y } - top).coerceAtLeast(1f) + 1f
-        treeScratch.reset(left, top, size)
-        bodies.indices.forEach { insert(treeScratch, it, 0) }
-        return treeScratch
+        usedQuads = 0
+        val root = obtainQuad(left, top, size)
+        bodies.indices.forEach { insert(root, it, 0) }
+        return root
     }
 
     private fun insert(quad: Quad, index: Int, depth: Int) {
@@ -151,7 +172,7 @@ class ForceSimulation(
             return
         }
         if (quad.children == null) {
-            quad.children = arrayOfNulls(4)
+            quad.split()
             quad.members.forEach { insertChild(quad, it, depth) }
             quad.members.clear()
         }
@@ -164,7 +185,7 @@ class ForceSimulation(
         val right = body.x >= quad.left + half
         val bottom = body.y >= quad.top + half
         val slot = (if (right) 1 else 0) + (if (bottom) 2 else 0)
-        val child = quad.children!![slot] ?: Quad(
+        val child = quad.children!![slot] ?: obtainQuad(
             quad.left + if (right) half else 0f,
             quad.top + if (bottom) half else 0f,
             half,
@@ -204,18 +225,34 @@ class ForceSimulation(
 
     /** Spatial buckets avoid another all-pairs loop just to prevent overlapping nodes. */
     private fun separateCollisions(pinned: Int?) {
-        val cellSize = 2f * (bodies.maxOf { it.radius } + 12f)
-        val buckets = mutableMapOf<Long, MutableList<Int>>()
+        val cellSize = 2f * (maxBodyRadius + 12f)
         fun key(x: Int, y: Int) = (x.toLong() shl 32) xor (y.toLong() and 0xffffffffL)
-        val cells = bodies.map { body ->
-            floor((body.x + body.vx) / cellSize).toInt() to floor((body.y + body.vy) / cellSize).toInt()
+        collisionBuckets.values.forEach { it.clear() }
+        for (index in bodies.indices) {
+            val body = bodies[index]
+            val cx = floor((body.x + body.vx) / cellSize).toInt()
+            val cy = floor((body.y + body.vy) / cellSize).toInt()
+            cellX[index] = cx
+            cellY[index] = cy
+            collisionBuckets.getOrPut(key(cx, cy)) { spareBuckets.removeLastOrNull() ?: ArrayList(4) }.add(index)
         }
-        cells.forEachIndexed { index, (x, y) -> buckets.getOrPut(key(x, y)) { mutableListOf() }.add(index) }
-        bodies.forEachIndexed { index, body ->
-            val (cx, cy) = cells[index]
+        val buckets = collisionBuckets.values.iterator()
+        while (buckets.hasNext()) {
+            val bucket = buckets.next()
+            if (bucket.isEmpty()) {
+                buckets.remove()
+                spareBuckets.add(bucket)
+            }
+        }
+        for (index in bodies.indices) {
+            val body = bodies[index]
+            val cx = cellX[index]
+            val cy = cellY[index]
             for (x in cx - 1..cx + 1) for (y in cy - 1..cy + 1) {
-                buckets[key(x, y)].orEmpty().forEach { other ->
-                    if (other <= index) return@forEach
+                val bucket = collisionBuckets[key(x, y)] ?: continue
+                for (bIndex in bucket.indices) {
+                    val other = bucket[bIndex]
+                    if (other <= index) continue
                     val neighbor = bodies[other]
                     var dx = body.x + body.vx - neighbor.x - neighbor.vx
                     var dy = body.y + body.vy - neighbor.y - neighbor.vy

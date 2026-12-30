@@ -415,4 +415,12 @@ class MarkdownParserTest {
         assertTrue(!parsed.needsLiveSurface)
     }
 
+    @Test fun cachePeekReturnsHitWithoutReparsing() {
+        MarkdownParseCache.clearForTest()
+        val body = "# Heading\n\nCached markdown paragraph."
+        assertEquals(null, MarkdownParseCache.peek(body, streaming = false))
+        val parsed = MarkdownParseCache.getOrParse(body, streaming = false)
+        assertSame(parsed, MarkdownParseCache.peek(body, streaming = false))
+    }
+
 }

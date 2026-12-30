@@ -1,5 +1,14 @@
 package com.luckyagent.android.ui.components
 
+import com.luckyagent.android.data.openui.OpenUiAction
+import com.luckyagent.android.R
+import com.luckyagent.android.ui.theme.FONT_FAMILY_MONO
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SERIF
+import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -66,12 +76,14 @@ class HtmlPreviewTest {
         assertTrue(fit.contains("min-height:0!important"))
         assertTrue(fit.contains("height:auto!important"))
         assertTrue(fit.contains("display:block!important"))
+        assertTrue(fit.contains("padding-bottom:8px;box-sizing:border-box"))
         assertTrue(inline.selectFirst("script")!!.data().contains("onclick"))
         val dialog = Jsoup.parse(htmlPreviewDocument(source, "", inline = false))
         assertFalse(dialog.select("style").last()!!.data().contains("height:auto!important"))
         assertTrue(INLINE_HTML_HEIGHT_JS.contains("offsetHeight"))
         assertFalse(INLINE_HTML_HEIGHT_JS.contains("scrollHeight"))
         assertFalse(INLINE_HTML_HEIGHT_JS.contains("querySelectorAll"))
+        assertFalse(INLINE_HTML_HEIGHT_JS.contains("bottom+8"))
         assertTrue(INLINE_HTML_HEIGHT_JS.contains("b.children"))
     }
 
@@ -335,7 +347,9 @@ class HtmlPreviewTest {
         val scripts = doc.select("script")
         assertTrue(scripts.first()!!.data().contains("window.LuckyOpenUi"))
         assertTrue(scripts.first()!!.data().contains("ResizeObserver"))
-        assertTrue(doc.select("style").last()!!.data().contains("--lucky-accent:#9FCE53"))
+        val styles = doc.select("style").last()!!.data()
+        assertTrue(styles.contains("--lucky-accent:#9FCE53"))
+        assertTrue(styles.contains(OPEN_UI_DIFF_CSS.trim()))
 
         // Even when author places <script> before <meta name="viewport"> in <head>, shim comes first.
         val headOrderSource = "<html><head><script>window.early=window.LuckyOpenUi.getTheme()</script><meta name='viewport' content='width=device-width'></head><body><p>ok</p></body></html>"
@@ -466,5 +480,778 @@ class HtmlPreviewTest {
     private fun assertBlocked(action: () -> Unit) {
         try { action(); fail("Expected the resource policy or budget to block loading") }
         catch (_: IOException) { }
+    }
+
+    @Test fun sandboxShimEnforcesViewportDebounceDragSuppressionAndBridgeContracts() {
+        val source = "<html><head><meta name='viewport' content='width=1200'></head><body><p>ok</p></body></html>"
+        val html = htmlPreviewDocument(
+            source = source,
+            resourceBaseUrl = "",
+            inline = true,
+            enableOpenUiBridge = true,
+        )
+        val doc = Jsoup.parse(html)
+        val viewports = doc.select("meta[name=viewport]")
+        assertEquals(1, viewports.size)
+        assertEquals("width=device-width, initial-scale=1", viewports.single().attr("content"))
+
+        val shim = doc.head().selectFirst("script")!!.data()
+        assertTrue(shim.contains("canSendAction"))
+        assertTrue(shim.contains("if(typeof window.sendAction==='undefined')"))
+        assertTrue(shim.contains("return window.LuckyOpenUi.sendAction(action);"))
+        val plainPreview = Jsoup.parse(htmlPreviewDocument(source, "", inline = true, enableOpenUiBridge = false))
+        assertFalse(plainPreview.select("script").any { it.data().contains("window.sendAction=function") })
+        assertTrue(shim.contains("cloneJson"))
+        assertTrue(shim.contains("__luckyOpenUiFlushState"))
+        assertTrue(shim.contains("setTouchCapture"))
+        assertTrue(shim.contains("140"))
+        assertTrue(shim.contains("{childList:true,subtree:true}"))
+        assertTrue(shim.contains("Math.abs(h-lastHeight)>=2"))
+        assertFalse(shim.contains("attributes:true"))
+        assertFalse(shim.contains("characterData:true"))
+        assertFalse(shim.contains("bottom+8"))
+    }
+
+    @Test fun malformedWidgetActionsAreRejectedWithVisibleFeedbackAndNeverDispatched() {
+        val notices = mutableListOf<String>()
+        val actions = mutableListOf<OpenUiAction>()
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t", nodeId = "widget", readState = { null }, writeState = { true },
+            canSendActionCheck = { true }, isMainThread = { true },
+            onNotice = { notices += it }, onAction = { actions += it; true },
+        )
+        for (invalid in listOf(null, "", "arbitrary free text", "[]")) {
+            assertFalse(bridge.sendAction(invalid))
+        }
+        assertEquals(4, notices.size)
+        assertTrue(notices.all { it.contains("格式无效") })
+        assertTrue(actions.isEmpty())
+        assertTrue(bridge.sendAction("""{"widget_id":"widget","action_id":"choose","label":"Synthetic"}"""))
+        assertEquals("choose", actions.single().actionId)
+        assertEquals("Synthetic", actions.single().values["label"])
+    }
+
+    @Test fun expiredActionCannotRunWhenMainResumesOrDuplicateARetry() {
+        val jobs = ArrayDeque<Runnable>()
+        var actions = 0
+        var main = false
+        val raw = """{"operation":"step"}"""
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+            canSendActionCheck = { true }, onAction = { actions++; true },
+            isMainThread = { main }, postToMain = { jobs.addLast(it); true },
+            actionTimeoutMs = 0,
+        )
+        assertFalse(bridge.sendAction(raw))
+        assertEquals(1, jobs.size)
+        main = true
+        assertTrue(bridge.sendAction(raw))
+        jobs.removeFirst().run()
+        assertEquals(1, actions)
+    }
+
+    @Test fun interruptedWaitCannotInviteARetryOfAnAlreadyStartedAction() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val raw = """{"operation":"step"}"""
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+                canSendActionCheck = { true }, isMainThread = { false },
+                onAction = {
+                    calls.incrementAndGet()
+                    started.countDown()
+                    release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                },
+                postToMain = { task ->
+                    worker.execute(task)
+                    check(started.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                    Thread.currentThread().interrupt()
+                    true
+                },
+            )
+            assertTrue(bridge.sendAction(raw))
+            assertTrue(Thread.interrupted())
+            assertFalse(bridge.sendAction(raw))
+            release.countDown()
+            worker.submit {}.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(1, calls.get())
+        } finally {
+            Thread.interrupted()
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun queuedActionRechecksPermissionAndDocumentBeforeDispatch() {
+        var calls = 0
+        lateinit var bridge: LuckyOpenUiBridge
+        for (retire in listOf(false, true)) {
+            var allowed = true
+            bridge = LuckyOpenUiBridge(
+                treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+                canSendActionCheck = { allowed }, onAction = { calls++; true },
+                isMainThread = { false }, postToMain = { task ->
+                    if (retire) bridge.invalidateDocument() else allowed = false
+                    task.run()
+                    true
+                },
+            )
+            assertFalse(bridge.sendAction("""{"operation":"step"}"""))
+        }
+        assertEquals(0, calls)
+    }
+
+    @Test fun luckyOpenUiBridgeSyncsSendActionResultEnforcesUtf8CapAndReportsBlockReason() {
+        val notices = mutableListOf<String>()
+        var stored: String? = null
+        var allowed = true
+        var actionResult = true
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t1",
+                nodeId = "w1",
+                readState = { stored },
+                writeState = { raw -> stored = raw; true },
+                canSendActionCheck = { allowed },
+                blockReason = { "未连接服务器，无法发送" },
+                onAction = { actionResult },
+                onNotice = { notices += it },
+                isMainThread = { false },
+                postToMain = { task ->
+                    worker.execute(task)
+                    true
+                },
+            )
+
+            assertTrue(bridge.canSendAction())
+            assertTrue(bridge.saveState("""{"ok":1}"""))
+            assertEquals("""{"ok":1}""", bridge.restoreState())
+
+            // 25_000 CJK chars = 75_000 UTF-8 bytes (> 64 KB), even though length < 65_536
+            val cjkOver64Kb = "\"${"中".repeat(25_000)}\""
+            assertFalse(bridge.saveState(cjkOver64Kb))
+            assertEquals("""{"ok":1}""", bridge.restoreState())
+
+            // Synchronous off-main-thread sendAction reflects false & true from main thread
+            actionResult = false
+            assertFalse(bridge.sendAction("""{"operation":"step"}"""))
+            actionResult = true
+            assertTrue(bridge.sendAction("""{"operation":"step"}"""))
+
+            // Blocked sendAction surfaces blockReason via onNotice
+            allowed = false
+            assertFalse(bridge.canSendAction())
+            assertFalse(bridge.sendAction("""{"operation":"step"}"""))
+            val deadline = System.currentTimeMillis() + 2_000
+            while (notices.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(listOf("未连接服务器，无法发送"), notices)
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun sandboxDialogAuthBaseUrlDoesNotFallBackToUntrustedNodeBaseUrl() {
+        val tokens = HtmlThemeTokens(
+            isDark = false, bg = "#FFFFFF", surface = "#FFFFFF", surfaceAlt = "#F5F5F5",
+            text = "#111111", textSecondary = "#555555", textMuted = "#888888",
+            border = "#DDDDDD", borderStrong = "#BBBBBB", accent = "#336699", onAccent = "#FFFFFF",
+            accentSoft = "#E5EEF7", clay = "#CC6644", onClay = "#FFFFFF",
+            success = "#2E7D32", warning = "#ED6C02", danger = "#D32F2F", info = "#0288D1",
+            series = listOf("#CC6644"),
+        )
+        val config = OpenUiSandboxDialogConfig(
+            treeId = "t1",
+            nodeId = "w1",
+            authBaseUrl = "",
+            themeTokens = tokens,
+            allowExternalImages = false,
+            dataPatch = null,
+            initialState = null,
+            canSendAction = false,
+            actionBlockReason = null,
+            readWidgetState = { null },
+            writeWidgetState = { _, _ -> false },
+            onStructuredAction = { false },
+        )
+        val untrustedBaseUrl = "https://evil.test/"
+        val resolvedAuthBase = resolveDialogAuthBaseUrl(config.authBaseUrl, untrustedBaseUrl)
+        assertEquals("", resolvedAuthBase)
+        assertFalse(isArtifactResourceUrl("https://evil.test/api/v1/artifacts?path=workspace%2Fsecret.html", resolvedAuthBase))
+        assertEquals(untrustedBaseUrl, resolveDialogAuthBaseUrl(null, untrustedBaseUrl))
+
+        MockWebServer().use { evil ->
+            evil.start()
+            evil.enqueue(MockResponse().setBody("ok"))
+            HtmlResourceLoader(
+                headers = mapOf("Authorization" to "Bearer secret", "X-API-Key" to "secret"),
+                authBaseUrl = resolveDialogAuthBaseUrl(config.authBaseUrl, evil.url("/").toString()),
+            ).use { loader ->
+                loader.fetch(evil.url("/api/v1/artifacts?path=workspace%2Fpage.html").toString())
+                val req = evil.takeRequest()
+                assertNull(req.getHeader("Authorization"))
+            assertNull(req.getHeader("X-API-Key"))
+            }
+        }
+    }
+
+    @Test fun htmlPreviewDocumentStampsDataThemeAndExposesAsyncInvokeShim() {
+        val darkTokens = HtmlThemeTokens(
+            isDark = true, bg = "#1A1B16", surface = "#23241E", surfaceAlt = "#23241E",
+            text = "#ECEFDF", textSecondary = "#C2C6B5", textMuted = "#A0A395",
+            border = "#3C3E35", borderStrong = "#888B7E", accent = "#9FCE53", onAccent = "#16190F",
+            accentSoft = "#314029", clay = "#E58C6D", onClay = "#1C100C",
+            success = "#7DCA83", warning = "#E8AE63", danger = "#ED7D7B", info = "#75B8E6",
+            series = listOf("#E58C6D"),
+        )
+        val darkDoc = Jsoup.parse(
+            htmlPreviewDocument(
+                source = "<p>hello</p>",
+                resourceBaseUrl = "",
+                themeTokens = darkTokens,
+                enableOpenUiBridge = true,
+            ),
+        )
+        assertEquals("dark", darkDoc.selectFirst("html")!!.attr("data-theme"))
+        val lightDoc = Jsoup.parse(
+            htmlPreviewDocument(
+                source = "<p>hello</p>",
+                resourceBaseUrl = "",
+                themeTokens = darkTokens.copy(isDark = false),
+                enableOpenUiBridge = true,
+            ),
+        )
+        assertEquals("light", lightDoc.selectFirst("html")!!.attr("data-theme"))
+
+        val csp = darkDoc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("worker-src 'none'"))
+
+        val shim = darkDoc.head().selectFirst("script")!!.data()
+        assertTrue(shim.contains("__luckyOpenUiPending"))
+        assertTrue(shim.contains("__luckyOpenUiResolveInvoke"))
+        assertTrue(shim.contains("invoke:function(op,params)"))
+        assertTrue(shim.contains("30000"))
+
+        val okScript = buildResolveInvokeJs("c_1\"alert(1)", Result.success("""{"ok":true}"""))
+        assertTrue(okScript.startsWith("window.__luckyOpenUiResolveInvoke&&window.__luckyOpenUiResolveInvoke("))
+        assertTrue(okScript.contains("true"))
+        val errScript = buildResolveInvokeJs("c_2", Result.failure(IllegalArgumentException("bad \"op\"")))
+        assertTrue(errScript.contains("false"))
+        assertTrue(errScript.contains("bad \\\"op\\\""))
+    }
+
+    @Test fun writesCheckCurrentPolicyAndIgnoreRepliesForReplacedDocuments() {
+        var allowed = false
+        var pending: ((Result<String>) -> Unit)? = null
+        val results = mutableListOf<Result<String>>()
+        val bridge = LuckyOpenUiBridge(
+            treeId = "tree", nodeId = "widget", readState = { null }, writeState = { true },
+            canSendActionCheck = { allowed }, onAction = { true }, isMainThread = { true }, postToMain = { true },
+            onInvoke = { _, _, reply -> pending = reply },
+            resolveInvoke = { _, value -> results += value },
+        )
+        bridge.invoke("1", "createDeliverableLink", "{}")
+        assertTrue(results.single().isFailure)
+        assertTrue(pending == null)
+        allowed = true
+        bridge.invoke("2", "createDeliverableLink", "{}")
+        bridge.invalidateDocument()
+        checkNotNull(pending)(Result.success("old"))
+        assertEquals(1, results.size)
+        pending = null
+        bridge.invoke("3", "createDeliverableLink", "{}")
+        assertTrue(pending == null)
+        assertFalse(bridge.sendAction("""{"operation":"createDeliverableLink"}"""))
+    }
+
+    @Test fun luckyOpenUiBridgeInvokeValidatesLimitsEnforcesConcurrencyAndDeliversAsync() {
+        val settled = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Result<String>>>()
+        val pendingReplies = java.util.concurrent.CopyOnWriteArrayList<(Result<String>) -> Unit>()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t1",
+                nodeId = "w1",
+                readState = { null },
+                writeState = { true },
+                canSendActionCheck = { true },
+                onAction = { true },
+                isMainThread = { false },
+                postToMain = { task ->
+                    worker.execute(task)
+                    true
+                },
+                onInvoke = { op, _, reply ->
+                    if (op == "sync.fast") {
+                        reply(Result.success("""{"op":"$op"}"""))
+                    } else {
+                        pendingReplies += reply
+                    }
+                },
+                resolveInvoke = { callId, result ->
+                    settled += (callId to result)
+                },
+            )
+
+            // Reject blank callId, blank op, and > 32 KB UTF-8 payload
+            bridge.invoke("", "models.list", "{}")
+            bridge.invoke("c1", "   ", "{}")
+            bridge.invoke("c2", "models.list", "\"${"中".repeat(12_000)}\"")
+
+            val validationDeadline = System.currentTimeMillis() + 2_000
+            while (settled.size < 3 && System.currentTimeMillis() < validationDeadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(3, settled.size)
+            assertTrue(settled.all { it.second.isFailure })
+            settled.clear()
+
+            // Fill 16 in-flight slots; 17th must be rejected immediately
+            for (i in 1..16) {
+                bridge.invoke("hold_$i", "logs.query", "{}")
+            }
+            val waitDispatched = System.currentTimeMillis() + 2_000
+            while (pendingReplies.size < 16 && System.currentTimeMillis() < waitDispatched) {
+                Thread.sleep(10)
+            }
+            assertEquals(16, pendingReplies.size)
+
+            bridge.invoke("overflow_17", "logs.query", "{}")
+            val waitOverflow = System.currentTimeMillis() + 2_000
+            while (settled.isEmpty() && System.currentTimeMillis() < waitOverflow) {
+                Thread.sleep(10)
+            }
+            assertEquals("overflow_17", settled.single().first)
+            assertTrue(settled.single().second.isFailure)
+            settled.clear()
+
+            // Settle one slot and verify new invoke succeeds
+            pendingReplies.removeAt(0)(Result.success("""{"entries":[]}"""))
+            bridge.invoke("fast_after_free", "sync.fast", "{}")
+            val waitFast = System.currentTimeMillis() + 2_000
+            while (settled.size < 2 && System.currentTimeMillis() < waitFast) {
+                Thread.sleep(10)
+            }
+            assertTrue(settled.any { it.first == "hold_1" && it.second.isSuccess })
+            assertTrue(settled.any { it.first == "fast_after_free" && it.second.getOrNull() == """{"op":"sync.fast"}""" })
+
+            // Clean up remaining pending replies
+            pendingReplies.forEach { it(Result.success("{}")) }
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun editorialBaseCssUsesZeroSpecificityAndPreservesCsp() {
+        val source = "<!doctype html><html><head><style>body{font-size:18px;line-height:1.8}</style></head><body><button>Go</button></body></html>"
+        val inlineDoc = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = true,
+                enableOpenUiBridge = true,
+            ),
+        )
+        assertTrue(inlineDoc.selectFirst("style")!!.data().contains("font-size:18px;line-height:1.8"))
+        val injectedInlineStyle = inlineDoc.select("style").last()!!.data()
+        assertTrue(
+            injectedInlineStyle.contains(
+                ":where(body){font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-variant-numeric:tabular-nums}",
+            ),
+        )
+        assertTrue(injectedInlineStyle.contains(":where(*,::before,::after){box-sizing:border-box}"))
+        assertTrue(injectedInlineStyle.contains(":where(button,input,select,textarea){font:inherit;color:inherit}"))
+        assertTrue(injectedInlineStyle.contains("height:auto!important"))
+
+        val csp = inlineDoc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("worker-src 'none'"))
+        assertTrue(csp.contains("default-src 'none'"))
+        assertTrue(csp.contains("base-uri 'self'"))
+
+        val fullDoc = Jsoup.parse(htmlPreviewDocument(source = source, resourceBaseUrl = "", inline = false))
+        val injectedFullStyle = fullDoc.select("style").last()!!.data()
+        assertTrue(injectedFullStyle.contains(":where(body){font-size:14px;line-height:1.6"))
+        assertFalse(injectedFullStyle.contains("height:auto!important"))
+    }
+
+    @Test fun parseBundledFontResourceIdResolvesKnownFontsAndRejectsUnsafeUrls() {
+        assertEquals(R.font.clover_wenkai_regular, parseBundledFontResourceId(HTML_FONT_REGULAR_URL))
+        assertEquals(R.font.clover_wenkai_medium, parseBundledFontResourceId(HTML_FONT_MEDIUM_URL))
+
+        listOf(
+            // Path traversal and encoded traversal
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/../_lucky_fonts/clover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/%2e%2e/_lucky_fonts/clover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/%2E%2E/_lucky_fonts/clover_wenkai_medium.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/./clover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts\\clover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts%5cclover_wenkai_regular.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts%2fclover_wenkai_regular.ttf",
+            // Wrong origin / scheme / port
+            "http://html-preview.luckyagent.invalid/_lucky_fonts/clover_wenkai_regular.ttf",
+            "https://html-preview.luckyagent.invalid:444/_lucky_fonts/clover_wenkai_regular.ttf",
+            "https://evil.test/_lucky_fonts/clover_wenkai_regular.ttf",
+            // Userinfo
+            "https://user@html-preview.luckyagent.invalid/_lucky_fonts/clover_wenkai_regular.ttf",
+            "https://user:pass@html-preview.luckyagent.invalid/_lucky_fonts/clover_wenkai_medium.ttf",
+            // Query / fragment smuggling
+            "${HTML_FONT_REGULAR_URL}?v=1",
+            "${HTML_FONT_REGULAR_URL}?",
+            "${HTML_FONT_MEDIUM_URL}#frag",
+            // Unknown or extra path segments
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/unknown.ttf",
+            "${HTML_PREVIEW_ORIGIN}_lucky_fonts/",
+            "${HTML_PREVIEW_ORIGIN}other/clover_wenkai_regular.ttf",
+            "${HTML_FONT_REGULAR_URL}/extra",
+            " $HTML_FONT_REGULAR_URL",
+            "",
+        ).forEach { invalid ->
+            assertNull("Expected null for $invalid", parseBundledFontResourceId(invalid))
+        }
+    }
+
+    private fun sampleThemeTokens(fontFamily: String = FONT_FAMILY_WENKAI) = HtmlThemeTokens(
+        isDark = false,
+        bg = "#F7F6F1",
+        surface = "#FFFFFF",
+        surfaceAlt = "#EFECE3",
+        text = "#1E2019",
+        textSecondary = "#595D4F",
+        textMuted = "#8A8E80",
+        border = "#DDDAD0",
+        borderStrong = "#B7B3A6",
+        accent = "#5D8A2F",
+        onAccent = "#FFFFFF",
+        accentSoft = "#E6F0D8",
+        clay = "#C96A4B",
+        onClay = "#FFFFFF",
+        success = "#2E7D32",
+        warning = "#ED6C02",
+        danger = "#D32F2F",
+        info = "#0288D1",
+        series = listOf("#C96A4B"),
+        fontFamily = fontFamily,
+    )
+
+    @Test fun htmlPreviewDocumentWithWenkaiInjectsFontFaceTokensAndPreservesCsp() {
+        val tokens = sampleThemeTokens(FONT_FAMILY_WENKAI)
+        val html = htmlPreviewDocument(
+            source = "<p>hello</p><code>x</code>",
+            resourceBaseUrl = "",
+            inline = true,
+            themeTokens = tokens,
+            enableOpenUiBridge = true,
+        )
+        val doc = Jsoup.parse(html)
+        val csp = doc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("font-src 'self' data:"))
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("default-src 'none'"))
+
+        val injectedStyle = doc.select("style").last()!!.data()
+        assertTrue(
+            injectedStyle.contains(
+                "@font-face{font-family:'CloverWenKai';src:url('$HTML_FONT_REGULAR_URL') format('truetype');font-weight:100 499;font-style:normal;font-display:swap}",
+            ),
+        )
+        assertTrue(
+            injectedStyle.contains(
+                "@font-face{font-family:'CloverWenKai';src:url('$HTML_FONT_MEDIUM_URL') format('truetype');font-weight:500 900;font-style:normal;font-display:swap}",
+            ),
+        )
+        val expectedWenkaiStack = "'CloverWenKai','Noto Serif CJK SC',system-ui,-apple-system,sans-serif"
+        val expectedMonoStack = "ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace"
+        assertTrue(injectedStyle.contains("--font-body:$expectedWenkaiStack;"))
+        assertTrue(injectedStyle.contains("--lucky-font-body:$expectedWenkaiStack;"))
+        assertTrue(injectedStyle.contains("--font-mono:$expectedMonoStack;"))
+        assertTrue(injectedStyle.contains("--lucky-font-mono:$expectedMonoStack;"))
+        assertTrue(injectedStyle.contains("body{color:var(--lucky-text);font-family:var(--lucky-font-body)}"))
+        assertTrue(injectedStyle.contains(":where(code,pre,kbd,samp){font-family:var(--lucky-font-mono)}"))
+
+        val json = Json.parseToJsonElement(tokens.toJsonString()).jsonObject
+        assertEquals(FONT_FAMILY_WENKAI, json["fontFamily"]!!.jsonPrimitive.content)
+        assertEquals(expectedWenkaiStack, json["fontBody"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun htmlPreviewDocumentWithSansSerifAndMonoOmitsWenkaiFontFaceAndUsesMatchingStack() {
+        val sansTokens = sampleThemeTokens(FONT_FAMILY_SANS)
+        val sansDoc = Jsoup.parse(htmlPreviewDocument("<p>sans</p>", "", themeTokens = sansTokens))
+        val sansStyle = sansDoc.select("style").last()!!.data()
+        assertFalse(sansStyle.contains("@font-face"))
+        assertFalse(sansStyle.contains("CloverWenKai"))
+        val expectedSansStack = "system-ui,-apple-system,'Noto Sans CJK SC',sans-serif"
+        assertTrue(sansStyle.contains("--lucky-font-body:$expectedSansStack;"))
+        assertTrue(sansStyle.contains("body{color:var(--lucky-text);font-family:var(--lucky-font-body)}"))
+        val sansJson = Json.parseToJsonElement(sansTokens.toJsonString()).jsonObject
+        assertEquals(FONT_FAMILY_SANS, sansJson["fontFamily"]!!.jsonPrimitive.content)
+        assertEquals(expectedSansStack, sansJson["fontBody"]!!.jsonPrimitive.content)
+
+        val serifTokens = sampleThemeTokens(FONT_FAMILY_SERIF)
+        val serifDoc = Jsoup.parse(htmlPreviewDocument("<p>serif</p>", "", themeTokens = serifTokens))
+        val serifStyle = serifDoc.select("style").last()!!.data()
+        assertFalse(serifStyle.contains("@font-face"))
+        assertFalse(serifStyle.contains("CloverWenKai"))
+        val expectedSerifStack = "'Noto Serif CJK SC',Georgia,serif"
+        assertTrue(serifStyle.contains("--lucky-font-body:$expectedSerifStack;"))
+        val serifJson = Json.parseToJsonElement(serifTokens.toJsonString()).jsonObject
+        assertEquals(FONT_FAMILY_SERIF, serifJson["fontFamily"]!!.jsonPrimitive.content)
+        assertEquals(expectedSerifStack, serifJson["fontBody"]!!.jsonPrimitive.content)
+
+        val monoTokens = sampleThemeTokens(FONT_FAMILY_MONO)
+        val monoDoc = Jsoup.parse(htmlPreviewDocument("<p>mono</p>", "", themeTokens = monoTokens))
+        val monoStyle = monoDoc.select("style").last()!!.data()
+        assertFalse(monoStyle.contains("@font-face"))
+        val expectedMonoStack = "ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace"
+        assertTrue(monoStyle.contains("--lucky-font-body:$expectedMonoStack;"))
+    }
+
+    @Test fun openUiBridgeShimReMeasuresAfterFontsReadyWithoutRelaxingCsp() {
+        val html = htmlPreviewDocument(
+            source = "<p>hello</p>",
+            resourceBaseUrl = "",
+            inline = true,
+            themeTokens = sampleThemeTokens(FONT_FAMILY_WENKAI),
+            enableOpenUiBridge = true,
+        )
+        val doc = Jsoup.parse(html)
+        val csp = doc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("default-src 'none'"))
+        assertTrue(csp.contains("font-src 'self' data:"))
+
+        val shim = doc.head().selectFirst("script")!!.data()
+        assertTrue(shim.contains("if(document.fonts&&document.fonts.ready){document.fonts.ready.then(scheduleHeight);}"))
+    }
+
+    @Test fun luckyOpenUiBridgeReportsInFlightCountOnSuccessFailureAndIgnoresAfterRetirement() {
+        val counts = mutableListOf<Int>()
+        val results = mutableListOf<Pair<String, Result<String>>>()
+        val pending = mutableMapOf<String, (Result<String>) -> Unit>()
+        var nextKey = 0
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            isMainThread = { true },
+            postToMain = { task ->
+                task.run()
+                true
+            },
+            onInvoke = { _, _, reply ->
+                pending["req_${++nextKey}"] = reply
+            },
+            resolveInvoke = { callId, result ->
+                results += callId to result
+            },
+            onInFlightCountChanged = { count ->
+                counts += count
+            },
+        )
+
+        // Synchronous validation error before incrementing does not emit count changes.
+        bridge.invoke("bad_op", "   ", "{}")
+        assertTrue(counts.isEmpty())
+        assertEquals(1, results.size)
+        assertTrue(results.single().second.isFailure)
+        results.clear()
+
+        // Success reply: 1 -> 0
+        bridge.invoke("c1", "models.list", "{}")
+        assertEquals(listOf(1), counts)
+        pending.remove("req_1")!!.invoke(Result.success("""{"ok":true}"""))
+        assertEquals(listOf(1, 0), counts)
+        assertEquals("c1", results.single().first)
+        assertTrue(results.single().second.isSuccess)
+
+        // Duplicate reply does not emit another count or go negative.
+        bridge.invoke("c2", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1), counts)
+        val failReply = pending.remove("req_2")!!
+        failReply(Result.failure(IllegalStateException("boom")))
+        failReply(Result.failure(IllegalStateException("duplicate")))
+        assertEquals(listOf(1, 0, 1, 0), counts)
+        assertEquals("c2", results.last().first)
+        assertTrue(results.last().second.isFailure)
+
+        // Retirement suppresses any subsequent notifications and resolves.
+        bridge.invoke("c3", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1, 0, 1), counts)
+        val retiredReply = pending.remove("req_3")!!
+        bridge.invalidateDocument()
+        retiredReply(Result.success("""{"late":true}"""))
+        bridge.invoke("c4", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1, 0, 1), counts)
+        assertEquals(2, results.size)
+    }
+
+    @Test fun luckyOpenUiBridgeDispatchesInFlightCountOnMainThreadAndCleansUpWhenPostFails() {
+        val counts = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val pendingReplies = java.util.concurrent.CopyOnWriteArrayList<(Result<String>) -> Unit>()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t1",
+                nodeId = "w1",
+                readState = { null },
+                writeState = { true },
+                canSendActionCheck = { true },
+                onAction = { true },
+                isMainThread = { false },
+                postToMain = { task ->
+                    worker.execute(task)
+                    true
+                },
+                onInvoke = { _, _, reply ->
+                    pendingReplies += reply
+                },
+                onInFlightCountChanged = { count ->
+                    counts += count
+                },
+            )
+            bridge.invoke("async_1", "models.list", "{}")
+            val waitStart = System.currentTimeMillis() + 2_000
+            while (pendingReplies.isEmpty() && System.currentTimeMillis() < waitStart) {
+                Thread.sleep(10)
+            }
+            assertEquals(1, pendingReplies.size)
+            assertEquals(listOf(1), counts.toList())
+
+            pendingReplies.removeAt(0)(Result.success("{}"))
+            val waitEnd = System.currentTimeMillis() + 2_000
+            while (counts.size < 2 && System.currentTimeMillis() < waitEnd) {
+                Thread.sleep(10)
+            }
+            assertEquals(listOf(1, 0), counts.toList())
+        } finally {
+            worker.shutdownNow()
+        }
+
+        // If postToMain rejects dispatch, inFlightInvokes decrements cleanly back to 0.
+        val failCounts = mutableListOf<Int>()
+        var dispatchAttempts = 0
+        val failingBridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            isMainThread = { false },
+            postToMain = { task ->
+                dispatchAttempts += 1
+                // Let notify run, reject the dispatch task, then let reply notify run.
+                if (dispatchAttempts == 2) {
+                    false
+                } else {
+                    task.run()
+                    true
+                }
+            },
+            onInvoke = { _, _, _ -> fail("handler must not run when dispatch post fails") },
+            onInFlightCountChanged = { failCounts += it },
+        )
+        failingBridge.invoke("fail_post", "models.list", "{}")
+        assertEquals(listOf(1, 0), failCounts)
+    }
+
+    @Test fun openUiInlineHtmlHeightExpandsPastViewportCapUpToSafetyLimit() {
+        val viewport = 800f
+        assertEquals(48f, openUiInlineHtmlHeight(0, viewport), 0.01f)
+        assertEquals(48f, openUiInlineHtmlHeight(-12, viewport), 0.01f)
+        assertEquals(24f, openUiInlineHtmlHeight(10, viewport), 0.01f)
+
+        // Expands past the 72% viewport cap used by plain InlineHtmlPreview
+        val tallMeasured = 1200
+        assertEquals(viewport * 0.72f, inlineHtmlCardHeight(tallMeasured, viewport), 0.01f)
+        assertEquals(1200f, openUiInlineHtmlHeight(tallMeasured, viewport), 0.01f)
+
+        // Coerced at OPENUI_INLINE_MAX_HEIGHT_DP safety limit
+        assertEquals(4096f, OPENUI_INLINE_MAX_HEIGHT_DP, 0.01f)
+        assertEquals(OPENUI_INLINE_MAX_HEIGHT_DP, openUiInlineHtmlHeight(8000, viewport), 0.01f)
+    }
+
+    @Test fun openUiInlineDocumentHidesRootVerticalOverflowWhileFullscreenAndPlainInlineKeepScroll() {
+        val source = "<p>widget</p>"
+
+        val openUiInline = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = true,
+                enableOpenUiBridge = true,
+            ),
+        )
+        val openUiInlineStyle = openUiInline.select("style").last()!!.data()
+        assertTrue(openUiInlineStyle.contains("html,body{min-height:0!important;height:auto!important;overflow-y:hidden!important}"))
+        val csp = openUiInline.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+
+        val plainInline = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = true,
+                enableOpenUiBridge = false,
+            ),
+        )
+        val plainInlineStyle = plainInline.select("style").last()!!.data()
+        assertTrue(plainInlineStyle.contains("html,body{min-height:0!important;height:auto!important}"))
+        assertFalse(plainInlineStyle.contains("overflow-y:hidden!important"))
+
+        val openUiFullscreen = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = false,
+                enableOpenUiBridge = true,
+            ),
+        )
+        val openUiFullscreenStyle = openUiFullscreen.select("style").last()!!.data()
+        assertFalse(openUiFullscreenStyle.contains("overflow-y:hidden!important"))
+        assertFalse(openUiFullscreenStyle.contains("height:auto!important"))
+
+        val plainFullscreen = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = false,
+                enableOpenUiBridge = false,
+            ),
+        )
+        assertFalse(plainFullscreen.select("style").last()!!.data().contains("overflow-y:hidden!important"))
+    }
+
+    @Test fun luckyOpenUiBridgeTouchCaptureUpdatesFlagSynchronouslyAndIgnoresRetiredDocument() {
+        val flag = AtomicBoolean(false)
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            touchCaptured = flag,
+            isMainThread = { false },
+            postToMain = { error("Touch capture must be available before the next native input event") },
+        )
+
+        bridge.setTouchCapture(true)
+        assertTrue(flag.get())
+        bridge.setTouchCapture(false)
+        assertFalse(flag.get())
+
+        bridge.invalidateDocument()
+        bridge.setTouchCapture(true)
+        assertFalse(flag.get())
     }
 }

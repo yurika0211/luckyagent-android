@@ -3,13 +3,16 @@ package com.luckyagent.android.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import com.luckyagent.android.data.api.SocketState
 import com.luckyagent.android.data.openui.OpenUiNode
+import com.luckyagent.android.data.openui.actionItems
 import com.luckyagent.android.data.openui.actionsPreselectedId
 import com.luckyagent.android.data.openui.actionsSingleUse
 import com.luckyagent.android.data.openui.canSendAction
@@ -17,6 +20,7 @@ import com.luckyagent.android.data.openui.caption
 import com.luckyagent.android.data.openui.heading
 import com.luckyagent.android.data.openui.listItems
 import com.luckyagent.android.data.openui.openUiActionsInteractive
+import com.luckyagent.android.data.openui.openUiNodeKey
 import com.luckyagent.android.data.openui.tableGrid
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
@@ -25,6 +29,10 @@ import com.luckyagent.android.ui.ChatBubble
 import com.luckyagent.android.ui.ChatMedia
 import com.luckyagent.android.ui.components.HtmlNode
 import com.luckyagent.android.ui.components.MdBlock
+import com.luckyagent.android.ui.components.bundleDeliverableTargets
+import com.luckyagent.android.ui.components.deliverableIdentifier
+import com.luckyagent.android.ui.components.formatDeliveryFileSize
+import com.luckyagent.android.ui.components.formatMimeBadge
 import com.luckyagent.android.ui.components.resolveHtmlUrl
 import com.luckyagent.android.ui.components.richTextNodes
 import com.luckyagent.android.ui.components.splitMarkdownBlocks
@@ -43,6 +51,25 @@ internal data class FlutterRichMessage(
 )
 
 private data class RichSelection(val serial: Int, val id: String)
+
+/** Scoped to the connected chat session. Reopening a preview changes its ticket, not the download. */
+internal class RichBundleDownloads {
+    private val active = mutableStateMapOf<String, Unit>()
+
+    fun snapshot(message: ChatBubble, apiBase: String): Map<String, Any> = mapOf(
+        "bundleTargets" to bundleDeliverableTargets(message.attachments, apiBase),
+        "bundleInFlight" to (message.id in active),
+    )
+
+    fun start(message: ChatBubble, apiBase: String, download: (List<String>, () -> Unit) -> Unit) {
+        if (message.id in active) return
+        val targets = bundleDeliverableTargets(message.attachments, apiBase)
+        if (targets.size < 2) return
+        active[message.id] = Unit
+        download(targets) { active.remove(message.id) }
+    }
+}
+
 private sealed interface RichPlatformView {
     data object Message : RichPlatformView
     data class Attachment(val index: Int, val media: ChatMedia) : RichPlatformView
@@ -168,24 +195,32 @@ private fun OpenUiNode.property(name: String): String? = (props[name] as? JsonPr
 
 internal data class RichChoice(val id: String, val label: String, val hint: String)
 
-internal fun OpenUiNode.richChoices(): List<RichChoice> {
-    if (type != "Actions") return emptyList()
-    return (props["items"] as? JsonArray).orEmpty().take(MaxOptions).mapNotNull { item ->
-        val obj = item as? JsonObject ?: return@mapNotNull null
-        fun get(key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull
-        val actionId = get("id") ?: id
-        if (actionId.isBlank()) return@mapNotNull null
-        RichChoice(actionId, get("label") ?: actionId, get("description") ?: get("detail") ?: "")
+internal fun OpenUiNode.richChoices(): List<RichChoice> =
+    actionItems(MaxOptions).map { RichChoice(it.id, it.label, it.hint) }
+
+private fun ChatBubble.isOpenUiTurnBoundary(): Boolean =
+    role.equals("user", ignoreCase = true) || openUi?.nodes?.isNotEmpty() == true
+
+internal fun historicalOpenUiBubbleIds(bubbles: List<ChatBubble>): Set<String> {
+    if (bubbles.isEmpty()) return emptySet()
+    var seenLaterTurnBoundary = false
+    val historical = HashSet<String>()
+    for (i in bubbles.indices.reversed()) {
+        val b = bubbles[i]
+        if (seenLaterTurnBoundary && b.openUi?.nodes?.isNotEmpty() == true && b.id.isNotBlank()) {
+            historical += b.id
+        }
+        if (b.isOpenUiTurnBoundary()) {
+            seenLaterTurnBoundary = true
+        }
     }
+    return historical
 }
 
 internal fun isHistoricalBubbleTurn(bubbles: List<ChatBubble>, bubbleId: String): Boolean {
     val index = bubbles.indexOfFirst { it.id == bubbleId }
     if (index < 0) return false
-    return bubbles.subList(index + 1, bubbles.size).any { later ->
-        later.role.equals("user", ignoreCase = true) ||
-            (later.role.equals("assistant", ignoreCase = true) && !later.isIntermediate)
-    }
+    return bubbles.subList(index + 1, bubbles.size).any { it.isOpenUiTurnBoundary() }
 }
 
 internal fun OpenUiNode.richDisplay(
@@ -221,7 +256,7 @@ internal fun OpenUiNode.richDisplay(
                 )
             })
             put("enabled", enabled)
-            put("more", (props["items"] as? JsonArray)?.size?.let { it > MaxOptions } ?: false)
+            put("more", actionItems(MaxOptions + 1).size > MaxOptions)
         }
         "Table" -> {
             put("type", type)
@@ -279,6 +314,7 @@ internal fun rememberFlutterRichMessage(
     var selection by remember { mutableStateOf<RichSelection?>(null) }
     var platform by remember { mutableStateOf<RichPlatformView?>(null) }
     var pendingImage by remember { mutableStateOf<String?>(null) }
+    val bundles = remember { RichBundleDownloads() }
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val picked = selection
@@ -333,13 +369,14 @@ internal fun rememberFlutterRichMessage(
             bubble.contentTruncated || document?.needsFullReader == true || (streaming && text.length > MaxBody)))
         put("streaming", bubble.streaming)
         var units = MaxCardUnits
+        val wsConnected = state.socketState == SocketState.Connected || state.socketState == SocketState.Running
         val isHistoricalTurn = isHistoricalBubbleTurn(state.bubbles, bubble.id)
         val inFlight = tree?.treeId != null && tree.treeId in state.openUiInFlightTreeIds
         put("nodes", nodes.mapIndexed { index, node ->
             val projectedCard = node.richDisplay(
                 index = index,
-                selected = tree?.treeId?.let(state.openUiSelection::get),
-                canAct = !bubble.streaming && tree?.state != "streaming",
+                selected = tree?.treeId?.let { tid -> state.openUiSelection[openUiNodeKey(tid, node.id)] },
+                canAct = !bubble.streaming && tree?.state != "streaming" && wsConnected,
                 treeState = tree?.state ?: "complete",
                 isHistoricalTurn = isHistoricalTurn,
                 inFlight = inFlight,
@@ -355,16 +392,21 @@ internal fun rememberFlutterRichMessage(
         })
         put("attachments", bubble.attachments.take(MaxAttachments).mapIndexed { index, media ->
             val download = vm.downloadUiFor(media)
+            val fileName = media.descriptor.fileName.orEmpty().take(240)
             mapOf(
                 "index" to index,
-                "name" to media.descriptor.fileName.orEmpty().take(240),
+                "name" to fileName,
                 "kind" to attachmentKind(media.descriptor),
+                "mime" to formatMimeBadge(fileName, media.descriptor.mimeType),
+                "sizeLabel" to formatDeliveryFileSize(media.descriptor.fileSize),
+                "deliverableId" to deliverableIdentifier(media, base).orEmpty(),
                 "thumb" to chatHistoryThumbnailId(bubble.id, index),
                 "phase" to (download?.phase ?: AttachmentDownloadPhase.Idle).name,
                 "progress" to (download?.percent ?: -1),
                 "detail" to (download?.error ?: download?.label).orEmpty().take(240),
             )
         })
+        putAll(bundles.snapshot(bubble, base))
         put("extra", tree?.nodes.orEmpty().size > MaxNodes || bubble.attachments.size > MaxAttachments)
     }
 
@@ -422,16 +464,17 @@ internal fun rememberFlutterRichMessage(
                         }
                     }
                     "richChoice" -> {
-                        if (latest.streaming || tree.state == "streaming") return@action
+                        val wsConnected = current.socketState == SocketState.Connected || current.socketState == SocketState.Running
+                        if (latest.streaming || tree.state == "streaming" || !wsConnected) return@action
                         val historical = isHistoricalBubbleTurn(current.bubbles, latest.id)
                         val inFlight = tree.treeId in current.openUiInFlightTreeIds
-                        val selectedId = current.openUiSelection[tree.treeId] ?: node.actionsPreselectedId()
+                        val selectedId = current.openUiSelection[openUiNodeKey(tree.treeId, node.id)] ?: node.actionsPreselectedId()
                         if (!openUiActionsInteractive(tree.state, historical, selectedId, node.actionsSingleUse(), inFlight)) {
                             return@action
                         }
                         val option = args.getOrNull(1)?.toIntOrNull() ?: return@action
                         val choice = node.richChoices().getOrNull(option) ?: return@action
-                        vm.sendOpenUiAction(tree.treeId, choice.id, choice.label)
+                        vm.sendOpenUiAction(tree.treeId, node.id, choice.id, choice.label)
                     }
                 }
             }
@@ -444,6 +487,12 @@ internal fun rememberFlutterRichMessage(
                     "richDownload" -> vm.downloadAttachment(context, media)
                     "richCancelDownload" -> vm.cancelAttachmentDownload(media)
                     "richOpenFile" -> openSavedFile(context, vm, media)
+                }
+            }
+            "richBundleZip" -> {
+                if (latest.attachments != bubble.attachments) return@action
+                bundles.start(latest, current.settings.apiBase) { targets, done ->
+                    vm.downloadDeliverablesZip(context, targets) { done() }
                 }
             }
         }

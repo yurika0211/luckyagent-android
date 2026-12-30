@@ -41,6 +41,10 @@ import com.luckyagent.android.data.settings.RuntimeEndpoint
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.UpdatePhase
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SERIF
+import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
+import com.luckyagent.android.ui.theme.cloverFontFamilyLabel
 import java.net.URI
 import java.util.UUID
 import kotlinx.serialization.json.Json
@@ -105,7 +109,7 @@ internal fun preferencesSnapshot(state: AppUiState): Map<String, Any> {
         "notes" to state.update.latest?.release?.body.orEmpty().trim().take(180),
         "downloadAllowed" to (BuildConfig.BUILD_TYPE == "release"),
         "installBlocked" to (state.update.installBlockReason != null),
-        "font" to if (s.fontFamily == "serif") "典雅衬线" else "现代无衬线",
+        "font" to cloverFontFamilyLabel(s.fontFamily),
         "fontPercent" to kotlin.math.round(s.fontScale * 100).toInt(),
         "notifications" to listOf(
             s.notifyOnChatCompleted, s.notifyOnCron, s.notifyOnSubagent, s.notifyOnBackground, s.notifyOnProgress,
@@ -124,7 +128,11 @@ internal fun ClientSettings.preferenceChange(name: String, value: String): Clien
     val percent = value.toIntOrNull()?.takeIf { it in 0..100 }
     return when (name) {
         "session" -> copy(sessionId = value.trim().ifEmpty { "android-main" })
-        "font" -> copy(fontFamily = value.takeIf { it == "serif" || it == "sans" } ?: return null)
+        "font" -> copy(
+            fontFamily = value.takeIf {
+                it == FONT_FAMILY_WENKAI || it == FONT_FAMILY_SERIF || it == FONT_FAMILY_SANS
+            } ?: return null,
+        )
         "fontPercent" -> copy(fontScale = (value.toIntOrNull()?.takeIf { it in 85..135 } ?: return null) / 100f)
         "composer" -> copy(composerOpacity = percent ?: return null)
         "bubble" -> copy(bubbleOpacity = percent ?: return null)

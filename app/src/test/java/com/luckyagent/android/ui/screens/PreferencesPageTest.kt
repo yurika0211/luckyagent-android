@@ -3,6 +3,10 @@ package com.luckyagent.android.ui.screens
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.data.settings.RuntimeEndpoint
 import com.luckyagent.android.ui.AppUiState
+import com.luckyagent.android.ui.theme.FONT_FAMILY_MONO
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
+import com.luckyagent.android.ui.theme.FONT_FAMILY_SERIF
+import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -48,5 +52,25 @@ class PreferencesPageTest {
         assertEquals(1.35f, settings.preferenceChange("fontPercent", "135")?.fontScale)
         assertEquals(false, settings.preferenceChange("notifyCron", "false")?.notifyOnCron)
         assertEquals("android-main", settings.preferenceChange("session", " ")?.sessionId)
+    }
+
+    @Test fun fontSnapshotReportsLocalizedLabels() {
+        assertEquals("温润文楷", preferencesSnapshot(AppUiState(settings = ClientSettings()))["font"])
+        assertEquals(
+            "典雅衬线",
+            preferencesSnapshot(AppUiState(settings = settings.copy(fontFamily = FONT_FAMILY_SERIF)))["font"],
+        )
+        assertEquals(
+            "现代无衬线",
+            preferencesSnapshot(AppUiState(settings = settings.copy(fontFamily = FONT_FAMILY_SANS)))["font"],
+        )
+    }
+
+    @Test fun fontPreferenceChangeAcceptsSupportedOptionsAndRejectsUnsupported() {
+        assertEquals(FONT_FAMILY_WENKAI, settings.preferenceChange("font", FONT_FAMILY_WENKAI)?.fontFamily)
+        assertEquals(FONT_FAMILY_SERIF, settings.preferenceChange("font", FONT_FAMILY_SERIF)?.fontFamily)
+        assertEquals(FONT_FAMILY_SANS, settings.preferenceChange("font", FONT_FAMILY_SANS)?.fontFamily)
+        assertNull(settings.preferenceChange("font", FONT_FAMILY_MONO))
+        assertNull(settings.preferenceChange("font", "comic-sans"))
     }
 }

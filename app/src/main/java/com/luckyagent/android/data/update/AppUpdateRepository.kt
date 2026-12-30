@@ -10,12 +10,17 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import android.util.Base64
 import com.luckyagent.android.BuildConfig
+import com.luckyagent.android.data.api.readResponse
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.CancellationException
 import java.util.zip.ZipFile
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -75,7 +80,7 @@ class AppUpdateRepository(private val context: Context) {
     }
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val client = OkHttpClient.Builder()
+    private val client = com.luckyagent.android.data.api.SharedHttpClient.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
@@ -156,43 +161,10 @@ class AppUpdateRepository(private val context: Context) {
             ?: error("App external files directory is unavailable")
         // Keep the APK under the directory exposed by res/xml/file_paths.xml.
         val directory = File(externalFiles, "apk-updates").apply { mkdirs() }
-        val safeTag = update.release.tagName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val target = File(directory, "luckyagent-$safeTag.apk")
-        val partial = File(directory, "$safeTag.apk.part")
-        try {
-            val url = update.apk.browserDownloadUrl
-            require(url.startsWith("https://")) { "Update URL must use HTTPS" }
-            val request = Request.Builder().url(url).header("User-Agent", "LuckyAgent-Android/${BuildConfig.VERSION_NAME}").get().build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("APK download ${response.code}")
-                if (!response.request.url.isHttps) error("APK download redirected to a non-HTTPS URL")
-                val body = response.body ?: error("GitHub returned an empty APK")
-                val total = body.contentLength()
-                body.byteStream().use { input -> partial.outputStream().buffered().use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var copied = 0L
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        copied += count
-                        if (total > 0L) onProgress(((copied * 100) / total).toInt().coerceIn(0, 100))
-                    }
-                } }
-            }
-            ZipFile(partial).use { zip -> require(zip.getEntry("AndroidManifest.xml") != null) { "Downloaded file is not an APK" } }
-            if (target.exists()) target.delete()
-            check(partial.renameTo(target)) { "Unable to store downloaded APK" }
-            Result.success(target)
-        } catch (cancelled: CancellationException) {
-            partial.delete()
-            throw cancelled
-        } catch (error: Throwable) {
-            partial.delete()
-            Result.failure(error)
-        }
+        downloader.download(directory, update, onProgress)
     }
+
+    private val downloader = ReleaseApkDownloader(client)
 
     fun installBlockReason(file: File): Result<String?> = runCatching {
         val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, packageInfoFlags())
@@ -249,5 +221,58 @@ class AppUpdateRepository(private val context: Context) {
     private fun isNewer(remoteTag: String, localVersion: String): Boolean {
         fun parts(value: String): List<Int> = value.removePrefix("v").substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }.take(3).let { it + List(3 - it.size) { 0 } }
         return parts(remoteTag).zip(parts(localVersion)).firstOrNull { it.first != it.second }?.let { it.first > it.second } ?: false
+    }
+}
+
+internal class ReleaseApkDownloader(private val client: OkHttpClient) {
+    // Updating cancels the old job without waiting for it to stop. Serialize only
+    // the final cancellation check + move so an older writer cannot publish last.
+    private val publishLock = Mutex()
+
+    suspend fun download(directory: File, update: AvailableUpdate, onProgress: (Int) -> Unit = {}): Result<File> {
+        val safeTag = update.release.tagName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val target = File(directory, "luckyagent-$safeTag.apk")
+        var partial: File? = null
+        return try {
+            val url = update.apk.browserDownloadUrl
+            require(url.startsWith("https://")) { "Update URL must use HTTPS" }
+            val request = Request.Builder().url(url).header("User-Agent", "LuckyAgent-Android/${BuildConfig.VERSION_NAME}").get().build()
+            currentCoroutineContext().ensureActive()
+            // Never reuse a previous attempt's open file, even for the same release.
+            val staging = File.createTempFile("luckyagent-", ".apk.part", directory)
+            partial = staging
+            client.newCall(request).readResponse { response ->
+                if (!response.isSuccessful) error("APK download ${response.code}")
+                if (!response.request.url.isHttps) error("APK download redirected to a non-HTTPS URL")
+                val body = response.body ?: error("GitHub returned an empty APK")
+                val total = body.contentLength()
+                val input = body.byteStream()
+                staging.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var copied = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        currentCoroutineContext().ensureActive()
+                        output.write(buffer, 0, count)
+                        copied += count
+                        if (total > 0L) onProgress(((copied * 100) / total).toInt().coerceIn(0, 100))
+                    }
+                }
+            }
+            ZipFile(staging).use { zip -> require(zip.getEntry("AndroidManifest.xml") != null) { "Downloaded file is not an APK" } }
+            publishLock.withLock {
+                currentCoroutineContext().ensureActive()
+                Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }
+            Result.success(target)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Result.failure(error)
+        } finally {
+            partial?.delete()
+        }
     }
 }
