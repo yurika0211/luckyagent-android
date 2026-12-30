@@ -77,8 +77,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -171,7 +169,6 @@ import com.luckyagent.android.ui.components.StartupWait
 import com.luckyagent.android.ui.components.StatusChip
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.runtime.DisposableEffect
@@ -205,7 +202,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
@@ -305,7 +301,6 @@ import com.luckyagent.android.ui.components.socketStateLabel
 import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.perf.PerfFrameTracker
-import com.luckyagent.android.perf.PerfProbe
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -641,14 +636,6 @@ internal fun followLatestScrollIndex(drawnRowCount: Int): Int =
 internal fun drawnRowsReady(measuredCount: Int, expectedCount: Int): Boolean =
     expectedCount > 0 && measuredCount >= expectedCount
 
-/** Compact phone pager: navigation, chat (landing), sessions. */
-internal const val CompactNavPage = 0
-internal const val CompactChatPage = 1
-
-internal fun compactPagerPageCount(hasNavigation: Boolean): Int = if (hasNavigation) 3 else 2
-
-internal fun compactSessionsPage(hasNavigation: Boolean): Int = if (hasNavigation) 2 else 0
-
 /** Follow the newest row when the viewport was already on it, even if only its content changed. */
 /**
  * Whether a row that was live should stay live after the list settles.
@@ -857,7 +844,6 @@ fun ChatScreen(
     vm: AppViewModel,
     railOccupied: Boolean = false,
     onOpenSettings: () -> Unit = {},
-    navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val trial = remember { ChatTrial(context.applicationContext) }
@@ -1088,44 +1074,8 @@ fun ChatScreen(
     }
 
     var sessionPaneExpanded by rememberSaveable { mutableStateOf(true) }
-    // Phones have navigation on the left, chat in the center, and sessions on
-    // the right. Layouts with a navigation rail retain the two-page session/chat surface.
-    val hasNavigation = navigationContent != null
-    val sessionsPage = compactSessionsPage(hasNavigation)
-    val compactPagerState = rememberPagerState(
-        initialPage = CompactChatPage,
-        pageCount = { compactPagerPageCount(hasNavigation) },
-    )
-    val compactPagerScope = rememberCoroutineScope()
+    var historyOpen by rememberSaveable(state.taskConnection) { mutableStateOf(false) }
     val sessionListState = rememberLazyListState()
-    val compactPagerDiagnosticsEnabled = LocalConfiguration.current.screenWidthDp < 700
-    LaunchedEffect(state.performanceDiagnosticsActive, compactPagerState) {
-        if (!state.performanceDiagnosticsActive || !compactPagerDiagnosticsEnabled) return@LaunchedEffect
-        launch {
-            snapshotFlow { compactPagerState.currentPage to compactPagerState.isScrollInProgress }
-                .distinctUntilChanged()
-                .collect { (_, scrolling) ->
-                    if (scrolling) {
-                        PerfProbe.shared.bumpCounter("scroll.compact_pager_page_changes")
-                    }
-                }
-        }
-        snapshotFlow { compactPagerState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) return@collect
-                val tracker = PerfFrameTracker(
-                    section = "scroll.compact_pager",
-                    extraAttributes = mapOf("pager" to "chat"),
-                    counterName = "scroll.compact_pager_page_changes",
-                )
-                tracker.begin()
-                while (compactPagerState.isScrollInProgress) {
-                    withFrameNanos { frameNanos -> tracker.frame(frameNanos) }
-                }
-                tracker.end()
-            }
-    }
     val sessionPaneWidth = 304.dp
     var renameTarget by remember { mutableStateOf<RuntimeSession?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -1184,18 +1134,18 @@ fun ChatScreen(
                 (maxWidth - sessionPaneWidth - (if (railOccupied) AppNavRailWidth else 0.dp)) >= MinMainContentWidth
 
         // Keep a project opened from history on that navigation stack. Back returns
-        // to the directory, but choosing or creating a chat must also leave the pager.
+        // to the directory, but choosing or creating a chat must also dismiss history.
         var historyProject by remember(state.taskConnection) { mutableStateOf<SessionTool.Projects?>(null) }
         historyProject?.let { project ->
             ProjectDirectory(project, state, vm, close = { historyProject = null }, onChatOpened = {
                 if (!usePermanentSessionPane) {
-                    compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                    historyOpen = false
                 }
             })
         }
         val sessionDrawer: @Composable (Boolean) -> Unit = { showClose ->
             val drawerOpen = usePermanentSessionPane && sessionPaneExpanded ||
-                !usePermanentSessionPane && compactPagerState.currentPage == sessionsPage
+                !usePermanentSessionPane && historyOpen
             SessionDrawer(
                 trial = trial,
                 isCurrent = { vm.chatCurrent(state) },
@@ -1205,7 +1155,7 @@ fun ChatScreen(
                         is DrawerEdit.Create -> {
                             vm.createSession(edit.title, edit.project)
                             if (!usePermanentSessionPane) {
-                                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                                historyOpen = false
                             }
                         }
                         is DrawerEdit.Rename -> vm.renameSession(edit.id, edit.title)
@@ -1220,12 +1170,12 @@ fun ChatScreen(
                 listState = sessionListState,
                 onClose = {
                     if (usePermanentSessionPane) sessionPaneExpanded = false
-                    else compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                    else historyOpen = false
                 },
                 onSelect = { id ->
                     vm.selectSession(id)
                     if (!usePermanentSessionPane) {
-                        compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                        historyOpen = false
                     }
                 },
                 onCreate = { requestCreateSession() },
@@ -1328,113 +1278,84 @@ fun ChatScreen(
         } else {
             val focusManager = LocalFocusManager.current
             val keyboard = LocalSoftwareKeyboardController.current
-            LaunchedEffect(compactPagerState.settledPage) {
-                focusManager.clearFocus()
-                keyboard?.hide()
+            LaunchedEffect(historyOpen) {
+                if (historyOpen) {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                }
             }
-            BackHandler(enabled = compactPagerState.currentPage != CompactChatPage) {
-                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
-            }
-            val inheritedOpenNavigation = LocalOpenNavigationDrawer.current
-            val openNavigation: (() -> Unit)? = if (navigationContent != null) {
-                { compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactNavPage) }; Unit }
-            } else inheritedOpenNavigation
-            CompositionLocalProvider(LocalOpenNavigationDrawer provides openNavigation) {
-                HorizontalPager(
-                    state = compactPagerState,
-                    modifier = Modifier.fillMaxSize(),
-                    // Chat sits between navigation and the session list, so a
-                    // prefetch of 1 keeps all three pages composed. The chat page
-                    // owns the timeline and the streaming bubble, and both kept
-                    // running while the reader was on another page.
-                    beyondViewportPageCount = 0,
-                    pageSpacing = 0.dp,
-                ) { page ->
-                    if (page == CompactNavPage && navigationContent != null) {
-                        navigationContent(
-                            { destination ->
-                                compactPagerScope.launch {
-                                    // Reset before leaving chat so returning never reopens navigation.
-                                    compactPagerState.scrollToPage(CompactChatPage)
-                                    vm.navigate(destination)
-                                }
-                            },
-                            { compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) } },
-                        )
-                    } else if (page == sessionsPage) {
+            ChatConversation(
+                state = state,
+                vm = vm,
+                trial = trial,
+                visible = !historyOpen,
+                showSessionMenu = true,
+                onOpenSessions = {
+                    historyOpen = true
+                },
+                onNewSession = { requestCreateSession() },
+                onOpenSettings = onOpenSettings,
+                showAttachmentOptions = showAttachmentOptions,
+                onToggleAttachment = { showAttachmentOptions = !showAttachmentOptions },
+                onCameraCapture = {
+                    showAttachmentOptions = false
+                    requestCameraCapture()
+                },
+                onVoiceCapture = {
+                    showAttachmentOptions = false
+                    requestVoiceCapture()
+                },
+                onVisualPick = {
+                    showAttachmentOptions = false
+                    requestVisualPick()
+                },
+                onFilePick = {
+                    showAttachmentOptions = false
+                    requestFilePick()
+                },
+                onExpandDraft = {
+                    showAttachmentOptions = false
+                    vm.expandComposer()
+                },
+                isRecordingVoice = isRecordingVoice,
+                voiceLocked = voiceLocked,
+                voicePaused = voicePaused,
+                holdPhase = holdPhase,
+                lockProgress = lockProgress,
+                recordingElapsedSec = recordingElapsedSec,
+                recordingId = recordingId,
+                captureHint = captureHint,
+                onHoldTalk = { phase, progress, pastSlop ->
+                    holdPhase = phase
+                    lockProgress = progress
+                    if (phase == HoldTalkPhase.Locking && progress >= 1f && !voiceLocked) {
+                        voiceLocked = true
+                        noteLockHint()
+                    }
+                    if (pastSlop && !isRecordingVoice) requestVoiceCapture(locked = false)
+                },
+                micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
+                onHoldRelease = { phase, pastSlop ->
+                    if (voiceLocked) return@ChatConversation
+                    if (holdTalkTapWasAccidental(phase, pastSlop)) {
+                        holdPhase = HoldTalkPhase.Idle
+                        return@ChatConversation
+                    }
+                    stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
+                },
+                onPauseVoice = ::toggleVoicePause,
+                voiceLevel = voiceRecorder::level,
+                onStopVoice = { stopVoiceCapture(cancel = false) },
+                onCancelVoice = { stopVoiceCapture(cancel = true) },
+            )
+            if (historyOpen) {
+                com.luckyagent.android.ui.components.FullWindowDialog(onDismissRequest = { historyOpen = false }) {
+                    Box(Modifier.fillMaxSize()) {
+                        com.luckyagent.android.ui.WallpaperLayer(state.settings)
                         Column(
-                            Modifier
-                                .fillMaxSize()
-                                .background(drawerBackground)
+                            Modifier.fillMaxSize().background(drawerBackground)
                                 .windowInsetsPadding(WindowInsets.safeDrawing),
-                        ) {
-                            sessionDrawer(true)
-                        }
-                    } else {
-                        ChatConversation(
-                            state = state,
-                            vm = vm,
-                            trial = trial,
-                            visible = compactPagerState.currentPage == CompactChatPage,
-                            showSessionMenu = true,
-                            onOpenSessions = {
-                                compactPagerScope.launch { compactPagerState.animateScrollToPage(sessionsPage) }
-                            },
-                            onNewSession = { requestCreateSession() },
-                            onOpenSettings = onOpenSettings,
-                            showAttachmentOptions = showAttachmentOptions,
-                            onToggleAttachment = { showAttachmentOptions = !showAttachmentOptions },
-                            onCameraCapture = {
-                                showAttachmentOptions = false
-                                requestCameraCapture()
-                            },
-                            onVoiceCapture = {
-                                showAttachmentOptions = false
-                                requestVoiceCapture()
-                            },
-                            onVisualPick = {
-                                showAttachmentOptions = false
-                                requestVisualPick()
-                            },
-                            onFilePick = {
-                                showAttachmentOptions = false
-                                requestFilePick()
-                            },
-                            onExpandDraft = {
-                                showAttachmentOptions = false
-                                vm.expandComposer()
-                            },
-                            isRecordingVoice = isRecordingVoice,
-                            voiceLocked = voiceLocked,
-                            voicePaused = voicePaused,
-                            holdPhase = holdPhase,
-                            lockProgress = lockProgress,
-                            recordingElapsedSec = recordingElapsedSec,
-                            recordingId = recordingId,
-                            captureHint = captureHint,
-                            onHoldTalk = { phase, progress, pastSlop ->
-                                holdPhase = phase
-                                lockProgress = progress
-                                if (phase == HoldTalkPhase.Locking && progress >= 1f && !voiceLocked) {
-                                    voiceLocked = true
-                                    noteLockHint()
-                                }
-                                if (pastSlop && !isRecordingVoice) requestVoiceCapture(locked = false)
-                            },
-                            micGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
-                            onHoldRelease = { phase, pastSlop ->
-                                if (voiceLocked) return@ChatConversation
-                                if (holdTalkTapWasAccidental(phase, pastSlop)) {
-                                    holdPhase = HoldTalkPhase.Idle
-                                    return@ChatConversation
-                                }
-                                stopVoiceCapture(cancel = !holdTalkReleaseSends(phase))
-                            },
-                            onPauseVoice = ::toggleVoicePause,
-                            voiceLevel = voiceRecorder::level,
-                            onStopVoice = { stopVoiceCapture(cancel = false) },
-                            onCancelVoice = { stopVoiceCapture(cancel = true) },
-                        )
+                        ) { sessionDrawer(true) }
                     }
                 }
             }
@@ -1463,7 +1384,7 @@ fun ChatScreen(
                             vm.createSession(title, createSessionProject)
                             createSessionOpen = false
                             if (!usePermanentSessionPane) {
-                                compactPagerScope.launch { compactPagerState.animateScrollToPage(CompactChatPage) }
+                                historyOpen = false
                             }
                         },
                     ) { Text("创建") }

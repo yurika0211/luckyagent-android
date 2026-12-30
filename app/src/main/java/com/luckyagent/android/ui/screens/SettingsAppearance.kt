@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,7 +71,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.luckyagent.android.data.settings.ClientSettings
@@ -82,6 +83,10 @@ import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
 import com.luckyagent.android.ui.theme.FONT_FAMILY_SERIF
 import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
 import com.luckyagent.android.ui.theme.cloverFontFamilyLabel
+import com.luckyagent.android.ui.theme.cloverProseFontFamily
+import com.luckyagent.android.ui.theme.cloverProseTypography
+import com.luckyagent.android.ui.theme.cloverTypography
+import com.luckyagent.android.ui.theme.cloverUiFontFamily
 import com.luckyagent.android.ui.theme.normalizeFontFamily
 import kotlin.math.roundToInt
 
@@ -324,16 +329,21 @@ internal fun SettingsAppearanceCard(
 }
 
 @Composable
-private fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: ImageRequest?) {
+internal fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: ImageRequest?) {
     val colors = CloverTheme.colors
     val shape = RoundedCornerShape(12.dp)
-    val previewType = MaterialTheme.typography.bodySmall.copy(
-        fontSize = (12 * s.fontScale).sp,
-        lineHeight = (17 * s.fontScale).sp,
-    )
+    // Dragging changes only the preview until the slider commits. Resolve the same
+    // typefaces and sizes as the chat instead of scaling a 12sp thumbnail.
+    val typography = remember(s.fontFamily, s.fontScale) {
+        cloverTypography(s.fontScale, cloverUiFontFamily(s.fontFamily))
+    }
+    val body = remember(s.fontFamily, s.fontScale) {
+        cloverProseTypography(s.fontScale, cloverProseFontFamily(s.fontFamily)).body
+    }
+    val previewType = typography.bodySmall
     @Composable
-    fun Caption(label: String, modifier: Modifier = Modifier, lines: Int = 1) {
-        Text(label, modifier, color = colors.text, style = previewType, maxLines = lines, overflow = TextOverflow.Ellipsis)
+    fun Caption(label: String, modifier: Modifier = Modifier, lines: Int = 1, style: TextStyle = previewType) {
+        Text(label, modifier, color = colors.text, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis)
     }
     val edge = colors.text.copy(alpha = .09f)
     @Composable
@@ -349,7 +359,7 @@ private fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: I
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             MiniIcon(Icons.Outlined.Add)
-            Caption("问 LuckyAgent", Modifier.weight(1f))
+            Caption("问 LuckyAgent", Modifier.weight(1f), style = typography.bodyLarge)
             Box(Modifier.size(13.dp).border(2.dp, colors.borderStrong, CircleShape))
             Icon(Icons.AutoMirrored.Outlined.Send, null, modifier = Modifier.size(19.dp)
                 .background(colors.text, CircleShape).padding(4.dp), tint = colors.surface)
@@ -364,7 +374,7 @@ private fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: I
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 MiniIcon(Icons.Outlined.Description)
-                Caption("回顾", Modifier.weight(1f))
+                Caption("回顾", Modifier.weight(1f), style = typography.labelMedium)
                 MiniIcon(if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown)
             }
             if (expanded) Caption("从北岸灯塔出发，途经松林湾，上午抵达白沙滩。", lines = 4)
@@ -373,7 +383,7 @@ private fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: I
     @Composable
     fun Bubble(text: String, modifier: Modifier) {
         Caption(text, modifier.background(colors.userBubble.copy(alpha = s.bubbleOpacity / 100f), shape)
-            .border(.5.dp, edge, shape).padding(horizontal = 8.dp, vertical = 4.dp))
+            .border(.5.dp, edge, shape).padding(horizontal = 8.dp, vertical = 4.dp), lines = 2, style = if (scene == PreviewScene.Deck) previewType else body)
     }
     Box(
         Modifier.fillMaxWidth().heightIn(min = 194.dp, max = 232.dp).clip(shape)
@@ -398,7 +408,7 @@ private fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: I
                         Text("任务异常", style = previewType, color = colors.warning)
                     }
                     Bubble("上午几点出发？", Modifier.align(Alignment.End))
-                    Caption("八点半在北岸灯塔集合。")
+                    Caption("八点半在北岸灯塔集合。", lines = 3, style = body)
                     Review(false)
                     InputBar()
                 }
@@ -447,7 +457,7 @@ private fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: I
                     }
                 }
                 PreviewScene.Review -> {
-                    Caption("八点半在北岸灯塔集合。")
+                    Caption("八点半在北岸灯塔集合。", lines = 3, style = body)
                     Review(true)
                     InputBar()
                 }
@@ -456,7 +466,7 @@ private fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: I
         if (scene == PreviewScene.Drawer) {
             Box(Modifier.matchParentSize().background(colors.text.copy(alpha = .13f))) {
                 Column(
-                    Modifier.fillMaxWidth(.70f).fillMaxSize().background(colors.surfaceAlt.copy(alpha = s.drawerOpacity / 100f), shape)
+                    Modifier.fillMaxWidth(.88f).fillMaxHeight().background(colors.surface.copy(alpha = s.drawerOpacity / 100f), shape)
                         .border(.5.dp, edge, shape).verticalScroll(rememberScrollState()).padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -474,7 +484,7 @@ private fun AppearanceScene(s: ClientSettings, scene: PreviewScene, wallpaper: I
                             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
                         ) {
                             MiniIcon(icon)
-                            Caption(label)
+                            Caption(label, style = typography.bodyLarge)
                         }
                     }
                 }

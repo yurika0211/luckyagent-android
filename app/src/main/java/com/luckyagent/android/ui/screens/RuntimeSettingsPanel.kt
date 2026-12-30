@@ -1,8 +1,12 @@
 package com.luckyagent.android.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,50 +14,63 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.luckyagent.android.data.api.RuntimeConfigPatchResponse
+import com.luckyagent.android.data.api.RuntimeConfigSchema
 import com.luckyagent.android.data.api.RuntimeConfigSchemaField
-import com.luckyagent.android.ui.AppUiState
-import com.luckyagent.android.ui.AppViewModel
 import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.theme.CloverTheme
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -74,201 +91,202 @@ private fun RuntimeConfigSchemaField.category(): String {
 }
 
 private fun RuntimeConfigSchemaField.displayName() = fieldLabels[path] ?: path.substringAfterLast('.')
+private val initiallyOpen = setOf("agent", "models", "memory", "server", "web_search")
+internal fun RuntimeConfigSchemaField.masked() = secret || protectedPath.containsMatchIn(path)
+internal fun configCategories(fields: List<RuntimeConfigSchemaField>) =
+    categoryLabels.filter { name -> fields.any { it.category() == name } }
 
-private fun parseField(type: String, value: String): JsonElement? = when (type) {
-    "integer" -> value.toLongOrNull()?.let { JsonPrimitive(it) }
-    "number" -> value.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { JsonPrimitive(it) }
-    "array" -> runCatching { Json.parseToJsonElement(value) as? JsonArray }.getOrNull()
-    "object" -> runCatching { Json.parseToJsonElement(value) as? JsonObject }.getOrNull()
-    else -> JsonPrimitive(value)
+private fun String.groupLabel() = groupLabels[this] ?: ifEmpty { "通用" }
+private fun String.effectLabel() = when (this) {
+    "hot" -> "即时生效"
+    "restart" -> "需重启"
+    else -> "未标明"
+}
+
+internal fun RuntimeConfigSchemaField.effect(schema: RuntimeConfigSchema?) =
+    (schema?.groups?.entries?.firstOrNull { path in it.value && it.key in listOf("hot", "restart") }?.key ?: apply)
+        .effectLabel()
+
+internal fun configGroups(
+    schema: RuntimeConfigSchema?,
+    active: String?,
+    query: String,
+): Map<String, List<RuntimeConfigSchemaField>> {
+    val term = query.trim()
+    return schema?.fields.orEmpty().distinctBy { it.path }.filter { field ->
+        if (term.isEmpty()) field.category() == active else {
+            val section = field.path.substringBeforeLast('.', "").groupLabel()
+            "${field.path} ${field.displayName()} $section ${field.effect(schema)}".contains(term, ignoreCase = true)
+        }
+    }.groupBy { it.path.substringBeforeLast('.', "") }.entries
+        .sortedByDescending { it.key in initiallyOpen }.associate { it.toPair() }
 }
 
 @Composable
-fun RuntimeSettingsPanel(state: AppUiState, vm: AppViewModel, onEdit: () -> Unit) {
+internal fun RuntimeSettingsPanel(
+    schema: RuntimeConfigSchema?,
+    draft: JsonObject?,
+    categories: List<String>,
+    active: String?,
+    query: String,
+    expanded: MutableMap<String, Boolean>,
+    editedText: Map<String, String>,
+    invalid: Set<String>,
+    clear: Set<String>,
+    enabled: Boolean,
+    list: LazyListState,
+    modifier: Modifier,
+    onQuery: (String) -> Unit,
+    onCategory: (String) -> Unit,
+    onEdit: (RuntimeConfigSchemaField, String) -> Unit,
+    onClear: (RuntimeConfigSchemaField) -> Unit,
+) {
     val colors = CloverTheme.colors
-    val schema = state.runtimeConfigSchema
-    val fields = remember(schema) { schema?.fields.orEmpty().distinctBy { it.path } }
-    val applyGroups = remember(schema) {
-        buildMap<String, String> {
-            schema?.groups?.forEach { (group, paths) -> paths.forEach { path -> put(path, group) } }
-        }
-    }
-    val categories = remember(fields) { categoryLabels.filter { name -> fields.any { it.category() == name } } }
-    val busy = state.runtimeConfigLoading || state.runtimeConfigSaving
-    val draft = state.runtimeConfigDraft
-    val originals = state.runtimeConfig?.config
-    val editedText = remember { mutableStateMapOf<String, String>() }
-    val invalid = remember { mutableStateMapOf<String, Boolean>() }
-    var clearSecrets by remember { mutableStateOf(emptySet<String>()) }
-    var query by remember { mutableStateOf("") }
-    var active by remember(categories) { mutableStateOf(categories.firstOrNull()) }
-    var pendingAction by remember { mutableStateOf<String?>(null) }
-    var reviewing by remember { mutableStateOf(false) }
-    val changed = remember(fields, draft, originals, clearSecrets) {
-        fields.filter { it.path in clearSecrets || draft?.getPath(it.path) != originals?.getPath(it.path) }
-    }
-    val pending = changed.isNotEmpty() || invalid.isNotEmpty()
-    val groups = remember(fields, active, query) {
-        val term = query.trim()
-        fields.filter {
-            if (term.isEmpty()) it.category() == active
-            else it.path.contains(term, true) || it.displayName().contains(term, true)
-        }.groupBy { it.path.substringBeforeLast('.', "") }
-    }
-    val list = rememberLazyListState()
-    val collapsed = remember(query, active) { mutableStateMapOf<String, Boolean>() }
+    val groups = remember(schema, active, query) { configGroups(schema, active, query) }
+    val focus = LocalFocusManager.current
     LaunchedEffect(query, active) { list.scrollToItem(0) }
-
-    fun update(field: RuntimeConfigSchemaField, value: String, hidden: Boolean) {
-        onEdit()
-        val path = field.path
-        editedText[path] = value
-        if (hidden && value.isBlank()) {
-            invalid.remove(path)
-            vm.updateRuntimeConfigDraft(path, originals?.getPath(path))
-            return
-        }
-        val parsed = parseField(field.type, value)
-        if (parsed == null) invalid[path] = true else {
-            invalid.remove(path)
-            vm.updateRuntimeConfigDraft(path, parsed)
-        }
+    CloverSearchField(
+        query, onQuery, "搜索名称或原始 key", Modifier.padding(vertical = 5.dp),
+        onSearch = { focus.clearFocus() }, inputDescription = "搜索配置",
+    )
+    if (query.isBlank()) {
+        CategoryTabs(categories, active, onCategory)
+    } else {
+        Text("全部分类 · ${groups.values.sumOf { it.size }} 项", Modifier.padding(vertical = 10.dp),
+            color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
     }
-
-    fun reload(action: String) {
-        pendingAction = null
-        if (action == "刷新") vm.loadRuntimeConfig(force = true) else vm.reloadRuntimeConfig()
-    }
-
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CloverSearchField(query, { query = it }, "搜索名称或原始 key", Modifier.weight(1f))
-            IconButton(onClick = { if (pending) pendingAction = "刷新" else reload("刷新") }, enabled = !busy) {
-                Icon(Icons.Outlined.Refresh, "刷新")
+    HorizontalDivider(color = colors.border)
+    LazyColumn(modifier.fillMaxWidth(), state = list) {
+        if (enabled && groups.isEmpty()) item {
+            Text(if (query.isBlank()) "暂无配置项" else "没有匹配的配置项", Modifier.padding(vertical = 12.dp))
+        }
+        groups.forEach { (group, rows) ->
+            val key = "$active:$group"
+            val open = query.isNotBlank() || (expanded[key] ?: (group in initiallyOpen || groups.size == 1))
+            item(key = "group:$group") {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(if (query.isBlank()) Modifier.clickable { expanded[key] = !open }
+                            .semantics { stateDescription = if (open) "已展开" else "已折叠" } else Modifier)
+                        .heightIn(min = 50.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(group.groupLabel(), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold, color = colors.text)
+                    Text(rows.size.toString(), Modifier.padding(horizontal = 6.dp),
+                        style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    if (query.isBlank()) Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        if (open) "收起" else "展开", tint = colors.textSecondary)
+                }
+                HorizontalDivider(color = colors.border)
             }
-        }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        state.runtimeConfigError?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
-        if (query.isBlank()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            categories.forEach { name ->
-                FilterChip(
-                    selected = active == name, onClick = { active = name }, label = { Text(name) }, border = null,
-                    leadingIcon = if (active == name) { { Icon(Icons.Outlined.Check, null, Modifier.size(16.dp)) } } else null,
+            if (open) items(rows, key = { "field:${it.path}" }) { field ->
+                val path = field.path
+                ConfigField(
+                    field, field.effect(schema), draft?.getPath(path), editedText[path], enabled,
+                    path in invalid, path in clear, { onEdit(field, it) }, { onClear(field) },
                 )
+                HorizontalDivider(color = colors.border)
             }
         }
-        LazyColumn(Modifier.weight(1f), state = list) {
-            if (!busy && groups.isEmpty()) item { Text(if (query.isBlank()) "暂无配置项" else "没有匹配的配置项") }
-            groups.forEach { (group, rows) ->
-                val closed = collapsed[group] == true
-                item(key = "group:$group") {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { collapsed[group] = !closed }.heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(groupLabels[group] ?: group, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        Text(rows.size.toString(), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        Icon(if (closed) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
-                            if (closed) "展开" else "收起", tint = colors.textSecondary)
-                    }
-                }
-                if (!closed) items(rows, key = { it.path }) { field ->
-                    val path = field.path
-                    val apply = applyGroups[path] ?: field.apply
-                    val effect = when (apply) { "hot" -> "即时生效"; "restart" -> "需重启"; else -> "未标明" }
-                    val current = draft?.getPath(path)
-                    val hidden = field.secret || protectedPath.containsMatchIn(path)
-                    val initial = if (hidden) "" else (current as? JsonPrimitive)?.contentOrNull ?: current?.toString().orEmpty()
-                    val compact = !hidden && field.type in listOf("boolean", "integer", "number")
-                    val cleared = path in clearSecrets
-                    val text = editedText[path] ?: initial
-                    val enabled = !busy && !cleared
-                    HorizontalDivider(color = colors.border)
-                    Column(Modifier.padding(vertical = 6.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(end = 6.dp)) {
-                                Text(field.displayName(), style = MaterialTheme.typography.bodyMedium)
-                                Text("$path · $effect", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (field.type == "boolean") {
-                                Switch(
-                                    modifier = Modifier.semantics { contentDescription = path },
-                                    enabled = enabled, checked = (current as? JsonPrimitive)?.booleanOrNull ?: false,
-                                    onCheckedChange = { onEdit(); vm.updateRuntimeConfigDraft(path, JsonPrimitive(it)) },
-                                )
-                            } else if (compact) {
-                                ConfigInput(field, text, enabled, false, invalid[path] == true, Modifier.width(104.dp)) { value ->
-                                    update(field, value, false)
-                                }
-                            }
-                        }
-                        if (!compact && field.type != "boolean") {
-                            ConfigInput(field, text, enabled, hidden, invalid[path] == true, Modifier.fillMaxWidth()) { value ->
-                                update(field, value, hidden)
-                            }
-                        }
-                        if (field.secret) TextButton(enabled = !busy, onClick = {
-                            onEdit()
-                            editedText.remove(path)
-                            invalid.remove(path)
-                            vm.updateRuntimeConfigDraft(path, originals?.getPath(path))
-                            clearSecrets = if (cleared) clearSecrets - path else clearSecrets + path
-                        }) { Text(if (cleared) "已标记清空 · 撤销" else "清空密钥", color = colors.danger) }
-                    }
+    }
+}
+
+@Composable
+private fun CategoryTabs(categories: List<String>, active: String?, onCategory: (String) -> Unit) {
+    val colors = CloverTheme.colors
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        val width = maxWidth / categories.size.coerceAtLeast(1)
+        val label = MaterialTheme.typography.bodyMedium.fontSize
+        val min = with(LocalDensity.current) { label.toDp() * 3.4f + 7.dp }
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
+            categories.forEach { name ->
+                val selected = name == active
+                Box(
+                    Modifier.width(width.coerceAtLeast(min)).clip(RoundedCornerShape(8.dp))
+                        .then(if (selected) Modifier.background(colors.surfaceMuted) else Modifier)
+                        .selectable(selected, role = Role.Tab) { onCategory(name) }
+                        .heightIn(min = 44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(name, color = if (selected) colors.text else colors.textSecondary,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
-        HorizontalDivider(color = colors.border)
-        if (invalid.isNotEmpty()) Text("请修正 ${invalid.keys.first()} 的输入格式", color = colors.danger,
-            style = MaterialTheme.typography.bodySmall)
-        state.runtimeConfigPreview?.takeIf { !it.dryRun && it.persisted }?.let {
-            Text("已保存 · ${it.restartRequired.size} 项需重启", style = MaterialTheme.typography.bodySmall)
-        }
+    }
+}
+
+@Composable
+private fun ConfigField(
+    field: RuntimeConfigSchemaField,
+    effect: String,
+    current: JsonElement?,
+    edited: String?,
+    enabled: Boolean,
+    invalid: Boolean,
+    cleared: Boolean,
+    onChange: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val colors = CloverTheme.colors
+    val type = MaterialTheme.typography
+    val masked = field.masked()
+    val compact = !masked && field.type in listOf("integer", "number")
+    val text = edited ?: if (masked || current == JsonNull) "" else
+        (current as? JsonPrimitive)?.contentOrNull ?: current?.toString().orEmpty()
+    Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { if (pending) pendingAction = "从文件重载" else reload("从文件重载") }, enabled = !busy) {
-                Text("从文件重载")
+            Column(Modifier.weight(1f).padding(end = 9.dp)) {
+                Text(buildAnnotatedString {
+                    append(field.displayName())
+                    withStyle(SpanStyle(color = colors.textSecondary, fontSize = type.bodySmall.fontSize,
+                        fontWeight = FontWeight.Normal)) {
+                        append("  $effect")
+                        if (masked) append(" · 敏感项")
+                    }
+                }, style = type.bodyLarge, fontWeight = FontWeight.Medium, color = colors.text)
+                ConfigPath(field.path)
             }
-            Text(if (pending) "${changed.size} 项" else "", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-            Button(enabled = !busy && invalid.isEmpty() && draft != null, onClick = {
-                reviewing = true
-                vm.submitRuntimeConfig(dryRun = true, clearSecrets = clearSecrets.toList())
-            }) { Text("校验预览") }
+            if (field.type == "boolean" && !masked) {
+                Switch(
+                    modifier = Modifier.semantics { contentDescription = field.path },
+                    enabled = enabled, checked = (current as? JsonPrimitive)?.booleanOrNull == true,
+                    onCheckedChange = { onChange(it.toString()) },
+                    colors = SwitchDefaults.colors(
+                        uncheckedThumbColor = colors.surface,
+                        uncheckedTrackColor = colors.textSecondary.copy(alpha = .25f),
+                        uncheckedBorderColor = Color.Transparent,
+                    ),
+                )
+            } else if (compact) {
+                ConfigInput(field, text, enabled, invalid, true, Modifier.width(85.dp), onChange)
+            }
+        }
+        if (!compact && (field.type != "boolean" || masked)) {
+            ConfigInput(field, text, enabled && !cleared, invalid, false, Modifier.fillMaxWidth(), onChange)
+        }
+        if (invalid) {
+            val hint = when (field.type) {
+                "integer" -> "请输入整数"
+                "number" -> "请输入有效数字"
+                "object" -> "请输入 JSON 对象"
+                "array" -> "请输入 JSON 数组"
+                else -> "请检查字段类型"
+            }
+            Text(hint, color = colors.danger, style = type.bodySmall)
+        }
+        if (field.secret) TextButton(enabled = enabled, onClick = onClear) {
+            Text(if (cleared) "已标记清空 · 撤销" else "清空密钥", color = colors.danger)
         }
     }
-    pendingAction?.let { action ->
-        AlertDialog(
-            onDismissRequest = { pendingAction = null }, title = { Text("放弃未保存的修改？") },
-            text = { Text("$action 会替换当前草稿。") },
-            confirmButton = { TextButton(onClick = { reload(action) }) { Text(action) } },
-            dismissButton = { TextButton(onClick = { pendingAction = null }) { Text("取消") } },
-        )
-    }
-    if (reviewing && !busy) state.runtimeConfigPreview?.let { result ->
-        AlertDialog(
-            onDismissRequest = { reviewing = false }, title = { Text("校验预览") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("修改 ${result.changed.size} 项 · 即时生效 ${result.hotReloaded.size} 项 · 需重启 ${result.restartRequired.size} 项")
-                    changed.forEach { field ->
-                        val path = field.path
-                        Text(path, style = MaterialTheme.typography.labelMedium)
-                        val delta = when {
-                            path in clearSecrets -> "清空密钥"
-                            field.secret || protectedPath.containsMatchIn(path) -> "替换为新值"
-                            else -> "${originals?.getPath(path) ?: "未设置"} → ${draft?.getPath(path) ?: "未设置"}"
-                        }
-                        Text(delta, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (result.restartRequired.isNotEmpty()) Text("需重启 · ${result.restartRequired.joinToString()}", color = colors.warning)
-                }
-            },
-            confirmButton = {
-                Button(onClick = { reviewing = false; vm.saveRuntimeConfig(clearSecrets.toList()) },
-                    enabled = pending && invalid.isEmpty()) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { reviewing = false }) { Text("返回修改") } },
-        )
-    }
+}
+
+@Composable
+private fun ConfigPath(path: String) {
+    Text(path, color = CloverTheme.colors.textSecondary, fontFamily = FontFamily.Monospace,
+        style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -276,21 +294,164 @@ private fun ConfigInput(
     field: RuntimeConfigSchemaField,
     text: String,
     enabled: Boolean,
-    hidden: Boolean,
     invalid: Boolean,
+    compact: Boolean,
     modifier: Modifier,
     onChange: (String) -> Unit,
 ) {
-    OutlinedTextField(
-        value = text, onValueChange = onChange, enabled = enabled, isError = invalid,
-        singleLine = field.type != "array" && field.type != "object",
-        placeholder = if (hidden) { { Text("留空保持不变") } } else null,
-        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
-        modifier = modifier.semantics { contentDescription = field.path }, textStyle = MaterialTheme.typography.bodyMedium,
+    val colors = CloverTheme.colors
+    val masked = field.masked()
+    val json = !masked && (field.type == "array" || field.type == "object")
+    val focus = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(7.dp)
+    val style = if (json) MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        else MaterialTheme.typography.bodyMedium
+    BasicTextField(
+        value = text, onValueChange = onChange, enabled = enabled,
+        modifier = modifier.onFocusChanged { focused = it.isFocused }.semantics { contentDescription = field.path }
+            .background(colors.surfaceAlt, shape)
+            .then(if (invalid || focused) Modifier.border(1.dp, if (invalid) colors.danger else colors.borderStrong, shape)
+                else Modifier)
+            .heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 7.dp),
+        textStyle = style.copy(textAlign = if (compact) TextAlign.End else TextAlign.Start, color = colors.text),
+        cursorBrush = SolidColor(colors.text),
+        singleLine = !json, maxLines = if (json) 5 else 1, minLines = if (json) 2 else 1,
+        visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (masked) KeyboardType.Password else KeyboardType.Text,
+            imeAction = if (json) ImeAction.Default else ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+        decorationBox = { input ->
+            Box(contentAlignment = if (compact) Alignment.CenterEnd else Alignment.CenterStart) {
+                if (masked && text.isEmpty()) Text(if (enabled) "留空保持不变" else "••••", style = style, color = colors.textSecondary)
+                input()
+            }
+        },
     )
 }
 
-private fun JsonObject.getPath(path: String): JsonElement? {
+internal fun configDelta(field: RuntimeConfigSchemaField, clear: Set<String>, originals: JsonObject?, draft: JsonObject?): String {
+    val path = field.path
+    return when {
+        path in clear -> "清空密钥"
+        field.masked() -> "替换为新值"
+        else -> "${originals?.getPath(path) ?: "未设置"} → ${draft?.getPath(path) ?: "未设置"}"
+    }
+}
+
+// Returned reload groups (such as request_runtime) need not be field paths.
+// Keep them separate from the declared field effect instead of inventing a mapping.
+internal fun previewEffect(
+    field: RuntimeConfigSchemaField,
+    result: RuntimeConfigPatchResponse,
+    schema: RuntimeConfigSchema?,
+): String = when (field.path) {
+    in result.restartRequired -> "需重启"
+    in result.hotReloaded -> "即时生效"
+    else -> field.effect(schema)
+}
+
+@Composable
+internal fun ConfigReview(
+    result: RuntimeConfigPatchResponse,
+    schema: RuntimeConfigSchema?,
+    changed: List<RuntimeConfigSchemaField>,
+    clear: Set<String>,
+    originals: JsonObject?,
+    draft: JsonObject?,
+    modifier: Modifier,
+    onRestore: (RuntimeConfigSchemaField) -> Unit,
+) {
+    val colors = CloverTheme.colors
+    val type = MaterialTheme.typography
+    val groups = remember(result, schema, changed) { changed.groupBy { previewEffect(it, result, schema) } }
+    LazyColumn(modifier.fillMaxWidth()) {
+        item {
+            Text("服务器校验 · ${result.changed.size} 项变更", Modifier.padding(vertical = 8.dp),
+                color = colors.textSecondary, style = type.bodyMedium)
+            if (result.hotReloaded.isNotEmpty()) {
+                Text("即时生效 · ${result.hotReloaded.joinToString()}", color = colors.textSecondary, style = type.bodySmall)
+            }
+            if (result.restartRequired.isNotEmpty()) {
+                Text("需重启 · ${result.restartRequired.joinToString()}", color = colors.warning, style = type.bodySmall)
+            }
+        }
+        listOf("即时生效", "需重启", "未标明").forEach { title ->
+            val fields = groups[title].orEmpty()
+            if (fields.isNotEmpty()) {
+                item {
+                    Text("字段 · $title · ${fields.size} 项", Modifier.padding(top = 18.dp, bottom = 6.dp),
+                        style = type.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.text)
+                }
+                items(fields, key = { it.path }) { field ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(field.displayName(), style = type.bodyLarge, color = colors.text)
+                            ConfigPath(field.path)
+                            Text(configDelta(field, clear, originals, result.config ?: draft), Modifier.padding(top = 4.dp),
+                                style = type.bodyMedium, color = colors.text)
+                        }
+                        TextButton(onClick = { onRestore(field) }) { Text("还原", color = colors.text) }
+                    }
+                    HorizontalDivider(color = colors.border)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ConfigFooter(
+    review: Boolean,
+    count: Int,
+    errors: Int,
+    enabled: Boolean,
+    onCancel: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val colors = CloverTheme.colors
+    HorizontalDivider(color = colors.border)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val label = MaterialTheme.typography.labelLarge.fontSize
+        val narrow = maxWidth < with(LocalDensity.current) { label.toDp() * 16f + 84.dp }
+        val pending = "$count 项待保存"
+        Column {
+            if (!review && narrow && count > 0) {
+                Text(pending, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary)
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End) {
+                if (count > 0) {
+                    TextButton(enabled = enabled, onClick = onCancel) {
+                        Text(if (review) "继续编辑" else "撤销全部", color = colors.text)
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        if (!review && !narrow) Text(pending, style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary)
+                    }
+                }
+                Button(
+                    enabled = enabled && count > 0,
+                    onClick = onSubmit,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.text, contentColor = colors.bg),
+                ) {
+                    Text(when {
+                        review -> "保存 $count 项"
+                        errors > 0 -> "检查 $errors 项"
+                        else -> "校验预览"
+                    })
+                }
+            }
+        }
+    }
+}
+
+internal fun JsonObject.getPath(path: String): JsonElement? {
     var value: JsonElement = this
     path.split('.').forEach { part -> value = (value as? JsonObject)?.get(part) ?: return null }
     return value

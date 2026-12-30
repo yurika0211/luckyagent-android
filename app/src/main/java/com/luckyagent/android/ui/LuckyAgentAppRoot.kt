@@ -25,13 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.distinctUntilChanged
-import com.luckyagent.android.perf.PerfFrameTracker
-import com.luckyagent.android.perf.PerfProbe
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -62,18 +55,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -114,7 +102,6 @@ import com.luckyagent.android.ui.theme.CloverRadii
 import com.luckyagent.android.ui.theme.CloverTheme
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal val AppNavRailWidth = 88.dp
@@ -259,123 +246,46 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
 
 @Composable
 private fun LuckyAgentLayout(vm: AppViewModel, state: AppUiState, trial: ShellTrial) {
-    val navigationPager = rememberPagerState(initialPage = 1, pageCount = { 2 })
-    val compactNavigationDiagnosticsEnabled = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 700
-    SideEffect {
-        if (state.performanceDiagnosticsActive && compactNavigationDiagnosticsEnabled && navigationPager.isScrollInProgress) {
-            PerfProbe.shared.bumpCounter("scroll.navigation_pager_recompositions")
-        }
-    }
-    LaunchedEffect(state.performanceDiagnosticsActive, navigationPager) {
-        if (!state.performanceDiagnosticsActive || !compactNavigationDiagnosticsEnabled) return@LaunchedEffect
-        snapshotFlow { navigationPager.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) return@collect
-                val tracker = PerfFrameTracker(
-                    section = "scroll.navigation_pager",
-                    extraAttributes = mapOf("pager" to "navigation"),
-                    counterName = "scroll.navigation_pager_recompositions",
-                )
-                tracker.begin()
-                while (navigationPager.isScrollInProgress) {
-                    withFrameNanos { frameNanos -> tracker.frame(frameNanos) }
-                }
-                tracker.end()
-            }
-    }
-    val scope = rememberCoroutineScope()
-    val openNavigation: () -> Unit = remember(navigationPager, scope) {
-        { scope.launch { navigationPager.animateScrollToPage(0) }; Unit }
-    }
     val setupRequired = needsConnectionSetup(state.settings, state.computerLink)
     val guard = remember { NavigationGuard() }
-    // Chat owns a continuous navigation/chat/sessions pager on compact layouts.
-    // Other destinations reuse the same full-page navigation beside their content.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 700.dp && maxWidth >= (AppNavRailWidth + MinMainContentWidth)
-        val navigationOpen = !useRail && !setupRequired &&
-            state.destination != AppDestination.Chat && navigationPager.currentPage == 0
-        BackHandler(enabled = navigationOpen) {
-            scope.launch { navigationPager.animateScrollToPage(1) }
-        }
-        BackHandler(
-            enabled = !setupRequired && !navigationOpen && (
-                state.destination != AppDestination.Chat ||
-                    state.selectedTaskId != null ||
-                    state.selectedBackgroundTaskId != null
-                ),
-        ) {
-            vm.handleSystemBack()
-        }
-
-        if (useRail) {
-            // The first connection replaces every page, including the wide rail.
+        val useRail = maxWidth >= 700.dp && maxHeight >= 480.dp && maxWidth >= (AppNavRailWidth + MinMainContentWidth)
+        ButtonNavigationHost(
+            enabled = !useRail && !setupRequired,
+            destination = state.destination,
+            drawer = { close ->
+                WallpaperLayer(state.settings)
+                AppNavigationMenu(
+                    state = state,
+                    trial = trial,
+                    onSelect = { destination ->
+                        close()
+                        if (destination != state.destination) guard.leave { vm.navigate(destination) }
+                    },
+                    onClose = close,
+                )
+            },
+        ) { navigationOpen ->
+            BackHandler(
+                enabled = !setupRequired && !navigationOpen && (
+                    state.destination != AppDestination.Chat ||
+                        state.selectedTaskId != null ||
+                        state.selectedBackgroundTaskId != null
+                    ),
+            ) { vm.handleSystemBack() }
             AppScaffold(
                 guard = guard,
                 state = state,
                 vm = vm,
                 trial = trial,
-                useRail = true,
-                openNavigation = null,
+                useRail = useRail,
+                workspaceVisible = !navigationOpen,
             )
-        } else if (setupRequired || state.destination == AppDestination.Chat) {
-            AppScaffold(
-                guard = guard,
-                state = state,
-                vm = vm,
-                trial = trial,
-                useRail = false,
-                openNavigation = openNavigation,
-                navigationContent = { onSelect, onClose ->
-                    AppNavigationMenu(state, trial, onSelect, onClose)
-                },
-            )
-        } else {
-            val focusManager = LocalFocusManager.current
-            val keyboard = LocalSoftwareKeyboardController.current
-            LaunchedEffect(navigationPager.settledPage, state.destination) {
-                focusManager.clearFocus()
-                keyboard?.hide()
-            }
-            HorizontalPager(
-                state = navigationPager,
-                modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1,
-                // Feature pages own their drag gestures (blackboard, memory graph,
-                // horizontal lists). Open navigation with the header button; its
-                // full-page menu still supports swiping back to the feature page.
-                userScrollEnabled = navigationPager.settledPage == 0,
-            ) { page ->
-                if (page == 0) {
-                    AppNavigationMenu(
-                        state = state,
-                        trial = trial,
-                        onSelect = { destination ->
-                            scope.launch {
-                                navigationPager.scrollToPage(1)
-                                guard.leave { vm.navigate(destination) }
-                            }
-                        },
-                        onClose = { scope.launch { navigationPager.animateScrollToPage(1) } },
-                    )
-                } else {
-                    AppScaffold(
-                        guard = guard,
-                        state = state,
-                        vm = vm,
-                        trial = trial,
-                        useRail = false,
-                        openNavigation = openNavigation,
-                        workspaceVisible = !navigationOpen,
-                    )
-                }
-            }
         }
     }
 }
 
-// Both the compact pager and the wide rail can leave a page without pressing Back.
+// Both the compact drawer and the wide rail may leave a page without pressing Back.
 internal class NavigationGuard {
     var intercept: ((() -> Unit) -> Unit)? = null
     fun leave(next: () -> Unit) = intercept?.invoke(next) ?: next()
@@ -386,10 +296,9 @@ private fun ChatRoute(
     vm: AppViewModel,
     railOccupied: Boolean,
     onOpenSettings: () -> Unit,
-    navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)?,
 ) {
     val state by vm.ui.collectAsStateWithLifecycle()
-    ChatScreen(state, vm, railOccupied, onOpenSettings, navigationContent)
+    ChatScreen(state, vm, railOccupied, onOpenSettings)
 }
 
 @Composable
@@ -399,9 +308,7 @@ private fun AppScaffold(
     vm: AppViewModel,
     trial: ShellTrial,
     useRail: Boolean,
-    openNavigation: (() -> Unit)?,
     workspaceVisible: Boolean = true,
-    navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     fun pairingVisit(): String = vm.ui.value.let { current ->
@@ -455,7 +362,6 @@ private fun AppScaffold(
         drawer = state.settings.drawerOpacity.coerceIn(0, 100) / 100f,
     )
     CompositionLocalProvider(
-        LocalOpenNavigationDrawer provides openNavigation,
         com.luckyagent.android.ui.components.LocalSurfaceOpacity provides surfaceOpacity,
     ) {
         Scaffold(
@@ -508,7 +414,6 @@ private fun AppScaffold(
                                 vm = vm,
                                 railOccupied = useRail,
                                 onOpenSettings = { vm.navigate(AppDestination.Settings) },
-                                navigationContent = navigationContent,
                             )
                             AppDestination.Cron, AppDestination.Gateways, AppDestination.Skills,
                             AppDestination.Plugins, AppDestination.RuntimeConfig,
@@ -553,7 +458,7 @@ private fun AppScaffold(
 }
 
 @Composable
-private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.ClientSettings) {
+internal fun WallpaperLayer(settings: com.luckyagent.android.data.settings.ClientSettings) {
     val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile, version = settings.chatBackgroundVersion)
     if (model == null) {
         Box(Modifier.fillMaxSize().background(CloverTheme.colors.bg))
@@ -750,7 +655,7 @@ private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel, 
 }
 
 @Composable
-private fun NavigationPage(
+internal fun NavigationPage(
     state: AppUiState,
     onSelect: (AppDestination) -> Unit,
     onClose: () -> Unit,
@@ -828,7 +733,7 @@ private fun NavigationPage(
 @Composable
 private fun SessionToolItem(label: String, icon: ImageVector, open: () -> Unit) {
     NavigationDrawerItem(
-        label = { Text(label, style = MaterialTheme.typography.bodyMedium, color = CloverTheme.colors.text) },
+        label = { Text(label, style = MaterialTheme.typography.bodyLarge, color = CloverTheme.colors.text) },
         icon = { Icon(icon, null, modifier = Modifier.size(20.dp)) },
         selected = false,
         onClick = open,
@@ -846,7 +751,7 @@ private fun DrawerNavItem(
     val palette = CloverTheme.colors
     val badge = badgeColor(item.dest, state)
     NavigationDrawerItem(
-        label = { Text(item.label, style = MaterialTheme.typography.bodyMedium) },
+        label = { Text(item.label, style = MaterialTheme.typography.bodyLarge) },
         icon = { Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
         badge = {
             if (state.destination == item.dest) Icon(Icons.Outlined.Check, "当前页面", Modifier.size(18.dp))

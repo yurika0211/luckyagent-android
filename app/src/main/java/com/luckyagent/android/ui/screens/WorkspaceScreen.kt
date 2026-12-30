@@ -71,7 +71,7 @@ internal fun WorkspaceScreen(
             AppDestination.Gateways -> GatewaysScreen(state, vm)
             AppDestination.Plugins -> PluginsScreen(state, vm)
             AppDestination.Skills -> SkillsScreen(state, vm)
-            AppDestination.RuntimeConfig -> RuntimeConfigScreen(state, vm, back)
+            AppDestination.RuntimeConfig -> RuntimeConfigScreen(state, vm, back, guard = guard, visible = visible)
             AppDestination.Tasks -> TasksScreen(state, vm)
             AppDestination.Background -> BackgroundScreen(state, vm)
             AppDestination.Memory -> MemoryScreen(state, vm)

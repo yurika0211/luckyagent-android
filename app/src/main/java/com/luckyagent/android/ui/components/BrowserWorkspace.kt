@@ -4,7 +4,9 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -45,8 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.luckyagent.android.ui.theme.CloverTheme
-import java.io.IOException
-import kotlinx.coroutines.CancellationException
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -179,7 +180,7 @@ private fun BrowserPanel(tabs: BrowserTabs, tab: BrowserTab) {
                     ) {
                         Icon(Icons.Outlined.Language, null, Modifier.size(38.dp), tint = colors.textSecondary)
                         Text("打开网页", style = MaterialTheme.typography.headlineSmall)
-                        Text("输入公开 HTTPS 网址，或选择本机 HTML 文件。", style = MaterialTheme.typography.bodySmall,
+                        Text("输入公开网址，或选择本机 HTML 文件。", style = MaterialTheme.typography.bodySmall,
                             textAlign = TextAlign.Center, color = colors.textSecondary)
                         BrowserTabRows(tabs)
                     }
@@ -197,7 +198,7 @@ private fun BrowserPanel(tabs: BrowserTabs, tab: BrowserTab) {
                     Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "网页前进")
                 }
                 val web = tab.current as? BrowserEntry.Web
-                if (web != null) IconButton(onClick = {
+                if (web?.url?.startsWith("https:") == true) IconButton(onClick = {
                     if (!openSystemBrowser(context, web.url)) tab.error = "没有可以打开网页的浏览器"
                 }) { Icon(Icons.Outlined.OpenInBrowser, "在浏览器中打开完整网页") }
                 Spacer(Modifier.weight(1f))
@@ -218,51 +219,57 @@ private fun BrowserPanel(tabs: BrowserTabs, tab: BrowserTab) {
 
 @Composable
 private fun BrowserPage(tab: BrowserTab, entry: BrowserEntry) {
-    val resolver = LocalContext.current.contentResolver
     val colors = CloverTheme.colors
-    var article by remember { mutableStateOf<BrowserArticle?>(null) }
+    var loading by remember { mutableStateOf(true) }
     var failure by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(entry) {
-        try {
-            article = withContext(Dispatchers.IO) {
-                when (entry) {
-                    is BrowserEntry.Web -> readBrowserArticle(entry)
-                    is BrowserEntry.Document -> {
-                        val data = resolver.openInputStream(Uri.parse(entry.uri))
-                            ?.use { it.readHtmlLimited(HTML_DOCUMENT_LIMIT) } ?: throw IOException()
-                        cleanBrowserArticle(String(data, Charsets.UTF_8))
-                    }
-                }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            failure = if (entry is BrowserEntry.Web) "无法读取静态正文" else "请确认仍有文件访问权限，且文件不超过 2 MiB"
-        }
-    }
-    val page = article
     val message = failure
-    if (message != null || page == null) {
-        Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
-            if (message == null) CircularProgressIndicator()
-            else Text(message + if (entry is BrowserEntry.Web) "。请点下方浏览器图标打开完整网页。" else "。")
+    if (message != null) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(message, textAlign = TextAlign.Center)
+            TextButton(onClick = tab::reload) { Text("重试") }
         }
         return
     }
     Column(Modifier.fillMaxSize()) {
-        val host = chatHttps(page.finalUrl)?.host ?: "本机 HTML"
-        Text(
-            host + " · 静态阅读", Modifier.padding(horizontal = 19.dp, vertical = 8.dp),
-            color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
-            overflow = TextOverflow.Ellipsis, maxLines = 1,
-        )
-        BrowserArticleView(page, tab, onFailure = { failure = it })
+        val notice = when {
+            entry is BrowserEntry.Document -> "本机预览 · 不执行脚本或加载外部资源"
+            entry is BrowserEntry.Web && entry.url.startsWith("http:") -> "HTTP 未加密 · 已停用脚本"
+            else -> "仅浏览 · 不支持登录和表单提交"
+        }
+        Text(notice, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { context ->
+                    BrowserReaderHost(context).apply {
+                        val view = attachReader { WebView(context) }
+                        if (view == null) failure = "系统 WebView 不可用，请安装或启用后重试"
+                        else load(
+                            view, tab, entry,
+                            openDocument = { context.contentResolver.openInputStream(Uri.parse(it.uri)) },
+                            onError = { failure = it },
+                            onFinished = { loading = false },
+                        )
+                    }
+                },
+                onReset = null,
+                onRelease = { it.releaseReader(rendererGone = false) },
+            )
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
     }
 }
 
 // The holder belongs to Compose. Drop its child immediately on renderer loss so
 // subsequent onRelease cannot call methods on a dead WebView or destroy it twice.
 internal class BrowserReaderHost(context: Context) : FrameLayout(context) {
+    private var transport: BrowserTransport? = null
+
     fun attachReader(create: () -> WebView): WebView? {
         val reader = try {
             create()
@@ -277,6 +284,8 @@ internal class BrowserReaderHost(context: Context) : FrameLayout(context) {
     }
 
     fun releaseReader(rendererGone: Boolean) {
+        transport?.close()
+        transport = null
         val reader = getChildAt(0) as? WebView ?: return
         removeView(reader)
         if (!rendererGone) {
@@ -287,77 +296,104 @@ internal class BrowserReaderHost(context: Context) : FrameLayout(context) {
         }
         reader.destroy()
     }
-}
 
-// Only a cleaned reader document reaches this view. It has no bridge and cannot
-// fetch, upload, run scripts, access a provider, or handle a URL on its own.
-@Composable
-private fun BrowserArticleView(page: BrowserArticle, tab: BrowserTab, onFailure: (String) -> Unit) {
-    val revision = tab.revision
-    val scroll = remember { tab.scrollY }
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { context ->
-            val host = BrowserReaderHost(context)
-            val reader = host.attachReader { WebView(context) }
-            if (reader == null) {
-                onFailure("系统 WebView 不可用，请安装或启用后重试")
-            } else reader.apply {
-                settings.apply {
-                    javaScriptEnabled = false
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    blockNetworkLoads = true
-                    blockNetworkImage = true
-                    domStorageEnabled = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    setGeolocationEnabled(false)
-                    setSupportMultipleWindows(false)
+    /** A fresh WebView per document, never shared with chat, attachments or OpenUI. */
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    fun load(
+        view: WebView,
+        tab: BrowserTab,
+        entry: BrowserEntry,
+        openDocument: (BrowserEntry.Document) -> InputStream?,
+        onError: (String) -> Unit,
+        onFinished: () -> Unit,
+        loads: BrowserLoads = BrowserLoads(),
+    ) {
+        val revision = tab.revision
+        val host = this
+        var restoreY = tab.scrollY
+        fun current() = view.parent === host && tab.revision == revision
+        fun redirect(next: BrowserEntry.Web) {
+            if (!tab.redirect(next)) onError("网页跳转次数过多或目标不安全")
+        }
+        view.settings.apply {
+            // HTTPS pages run inside a CSP sandbox without an origin, native bindings,
+            // storage or permission grants. Local documents and HTTP never execute JS.
+            javaScriptEnabled = entry is BrowserEntry.Web && entry.url.startsWith("https:")
+            allowFileAccess = false
+            allowContentAccess = false
+            domStorageEnabled = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            setGeolocationEnabled(false)
+            javaScriptCanOpenWindowsAutomatically = false
+            // The default chrome client declines onCreateWindow. With this false a
+            // popup would instead replace the current top-level browsing context.
+            setSupportMultipleWindows(true)
+            useWideViewPort = true
+            loadWithOverviewMode = true
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
+        view.isSaveEnabled = false
+        view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        view.setDownloadListener { _, _, _, _, _ ->
+            if (current()) tab.error = "此预览不支持下载"
+        }
+        val network = BrowserTransport(
+            entry, view.settings.userAgentString, openDocument,
+            onRedirect = { next -> host.post { if (current()) redirect(next) } },
+            onError = { message -> host.post { if (current()) onError(message) } },
+            loads = loads,
+        )
+        transport = network
+        view.setOnScrollChangeListener { _, _, y, _, _ ->
+            if (current()) tab.scrollY = y
+        }
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+                network.intercept(request.url.toString(), request.method, request.isForMainFrame)
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!current() || !request.isForMainFrame || request.method != "GET") return true
+                val target = BrowserEntry.Web.absolute(request.url.toString())
+                if (entry is BrowserEntry.Document && !request.hasGesture()) return true
+                if (target == null || (entry is BrowserEntry.Document && !target.url.startsWith("https:")) ||
+                    (entry is BrowserEntry.Web && !entry.allows(target))) {
+                    if (request.hasGesture()) tab.error = "已阻止不安全的网页跳转"
+                    return true
                 }
-                isSaveEnabled = false
-                setDownloadListener { _, _, _, _, _ -> }
-                setOnScrollChangeListener { _, _, y, _, _ ->
-                    if (tab.revision == revision) tab.scrollY = y
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
-                        blockedHtmlResource()
-
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        if (request.isForMainFrame && request.hasGesture() && tab.revision == revision) {
-                            chatHttps(request.url.toString())?.let { address ->
-                                BrowserEntry.Web.parse(address.toString())?.let(tab::visit)
-                            }
-                        }
-                        return true
-                    }
-
-                    override fun onPageFinished(view: WebView, url: String) {
-                        if (view.parent === host && scroll > 0 && tab.revision == revision) view.scrollTo(0, scroll)
-                    }
-
-                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                        host.releaseReader(rendererGone = true)
-                        onFailure("网页渲染进程已退出，请重新打开")
-                        return true
-                    }
-                }
-                val html = """
-                    <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-                    <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
-                    <style>:root{color-scheme:light dark}body{margin:0 19px 30px;line-height:1.65;overflow-wrap:anywhere}
-                    h1,h2,h3,h4,h5,h6{margin:1em 0 .4em;line-height:1.35}body>:first-child{margin-top:.3em}
-                    h1{font-size:1.5em}h2{font-size:1.25em}h3{font-size:1.1em}p{margin:.7em 0}
-                    pre,blockquote{margin:12px 0;padding:10px 13px;white-space:pre-wrap;background:#80808012;border-radius:9px}
-                    table{max-width:100%;overflow:auto;display:block;border-collapse:collapse;font-size:.9em}
-                    td,th{padding:6px 9px;border-bottom:1px solid #80808040;text-align:start}</style>
-                    <body>${page.body}</body>
-                """.trimIndent()
-                loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                val from = tab.current as? BrowserEntry.Web
+                if (from != null && from.url.substringBefore('#') == target.url.substringBefore('#') &&
+                    from.url != target.url) return false
+                if (request.hasGesture()) tab.visit(target) else redirect(target)
+                return true
             }
-            host
-        },
-        onReset = null,
-        onRelease = { host -> host.releaseReader(rendererGone = false) },
-    )
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                if (current() && entry is BrowserEntry.Web) {
+                    BrowserEntry.Web.absolute(url)?.let { tab.sameDocument(it, replace = isReload) }
+                }
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (!current()) return
+                if (restoreY > 0) {
+                    view.scrollTo(0, restoreY)
+                    restoreY = 0
+                }
+                onFinished()
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (current() && request.isForMainFrame) onError("网页加载失败，请检查地址后重试")
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                val active = current()
+                host.releaseReader(rendererGone = true)
+                if (active) onError("网页渲染进程已退出，请重新打开")
+                return true
+            }
+        }
+        view.loadUrl(network.start)
+    }
 }

@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import java.util.UUID
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Keep the user-supplied address separate from the URI returned by the system picker. */
 internal sealed interface BrowserEntry {
@@ -14,8 +15,23 @@ internal sealed interface BrowserEntry {
     class Web private constructor(val url: String, override val title: String) : BrowserEntry {
         companion object {
             fun parse(input: String): Web? {
-                val target = chatHttps(typedBrowserUrl(input)) ?: return null
-                return Web(target.toString(), target.host)
+                val raw = input.trim()
+                return absolute(if ("://" in raw) raw else "https://$raw")
+            }
+
+            /** Only the address bar can opt in to a public, standard-port HTTP page.
+             * Chat links and existing HTTPS documents never downgrade. */
+            fun absolute(raw: String): Web? {
+                if (raw.length > 2048 || raw.any { it <= ' ' || it == '\\' || it == '\u007f' }) return null
+                if (!raw.startsWith("http://", true) && !raw.startsWith("https://", true)) return null
+                val authority = raw.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+                if (authority.isEmpty() || '@' in authority) return null
+                val address = raw.toHttpUrlOrNull() ?: return null
+                if (address.port != (if (address.isHttps) 443 else 80)) return null
+                // Share the host, credential and IP-literal rules without widening the chat URL policy.
+                val check = address.newBuilder().scheme("https").port(443).build()
+                if (chatHttps(check.toString()) != check || address.host.endsWith(".invalid")) return null
+                return Web(address.toString(), address.host)
             }
         }
     }
@@ -45,6 +61,8 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString()) {
     var revision by mutableStateOf(0)
         private set
 
+    private var redirects = 0
+
     fun visit(entry: BrowserEntry) {
         while (history.lastIndex > index) history.removeAt(history.lastIndex)
         history.add(entry)
@@ -55,7 +73,7 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString()) {
     fun submit() {
         val page = BrowserEntry.Web.parse(draft)
         if (page == null) {
-            error = "请输入有效的公开 HTTPS 网址"
+            error = "请输入公开的 HTTP 或 HTTPS 网址"
             return
         }
         if ((current as? BrowserEntry.Web)?.url == page.url) select(index) else visit(page)
@@ -64,7 +82,36 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString()) {
     fun back() { if (canGoBack) select(index - 1) }
     fun forward() { if (canGoForward) select(index + 1) }
 
+    fun reload() { if (current != null) select(index) }
+
+    /** A verified server redirect replaces, rather than appends to, the pending history item. */
+    fun redirect(page: BrowserEntry.Web): Boolean {
+        val from = current as? BrowserEntry.Web ?: return false
+        if (redirects >= 8 || !from.allows(page)) return false
+        val editing = draft != from.url
+        history[index] = page
+        if (!editing) draft = page.url
+        redirects++
+        revision++
+        return true
+    }
+
+    // A fragment or history.pushState navigation within the loaded origin has already
+    // happened. Record its URL without replacing the live WebView or discarding edits.
+    fun sameDocument(page: BrowserEntry.Web, replace: Boolean) {
+        val from = current as? BrowserEntry.Web ?: return
+        if (page.url == from.url || from.origin != page.origin) return
+        if (replace) history[index] = page else {
+            while (history.lastIndex > index) history.removeAt(history.lastIndex)
+            history.add(page)
+            if (history.size > 64) history.removeAt(0)
+            index = history.lastIndex
+        }
+        if (draft == from.url) draft = page.url
+    }
+
     private fun select(target: Int) {
+        redirects = 0
         index = target
         scrollY = 0
         draft = (current as? BrowserEntry.Web)?.url.orEmpty()

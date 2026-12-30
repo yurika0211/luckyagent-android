@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,16 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -50,12 +45,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.luckyagent.android.R
 import com.luckyagent.android.data.api.GatewayStatus
 import com.luckyagent.android.ui.AppDestination
 import com.luckyagent.android.ui.AppUiState
@@ -220,19 +219,28 @@ private fun gatewayLabel(gateway: GatewayStatus) = when {
 @Composable
 private fun GatewayListRow(option: GatewayOption, gateway: GatewayStatus?, show: () -> Unit) {
     val colors = CloverTheme.colors
-    val glyph = when (option.name) {
-        "telegram" -> Icons.AutoMirrored.Outlined.Send
-        "qqofficial" -> Icons.Outlined.Group
-        "feishu" -> Icons.Outlined.WorkOutline
-        "napcat" -> Icons.Outlined.SmartToy
-        "weixin" -> Icons.Outlined.Forum
-        "openclawweixin" -> Icons.Outlined.Hub
-        else -> Icons.Outlined.ChatBubbleOutline
+    val logo = when (option.name) {
+        "telegram" -> R.drawable.ic_gateway_telegram
+        "qqofficial" -> R.drawable.ic_gateway_qq
+        "napcat" -> R.drawable.ic_gateway_napcat
+        "feishu" -> R.drawable.ic_gateway_feishu
+        "weixin" -> R.drawable.ic_gateway_weixin
+        "openclawweixin" -> R.drawable.ic_gateway_openclaw
+        else -> null
     }
     val action = if (gateway == null) "配置" else "管理"
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = action, onClick = show).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(glyph, null, Modifier.size(30.dp), tint = colors.textSecondary)
+        if (logo != null) {
+            Image(
+                painter = painterResource(logo),
+                contentDescription = null,
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(7.dp)),
+                contentScale = ContentScale.Fit,
+            )
+        } else {
+            Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(36.dp).padding(3.dp), tint = colors.textSecondary)
+        }
         Column(Modifier.weight(1f)) {
             Text(option.label, style = MaterialTheme.typography.bodyLarge, color = colors.text,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
