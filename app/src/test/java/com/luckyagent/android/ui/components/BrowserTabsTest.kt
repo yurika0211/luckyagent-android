@@ -125,6 +125,22 @@ class BrowserTabsTest {
         assertTrue(closed)
     }
 
+    @Test fun repeatedWebViewEofProbesAfterNetworkBodyReleased() {
+        val source = object : java.io.InputStream() {
+            var closed = false
+            override fun close() { closed = true }
+            override fun read(): Int = if (closed) throw IOException("closed") else -1
+            override fun available(): Int = if (closed) throw IOException("closed") else 0
+        }
+        val stream = BrowserLoads().stream(source, 1024, { throw AssertionError(it) })
+        assertEquals(-1, stream.read(ByteArray(16)))
+        assertTrue(source.closed)
+        assertEquals(0, stream.available())
+        assertEquals(-1, stream.read())
+        assertEquals(-1, stream.read(ByteArray(16)))
+        assertEquals(0L, stream.skip(16))
+    }
+
     @Test fun byteLimitSurvivesSkipAndCancellationClosesOpenStreams() {
         val loads = BrowserLoads()
         var failure: IOException? = null

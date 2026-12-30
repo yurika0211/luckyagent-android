@@ -48,12 +48,16 @@ internal class BrowserBody(
     private val onError: (IOException) -> Unit,
     private val onClose: () -> Unit,
 ) : FilterInputStream(source) {
+    @Volatile private var exhausted = false
     private var remaining = limit
     @Volatile private var closed = false
 
     private inline fun consume(read: () -> Int): Int = try {
         val count = read()
-        if (count < 0) close()
+        if (count < 0) {
+            exhausted = true
+            close()
+        }
         else {
             remaining -= count
             if (remaining < 0) throw BrowserSizeException()
@@ -65,7 +69,11 @@ internal class BrowserBody(
         throw error
     }
 
+    // Some WebView versions probe available() and read() again after EOF.
+    override fun available(): Int = if (exhausted) 0 else super.available()
+
     override fun read(): Int {
+        if (exhausted) return -1
         var result = -1
         consume {
             result = source.read()
@@ -75,13 +83,17 @@ internal class BrowserBody(
     }
 
     override fun read(bytes: ByteArray) = read(bytes, 0, bytes.size)
-    override fun read(bytes: ByteArray, offset: Int, length: Int): Int = consume {
-        source.read(bytes, offset, minOf(remaining + 1, length.toLong()).toInt())
+    override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+        if (offset < 0 || length < 0 || offset > bytes.size - length) throw IndexOutOfBoundsException()
+        if (length == 0) return 0
+        if (exhausted) return -1
+        return consume { source.read(bytes, offset, minOf(remaining + 1, length.toLong()).toInt()) }
     }
 
     override fun markSupported() = false
     override fun reset(): Unit = throw IOException("No rewind")
     override fun skip(count: Long): Long {
+        if (exhausted || count <= 0) return 0
         val skipped = super.skip(count.coerceIn(0L, remaining))
         remaining -= skipped
         return skipped

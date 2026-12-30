@@ -285,7 +285,27 @@ internal fun SettingsAppearanceCard(
             SettingsChoices(fonts.map(::cloverFontFamilyLabel), fonts.indexOf(normalizeFontFamily(source.fontFamily))) { index ->
                 vm.updateSettings { it.copy(fontFamily = fonts[index]) }
             }
-            SliderRow(AppearanceField.Scale)
+            val scaleField = AppearanceField.Scale
+            val percent = scaleField.read(current)
+            var picked by remember { androidx.compose.runtime.mutableIntStateOf(percent) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(scaleField.label, style = MaterialTheme.typography.bodyMedium)
+                Text("$percent%", style = MaterialTheme.typography.bodySmall)
+            }
+            Slider(
+                value = percent.toFloat(),
+                valueRange = scaleField.range.first.toFloat()..scaleField.range.last.toFloat(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = scaleField.label },
+                onValueChange = { raw ->
+                    picked = raw.roundToInt()
+                    drag = scaleField to picked
+                },
+                onValueChangeFinished = remember(vm) { {
+                    val value = picked
+                    drag = null
+                    vm.updateSettings { scaleField.applyTo(it, value) }
+                } },
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SettingsAvatar(current, Modifier.size(32.dp))
                 TextButton(
