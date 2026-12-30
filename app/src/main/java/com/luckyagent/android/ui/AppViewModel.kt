@@ -4566,12 +4566,17 @@ class AppViewModel(
         if (settings.activeRuntimeEndpointId == id) refreshSessions()
     }
 
-    fun setChatBackground(uri: android.net.Uri?) {
+    fun setChatBackground(uri: android.net.Uri?) = setChatBackground(uri, preset = "")
+
+    internal fun setChatBackground(preset: com.luckyagent.android.data.settings.V5Wallpaper) =
+        setChatBackground(preset.resourceUri(container.appContext), preset.key)
+
+    private fun setChatBackground(uri: android.net.Uri?, preset: String) {
         importAppearance(
             uri = uri,
             fileName = com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE,
             maxEdge = 1600,
-            apply = { settings, savedName -> settings.copy(chatBackgroundFile = savedName) },
+            apply = { settings, savedName -> settings.copy(chatBackgroundFile = savedName, chatBackgroundPreset = preset) },
             cleared = "已恢复默认聊天背景",
             saved = "聊天背景已更换，回到对话页就能看到",
             failed = "这张图片没能换成背景，换一张 JPG 或 PNG 再试",
@@ -4606,10 +4611,13 @@ class AppViewModel(
         if (_ui.value.appearanceBusy) return
         val context = container.appContext
         if (uri == null) {
-            updateSettings { apply(it, "") }
-            _ui.update { it.copy(snackbarMessage = cleared) }
-            viewModelScope.launch(Dispatchers.IO) {
-                com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
+            _ui.update { it.copy(appearanceBusy = true) }
+            viewModelScope.launch {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
+                }
+                updateSettings { apply(it, "") }
+                _ui.update { it.copy(appearanceBusy = false, snackbarMessage = cleared) }
             }
             return
         }

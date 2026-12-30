@@ -61,6 +61,7 @@ data class ClientSettings(
     /** Restrict performance diagnostic uploads to unmetered networks. */
     val performanceDiagnosticsWifiOnly: Boolean = false,
     val chatBackgroundFile: String = "",
+    val chatBackgroundPreset: String = "",
     val chatBackgroundDim: Int = 12,
     val chatBackgroundVersion: Long = 0L,
     val avatarFile: String = "",
@@ -222,6 +223,7 @@ class SettingsRepository internal constructor(
             performanceDiagnosticsEnabled = values.boolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, false),
             performanceDiagnosticsWifiOnly = values.boolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, false),
             chatBackgroundFile = values.string(KEY_CHAT_BACKGROUND).orEmpty(),
+            chatBackgroundPreset = values.string(KEY_CHAT_BACKGROUND_PRESET).orEmpty(),
             chatBackgroundDim = values.int(KEY_CHAT_BACKGROUND_DIM, 12).coerceIn(0, 70),
             chatBackgroundVersion = values[KEY_CHAT_BACKGROUND_VERSION] as? Long ?: 0L,
             avatarFile = values.string(KEY_AVATAR).orEmpty(),
@@ -324,6 +326,7 @@ class SettingsRepository internal constructor(
         if (force || next.performanceDiagnosticsEnabled != previous.performanceDiagnosticsEnabled) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, next.performanceDiagnosticsEnabled)
         if (force || next.performanceDiagnosticsWifiOnly != previous.performanceDiagnosticsWifiOnly) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, next.performanceDiagnosticsWifiOnly)
         if (force || next.chatBackgroundFile != previous.chatBackgroundFile) putString(KEY_CHAT_BACKGROUND, next.chatBackgroundFile)
+        if (force || next.chatBackgroundPreset != previous.chatBackgroundPreset) putString(KEY_CHAT_BACKGROUND_PRESET, next.chatBackgroundPreset)
         if (force || next.chatBackgroundDim != previous.chatBackgroundDim) putInt(KEY_CHAT_BACKGROUND_DIM, next.chatBackgroundDim.coerceIn(0, 70))
         if (force || next.chatBackgroundVersion != previous.chatBackgroundVersion) putLong(KEY_CHAT_BACKGROUND_VERSION, next.chatBackgroundVersion)
         if (force || next.avatarFile != previous.avatarFile) putString(KEY_AVATAR, next.avatarFile)
@@ -671,6 +674,7 @@ class SettingsRepository internal constructor(
         private const val KEY_PERFORMANCE_DIAGNOSTICS_ENABLED = "performance_diagnostics_enabled"
         private const val KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY = "performance_diagnostics_wifi_only"
         private const val KEY_CHAT_BACKGROUND = "chat_background_file"
+        private const val KEY_CHAT_BACKGROUND_PRESET = "chat_background_preset"
         private const val KEY_CHAT_BACKGROUND_DIM = "chat_background_dim"
         private const val KEY_CHAT_BACKGROUND_VERSION = "chat_background_version"
         private const val KEY_AVATAR = "avatar_file"

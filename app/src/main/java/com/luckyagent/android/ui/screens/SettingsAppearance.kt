@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.TextStyle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.luckyagent.android.data.settings.V5Wallpaper
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
@@ -141,7 +142,7 @@ internal enum class AppearanceField(
 }
 
 @Composable
-internal fun SettingsChoices(labels: List<String>, selected: Int, choose: (Int) -> Unit) {
+internal fun SettingsChoices(labels: List<String>, selected: Int, enabled: Boolean = true, choose: (Int) -> Unit) {
     val colors = CloverTheme.colors
     Row(
         Modifier.fillMaxWidth().background(colors.surfaceAlt.copy(alpha = .96f), RoundedCornerShape(11.dp))
@@ -153,7 +154,7 @@ internal fun SettingsChoices(labels: List<String>, selected: Int, choose: (Int) 
             Box(
                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
                     .background(if (active) colors.textSecondary.copy(alpha = .16f) else Color.Transparent)
-                    .selectable(selected = active, role = Role.RadioButton) { if (!active) choose(index) }
+                    .selectable(selected = active, enabled = enabled, role = Role.RadioButton) { if (!active) choose(index) }
                     .heightIn(min = 44.dp).padding(horizontal = 1.dp, vertical = 3.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -254,22 +255,19 @@ internal fun SettingsAppearanceCard(
         }
         val links = ButtonDefaults.textButtonColors(contentColor = colors.text)
         SettingsGroup {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (source.chatBackgroundFile.isNotBlank()) {
-                    TextButton(enabled = !state.appearanceBusy, colors = links,
-                        onClick = { vm.setChatBackground(null) }) { Text("恢复默认") }
-                } else {
-                    Text("默认背景", style = MaterialTheme.typography.bodyMedium)
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(
-                    enabled = !state.appearanceBusy, colors = links,
-                    onClick = { backgroundPicker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
-                ) {
-                    Icon(Icons.Outlined.Image, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("选择背景")
-                }
+            val presets = V5Wallpaper.entries
+            val selected = if (source.chatBackgroundFile.isBlank()) 0
+                else presets.indexOfFirst { it.key == source.chatBackgroundPreset }.let { if (it < 0) -1 else it + 1 }
+            SettingsChoices(listOf("纯色") + presets.map { it.label }, selected, enabled = !state.appearanceBusy) { index ->
+                if (index == 0) vm.setChatBackground(null) else vm.setChatBackground(presets[index - 1])
+            }
+            TextButton(
+                enabled = !state.appearanceBusy, colors = links,
+                onClick = { backgroundPicker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+            ) {
+                Icon(Icons.Outlined.Image, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (selected == -1) "更换本地图片" else "选择本地图片")
             }
             if (source.chatBackgroundFile.isNotBlank()) SliderRow(AppearanceField.Dim)
             SliderRow(AppearanceField.Global)
