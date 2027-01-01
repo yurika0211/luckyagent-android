@@ -5892,8 +5892,12 @@ class AppViewModel(
     /**
      * Outbox rows the server already stored, by request id or a later identical text.
      */
-    private fun confirmedOutbound(sessionId: String, messages: List<ProviderMessage>): Set<String> =
-        confirmedOutboundIds(outboundChatQueue.items(sessionId), messages)
+    private fun confirmedOutbound(sessionId: String, messages: List<ProviderMessage>): Set<String> {
+        val recovering = activeRuns[sessionId]?.values.orEmpty()
+            .filter { it.handle.ownsLease && it.historyOpen > it.initialOpen }
+            .mapTo(mutableSetOf()) { it.handle.requestId }
+        return confirmedOutboundIds(outboundChatQueue.items(sessionId), messages, recovering)
+    }
 
     private fun pendingOutboundBubbles(
         sessionId: String,

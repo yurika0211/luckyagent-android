@@ -238,6 +238,7 @@ class OutboundChatQueue {
 internal fun confirmedOutboundIds(
     items: List<OutboundQueueItem>,
     messages: List<ProviderMessage>,
+    requireIdentity: Set<String> = emptySet(),
 ): Set<String> {
     if (items.isEmpty()) return emptySet()
     val storedIds = messages.mapNotNull { it.clientMessageId?.trim()?.takeIf(String::isNotBlank) }.toSet()
@@ -256,6 +257,8 @@ internal fun confirmedOutboundIds(
             confirmed += item.id
             return@forEach
         }
+        // After a disconnect an untagged echo may belong to a finished sibling with identical text.
+        if (item.id in requireIdentity) return@forEach
         val text = item.message.trim()
         // The frame already left the phone. History holding the same user text
         // is the receipt; a clock skew must not keep the chip.

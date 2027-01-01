@@ -10,6 +10,14 @@ import kotlinx.coroutines.async
 
 class ChatSendQueueTest {
     @Test
+    fun untaggedHistoryCannotRetireAnIdenticalRecoveringSibling() {
+        val b = OutboundQueueItem("B", "session", "same", "same", status = OutboundQueueStatus.Sending)
+        val echo = com.luckyagent.android.data.api.ProviderMessage(role = "user", content = "same")
+        assertTrue(confirmedOutboundIds(listOf(b), listOf(echo), setOf("B")).isEmpty())
+        assertEquals(setOf("B"), confirmedOutboundIds(listOf(b), listOf(echo.copy(clientMessageId = "B")), setOf("B")))
+    }
+
+    @Test
     fun diskCompletionIsRequiredForEveryDrainAndPreservesOrder() = kotlinx.coroutines.runBlocking {
         val queue = OutboundChatQueue()
         val first = item("a", status = OutboundQueueStatus.Persisting)
