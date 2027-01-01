@@ -1056,7 +1056,8 @@ class AppViewModel(
         if (approvalPollingJob?.isActive == true) return
         approvalPollingJob = viewModelScope.launch {
             while (isActive && appInForeground && !isStandaloneConnection()) {
-                refreshApprovalsInternal()
+                // Routine polls should only publish changes returned by the server.
+                refreshApprovalsInternal(showEmptyLoading = false)
                 delay(1500)
             }
         }
@@ -1083,13 +1084,13 @@ class AppViewModel(
         refreshApprovals()
     }
 
-    private suspend fun refreshApprovalsInternal() {
+    private suspend fun refreshApprovalsInternal(showEmptyLoading: Boolean = true) {
         val origin = _ui.value
         if (!approvalConnectionMatches(origin)) return
         val fetch = ++approvalFetch
         val revision = approvalRevision
         val generation = settlingApprovals.generation
-        val showLoading = origin.pendingApprovals.isEmpty() && !origin.approvalsLoading
+        val showLoading = showEmptyLoading && origin.pendingApprovals.isEmpty() && !origin.approvalsLoading
         if (showLoading) _ui.update { it.copy(approvalsLoading = true, approvalsError = null) }
         container.api.listApprovals(origin.settings)
             .onSuccess { approvals ->
