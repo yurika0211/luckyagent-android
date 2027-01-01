@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -178,7 +179,7 @@ class LuckyAgentApi(
         .writeTimeout(30, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val snap = chain.request().managementConnection()
-                ?: settingsRepository.snapshot()
+                ?: throw java.io.IOException("Missing request connection")
             val req = chain.request().newBuilder()
             val key = snap.apiKey.trim()
             if (key.isNotEmpty()) {
@@ -424,9 +425,6 @@ class LuckyAgentApi(
         onProgress(copied, contentLength)
     }
 
-    private fun baseUrl(): String =
-        settingsRepository.snapshot().apiBase.trim().trimEnd('/')
-
     private fun uniqueDownloadName(context: Context, requested: String): String {
         if (!mediaStoreDownloadExists(context, requested)) return requested
         val dot = requested.lastIndexOf('.')
@@ -447,29 +445,19 @@ class LuckyAgentApi(
         )?.use { it.moveToFirst() } ?: false
     }
 
-    private fun url(path: String, query: Map<String, String> = emptyMap()): String {
-        val raw = baseUrl().trimEnd('/') + "/" + path.trimStart('/')
-        val http = raw.toHttpUrlOrNull()
-            ?: error("Invalid API base / path: $raw")
-        val builder = http.newBuilder()
-        query.forEach { (k, v) -> builder.addQueryParameter(k, v) }
-        return builder.build().toString()
-    }
-
     suspend fun inspectContext(sessionId: String): Result<ContextInspectResponse> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection { connection ->
             runApiCatching {
                 val id = sessionId.trim()
                 require(id.isNotEmpty()) { "session id required" }
-                val request = Request.Builder()
-                    .url(url("/api/v1/context", mapOf(
+                val request = connection.managementQueryRequest("/api/v1/context", mapOf(
                         "session_id" to id,
                         "inspect" to "1",
                         "include_messages" to "1",
-                    )))
+                ))
                     .get()
                     .build()
-                client.newCall(request).readResponse { resp ->
+                managementClient.newCall(request).readResponse { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("context ${resp.code}: $body")
                     json.decodeFromString(ContextInspectResponse.serializer(), body)
@@ -515,10 +503,10 @@ class LuckyAgentApi(
             }
         }
 
-    suspend fun soul(): Result<SoulInfo> = withContext(Dispatchers.IO) {
+    suspend fun soul(): Result<SoulInfo> = withManagementConnection { connection ->
         runApiCatching {
-            val request = Request.Builder().url(url("/api/v1/soul")).get().build()
-            client.newCall(request).readResponse { resp ->
+            val request = connection.managementRequest("/api/v1/soul").get().build()
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("soul ${resp.code}: $body")
                 json.decodeFromString(SoulInfo.serializer(), body)
@@ -560,11 +548,11 @@ class LuckyAgentApi(
     data class HealthDetailReading(val body: String, val rttMs: Long)
 
     /** Body plus client RTT of this same GET. Failures carry no elapsed time. */
-    suspend fun healthDetailTimed(): Result<HealthDetailReading> = withContext(Dispatchers.IO) {
+    suspend fun healthDetailTimed(): Result<HealthDetailReading> = withManagementConnection { connection ->
         runApiCatching {
-            val request = Request.Builder().url(url("/api/v1/health/detail")).get().build()
+            val request = connection.managementRequest("/api/v1/health/detail").get().build()
             val started = SystemClock.elapsedRealtime()
-            client.newCall(request).readResponse { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 val rttMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0)
                 if (!resp.isSuccessful) error("health detail ${resp.code}: $body")
@@ -573,7 +561,7 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun healthLive(): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun healthLive(): Result<String> = withManagementConnection { connection ->
         var status = 0
         var bytes = 0
         PerfProbe.shared.measure(
@@ -587,8 +575,8 @@ class LuckyAgentApi(
             },
         ) {
             runApiCatching {
-            val request = Request.Builder().url(url("/api/v1/health/live")).get().build()
-            client.newCall(request).readResponse { resp ->
+            val request = connection.managementRequest("/api/v1/health/live").get().build()
+            managementClient.newCall(request).readResponse { resp ->
                 status = resp.code
                 val body = resp.body?.string().orEmpty()
                 bytes = body.utf8Size().toInt()
@@ -601,15 +589,14 @@ class LuckyAgentApi(
 
     suspend fun uploadPerformanceDiagnostics(
         request: PerfDiagnosticsUploadRequest,
-    ): Result<PerfDiagnosticsUploadResponse> = withContext(Dispatchers.IO) {
+    ): Result<PerfDiagnosticsUploadResponse> = withManagementConnection { connection ->
         runApiCatching {
             val payload = json.encodeToString(request)
-            val httpRequest = Request.Builder()
-                .url(url("/api/v1/diagnostics/perf"))
+            val httpRequest = connection.managementRequest("/api/v1/diagnostics/perf")
                 .post(payload.toRequestBody(jsonMedia))
                 .header("Content-Type", "application/json")
                 .build()
-            client.newCall(httpRequest).readResponse { response ->
+            managementClient.newCall(httpRequest).readResponse { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw PerfDiagnosticsHttpException(response.code, body)
@@ -742,12 +729,12 @@ class LuckyAgentApi(
     }
 
     /** Compatibility path for runtimes that only expose full PUT updates. */
-    suspend fun putRuntimeConfig(config: JsonObject, ifMatch: String? = null): Result<RuntimeConfigSnapshot> = withContext(Dispatchers.IO) {
+    suspend fun putRuntimeConfig(config: JsonObject, ifMatch: String? = null): Result<RuntimeConfigSnapshot> = withManagementConnection { connection ->
         runApiCatching {
-            val requestBuilder = Request.Builder().url(url("/api/v1/config"))
+            val requestBuilder = connection.managementRequest("/api/v1/config")
                 .put(config.toString().toRequestBody(jsonMedia)).header("Content-Type", "application/json")
             if (!ifMatch.isNullOrBlank()) requestBuilder.header("If-Match", ifMatch)
-            client.newCall(requestBuilder.build()).readResponse { resp ->
+            managementClient.newCall(requestBuilder.build()).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("config update ${resp.code}: $body")
                 RuntimeConfigSnapshot(json.parseToJsonElement(body).jsonObject, resp.header("ETag"))
@@ -884,9 +871,9 @@ class LuckyAgentApi(
         offset: Int = 0,
         /** When true, request full message bodies (include=full). Default uses server preview caps. */
         includeFull: Boolean = false,
-        origin: ClientSettings? = null,
+        origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<SessionHistoryFetch> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection(origin) { connection ->
             var status = 0
             var bytes = 0
             PerfProbe.shared.measure(
@@ -911,16 +898,11 @@ class LuckyAgentApi(
                         put("include", "full")
                     }
                 }
-                val request = if (origin == null) {
-                    Request.Builder().url(url("/api/v1/sessions/$sessionId", query))
-                } else {
-                    val pinned = origin.sessionRequest(sessionId)
+                    val pinned = connection.sessionRequest(sessionId)
                     val target = pinned.build().url.newBuilder()
                     query.forEach { (name, value) -> target.addQueryParameter(name, value) }
-                    pinned.url(target.build())
-                }.get().build()
-                val historyClient = if (origin == null) client else managementClient
-                historyClient.newCall(request).readResponse { resp ->
+                    val request = pinned.url(target.build()).get().build()
+                    managementClient.newCall(request).readResponse { resp ->
                     status = resp.code
                     val body = resp.body?.string().orEmpty()
                     bytes = body.utf8Size().toInt()
@@ -963,10 +945,10 @@ class LuckyAgentApi(
      * GET /api/v1/memory returns tier stats only.
      * Prefer /api/v1/memory/recall?q=... for readable entries.
      */
-    suspend fun memoryStats(): Result<MemoryStats> = withContext(Dispatchers.IO) {
+    suspend fun memoryStats(): Result<MemoryStats> = withManagementConnection { connection ->
         runApiCatching {
-            val request = Request.Builder().url(url("/api/v1/memory")).get().build()
-            client.newCall(request).readResponse { resp ->
+            val request = connection.managementRequest("/api/v1/memory").get().build()
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("memory stats ${resp.code}: $body")
                 json.decodeFromString(MemoryListResponse.serializer(), body).stats
@@ -976,22 +958,15 @@ class LuckyAgentApi(
     }
 
     suspend fun recallMemory(query: String, limit: Int = 50): Result<List<MemoryEntry>> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection { connection ->
             runApiCatching {
                 val q = query.trim().ifBlank { "project" }
-                val request = Request.Builder()
-                    .url(
-                        url(
-                            "/api/v1/memory/recall",
-                            mapOf(
-                                "q" to q,
-                                "limit" to limit.toString(),
-                            ),
-                        ),
-                    )
+                val request = connection.managementQueryRequest(
+                    "/api/v1/memory/recall", mapOf("q" to q, "limit" to limit.toString()),
+                )
                     .get()
                     .build()
-                client.newCall(request).readResponse { resp ->
+                managementClient.newCall(request).readResponse { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("memory recall ${resp.code}: $body")
                     val decoded = json.decodeFromString(MemoryListResponse.serializer(), body)
@@ -1025,16 +1000,15 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun memoryRecallTrace(query: String, graphDepth: Int): Result<MemorySearchTrace> = withContext(Dispatchers.IO) {
+    suspend fun memoryRecallTrace(query: String, graphDepth: Int): Result<MemorySearchTrace> = withManagementConnection { connection ->
         runApiCatching {
-            val request = Request.Builder()
-                .url(url("/api/v1/memory/recall/trace", mapOf(
+            val request = connection.managementQueryRequest("/api/v1/memory/recall/trace", mapOf(
                     "q" to query.trim(),
                     "graph_depth" to graphDepth.coerceIn(1, 3).toString(),
-                )))
+            ))
                 .get()
                 .build()
-            client.newCall(request).readResponse { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("memory trace ${resp.code}: $body")
                 json.decodeFromString(MemorySearchTrace.serializer(), body)
@@ -1046,7 +1020,7 @@ class LuckyAgentApi(
         sessionId: String,
         limit: Int = 100,
         offset: Int = 0,
-    ): Result<SessionToolTrace> = withContext(Dispatchers.IO) {
+    ): Result<SessionToolTrace> = withManagementConnection { connection ->
         runApiCatching {
             val id = sessionId.trim()
             require(id.isNotEmpty()) { "session id required" }
@@ -1054,11 +1028,10 @@ class LuckyAgentApi(
                 "limit" to limit.coerceIn(1, 200).toString(),
                 "offset" to offset.coerceAtLeast(0).toString(),
             )
-            val request = Request.Builder()
-                .url(url("/api/v1/sessions/$id/tools", query))
+            val request = connection.managementSegmentsQueryRequest("/api/v1/sessions", arrayOf(id, "tools"), query)
                 .get()
                 .build()
-            client.newCall(request).readResponse { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("trajectory ${resp.code}: $body")
                 json.decodeFromString(SessionToolTrace.serializer(), body)
@@ -1153,10 +1126,10 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun listCommands(): Result<List<RuntimeCommand>> = withContext(Dispatchers.IO) {
+    suspend fun listCommands(): Result<List<RuntimeCommand>> = withManagementConnection { connection ->
         runApiCatching {
-            val request = Request.Builder().url(url("/api/v1/commands")).get().build()
-            client.newCall(request).readResponse { resp ->
+            val request = connection.managementRequest("/api/v1/commands").get().build()
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("commands ${resp.code}: $body")
                 json.decodeFromString(CommandCatalogResponse.serializer(), body).commands
@@ -1164,7 +1137,7 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun listCronJobs(): Result<CronListResponse> = withManagementConnection { connection ->
+    suspend fun listCronJobs(origin: ClientSettings = settingsRepository.snapshot()): Result<CronListResponse> = withManagementConnection(origin) { connection ->
         runApiCatching {
             val request = connection.managementRequest("/api/v1/cron").get().build()
             managementClient.newCall(request).readResponse { resp ->
@@ -1219,15 +1192,17 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun registerCronDevice(registration: CronDeviceRegistration): Result<CronDevice> = withContext(Dispatchers.IO) {
+    suspend fun registerCronDevice(
+        registration: CronDeviceRegistration,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<CronDevice> = withManagementConnection(origin) { connection ->
         runApiCatching {
             val payload = json.encodeToString(CronDeviceRegistration.serializer(), registration)
-            val request = Request.Builder()
-                .url(url("/api/v1/cron/results/devices"))
+            val request = connection.managementRequest("/api/v1/cron/results/devices")
                 .post(payload.toRequestBody(jsonMedia))
                 .header("Content-Type", "application/json")
                 .build()
-            client.newCall(request).readResponse { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("register cron device ${resp.code}: $body")
                 json.decodeFromString(CronDevice.serializer(), body)
@@ -1235,14 +1210,16 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun pendingCronResults(deviceId: String, limit: Int = 1): Result<CronPendingResponse> = withContext(Dispatchers.IO) {
+    suspend fun pendingCronResults(
+        deviceId: String, limit: Int = 1,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<CronPendingResponse> = withManagementConnection(origin) { connection ->
         runApiCatching {
             require(deviceId.isNotBlank()) { "cron device id required" }
-            val request = Request.Builder()
-                .url(url("/api/v1/cron/results/pending", mapOf("device_id" to deviceId, "limit" to limit.coerceIn(1, 10).toString())))
+            val request = connection.managementQueryRequest("/api/v1/cron/results/pending", mapOf("device_id" to deviceId, "limit" to limit.coerceIn(1, 10).toString()))
                 .get()
                 .build()
-            client.newCall(request).readResponse { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("cron pending ${resp.code}: $body")
                 json.decodeFromString(CronPendingResponse.serializer(), body)
@@ -1264,17 +1241,19 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun ackCronDelivery(deliveryId: String, deviceId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun ackCronDelivery(
+        deliveryId: String, deviceId: String,
+        origin: ClientSettings = settingsRepository.snapshot(),
+    ): Result<Unit> = withManagementConnection(origin) { connection ->
         runApiCatching {
             require(deliveryId.isNotBlank()) { "cron delivery id required" }
             require(deviceId.isNotBlank()) { "cron device id required" }
             val payload = json.encodeToString(CronAckRequest.serializer(), CronAckRequest(deviceId.trim()))
-            val request = Request.Builder()
-                .url(url("/api/v1/cron/results/deliveries/${deliveryId.trim()}/ack"))
+            val request = connection.managementRequest("/api/v1/cron/results/deliveries", deliveryId, "ack")
                 .post(payload.toRequestBody(jsonMedia))
                 .header("Content-Type", "application/json")
                 .build()
-            client.newCall(request).readResponse { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("ack cron delivery ${resp.code}: $body")
             }
@@ -1285,15 +1264,14 @@ class LuckyAgentApi(
         command: String,
         args: String,
         sessionId: String,
-    ): Result<CommandExecution> = withContext(Dispatchers.IO) {
+    ): Result<CommandExecution> = withManagementConnection { connection ->
         runApiCatching {
             val payload = json.encodeToString(CommandRequest(command = command, args = args, sessionId = sessionId))
-            val request = Request.Builder()
-                .url(url("/api/v1/commands"))
+            val request = connection.managementRequest("/api/v1/commands")
                 .post(payload.toRequestBody(jsonMedia))
                 .header("Content-Type", "application/json")
                 .build()
-            client.newCall(request).readResponse { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("command ${resp.code}: $body")
                 json.decodeFromString(CommandExecution.serializer(), body)
@@ -1318,17 +1296,16 @@ class LuckyAgentApi(
     }
 
     suspend fun getAutonomyDashboard(state: String? = null, limit: Int = 200): Result<AutonomyDashboardResponse> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection { connection ->
             runApiCatching {
                 val query = buildMap {
                     state?.trim()?.takeIf { it.isNotEmpty() }?.let { put("state", it) }
                     put("limit", limit.coerceIn(1, 200).toString())
                 }
-                val request = Request.Builder()
-                    .url(url("/api/v1/autonomy/dashboard", query))
+                val request = connection.managementQueryRequest("/api/v1/autonomy/dashboard", query)
                     .get()
                     .build()
-                client.newCall(request).readResponse { resp ->
+                managementClient.newCall(request).readResponse { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("autonomy dashboard ${resp.code}: $body")
                     json.decodeFromString(AutonomyDashboardResponse.serializer(), body)
@@ -1520,11 +1497,11 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun getJson(path: String, method: String = "GET"): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun getJson(path: String, method: String = "GET"): Result<String> = withManagementConnection { connection ->
         runApiCatching {
-            val builder = Request.Builder().url(url(path))
+            val builder = connection.managementRequest("/" + path.trimStart('/'))
             val request = if (method.equals("POST", true)) builder.post("".toRequestBody(jsonMedia)).build() else builder.get().build()
-            client.newCall(request).readResponse { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("${resp.code}: $body")
                 body
@@ -1532,14 +1509,90 @@ class LuckyAgentApi(
         }
     }
 
-    suspend fun getProactiveRecommendations(deviceId: String): Result<ProactiveRecommendationsResponse> =
-        withContext(Dispatchers.IO) {
+    suspend fun mainConversation(origin: ClientSettings): Result<MainConversationResponse> =
+        conversationCall(origin, MainConversationResponse.serializer(), "main")
+
+    suspend fun defaultConversationAbsent(origin: ClientSettings): Result<Boolean> =
+        withManagementConnection(origin) { connection ->
             runApiCatching {
-                val request = Request.Builder()
-                    .url(url("/api/v1/proactive/recommendations", mapOf("device_id" to deviceId)))
+                val request = connection.managementRequest("/api/v1/sessions", "android-main")
+                    .head().build()
+                // Older servers use GET for the history route. A missing ID is
+                // consistently rejected before the method is dispatched.
+                managementClient.newCall(request).readResponse { it.code == 404 }
+            }
+        }
+
+    suspend fun conversationInbox(id: String, origin: ClientSettings): Result<ConversationInbox> =
+        conversationCall(origin, ConversationInbox.serializer(), id, "delivery")
+
+    suspend fun ackConversationInbox(id: String, through: Long, origin: ClientSettings): Result<ConversationMutation> =
+        conversationCall(origin, ConversationMutation.serializer(), id, "delivery", "read",
+            payload = JsonObject(mapOf("through" to JsonPrimitive(through))))
+
+    suspend fun cancelConversationTask(id: String, taskId: String, origin: ClientSettings): Result<ConversationMutation> =
+        conversationCall(origin, ConversationMutation.serializer(), id, "delivery", "cancel",
+            payload = JsonObject(mapOf("task_id" to JsonPrimitive(taskId))))
+
+    suspend fun claimConversationReturn(id: String, deviceId: String, origin: ClientSettings): Result<ConversationReturnResponse> =
+        conversationCall(origin, ConversationReturnResponse.serializer(), id, "return", "claim",
+            payload = JsonObject(mapOf(
+                "device_id" to JsonPrimitive(deviceId),
+                "mode" to JsonPrimitive(origin.mainReturnMode),
+                "low_frequency" to JsonPrimitive(origin.mainReturnLowFrequency),
+            )))
+
+    suspend fun ackConversationReturn(
+        id: String,
+        deviceId: String,
+        ticket: String,
+        show: Boolean,
+        origin: ClientSettings,
+    ): Result<ConversationMutation> =
+        conversationCall(origin, ConversationMutation.serializer(), id, "return", "ack",
+            payload = JsonObject(mapOf(
+                "device_id" to JsonPrimitive(deviceId),
+                "ticket" to JsonPrimitive(ticket),
+                "show" to JsonPrimitive(show),
+            )))
+
+    suspend fun conversationReturnFeedback(
+        id: String,
+        ticket: String,
+        helpful: Boolean?,
+        intrusive: Boolean?,
+        origin: ClientSettings,
+    ): Result<ConversationMutation> =
+        conversationCall(origin, ConversationMutation.serializer(), id, "return", "feedback",
+            payload = JsonObject(buildMap {
+                put("ticket", JsonPrimitive(ticket))
+                helpful?.let { put("helpful", JsonPrimitive(it)) }
+                intrusive?.let { put("intrusive", JsonPrimitive(it)) }
+            }))
+
+    private suspend fun <T> conversationCall(
+        origin: ClientSettings,
+        serializer: kotlinx.serialization.KSerializer<T>,
+        vararg path: String,
+        payload: JsonObject? = null,
+    ): Result<T> = withManagementConnection(origin) { connection ->
+        runApiCatching {
+            val request = connection.managementRequest("/api/v1/sessions", *path)
+            if (payload != null) request.post(payload.toString().toRequestBody(jsonMedia))
+            managementClient.newCall(request.build()).readResponse { response ->
+                if (!response.isSuccessful) error("conversation request " + response.code)
+                json.decodeFromString(serializer, response.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun getProactiveRecommendations(deviceId: String): Result<ProactiveRecommendationsResponse> =
+        withManagementConnection { connection ->
+            runApiCatching {
+                val request = connection.managementQueryRequest("/api/v1/proactive/recommendations", mapOf("device_id" to deviceId))
                     .get()
                     .build()
-                client.newCall(request).readResponse { resp ->
+                managementClient.newCall(request).readResponse { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("proactive recommendations ${resp.code}: $body")
                     json.decodeFromString(ProactiveRecommendationsResponse.serializer(), body)
@@ -1548,18 +1601,17 @@ class LuckyAgentApi(
         }
 
     suspend fun claimProactiveRecommendation(recommendationId: String, deviceId: String): Result<ClaimProactiveResponse> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection { connection ->
             runApiCatching {
                 val payload = json.encodeToString(
                     ClaimProactiveRequest.serializer(),
                     ClaimProactiveRequest(recommendationId = recommendationId, deviceId = deviceId),
                 )
-                val request = Request.Builder()
-                    .url(url("/api/v1/proactive/recommendations/claim"))
+                val request = connection.managementRequest("/api/v1/proactive/recommendations/claim")
                     .post(payload.toRequestBody(jsonMedia))
                     .header("Content-Type", "application/json")
                     .build()
-                client.newCall(request).readResponse { resp ->
+                managementClient.newCall(request).readResponse { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("claim proactive ${resp.code}: $body")
                     json.decodeFromString(ClaimProactiveResponse.serializer(), body)
@@ -1572,18 +1624,17 @@ class LuckyAgentApi(
         deviceId: String,
         claimToken: String,
     ): Result<AckProactiveResponse> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection { connection ->
             runApiCatching {
                 val payload = json.encodeToString(
                     AckProactiveRequest.serializer(),
                     AckProactiveRequest(recommendationId = recommendationId, deviceId = deviceId, claimToken = claimToken),
                 )
-                val request = Request.Builder()
-                    .url(url("/api/v1/proactive/recommendations/ack"))
+                val request = connection.managementRequest("/api/v1/proactive/recommendations/ack")
                     .post(payload.toRequestBody(jsonMedia))
                     .header("Content-Type", "application/json")
                     .build()
-                client.newCall(request).readResponse { resp ->
+                managementClient.newCall(request).readResponse { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("ack proactive ${resp.code}: $body")
                     json.decodeFromString(AckProactiveResponse.serializer(), body)
@@ -1592,14 +1643,13 @@ class LuckyAgentApi(
         }
 
     suspend fun markSessionViewed(sessionId: String): Result<SessionViewedResponse> =
-        withContext(Dispatchers.IO) {
+        withManagementConnection { connection ->
             runApiCatching {
-                val request = Request.Builder()
-                    .url(url("/api/v1/sessions/$sessionId/viewed"))
+                val request = connection.managementRequest("/api/v1/sessions", sessionId, "viewed")
                     .post("".toRequestBody(jsonMedia))
                     .header("Content-Type", "application/json")
                     .build()
-                client.newCall(request).readResponse { resp ->
+                managementClient.newCall(request).readResponse { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("mark viewed ${resp.code}: $body")
                     json.decodeFromString(SessionViewedResponse.serializer(), body)
@@ -1612,7 +1662,7 @@ class LuckyAgentApi(
         enabled: Boolean,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<Unit> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val trimmed = name.trim()
             require(trimmed.isNotEmpty() && !trimmed.contains('/') && !trimmed.contains('\\')) { "skill name invalid" }
             managementVoidCall(
@@ -1627,13 +1677,18 @@ class LuckyAgentApi(
         }
     }
 
+    // Bound to the card's native origin. Ignore session IDs from HTML/JS.
+    private fun terminalScope(origin: ClientSettings) =
+        mapOf("session_id" to origin.sessionId.ifBlank { "android-main" })
+
     suspend fun listTerminalTasks(
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<TerminalTasksResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             managementGetJson(
                 connection = connection,
                 path = "/api/v1/terminal/tasks",
+                query = terminalScope(origin),
                 label = "terminal tasks",
             )
         }
@@ -1645,19 +1700,19 @@ class LuckyAgentApi(
         limit: Int = 65_536,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<TerminalTaskOutputResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val id = taskId.trim()
             require(id.isNotEmpty()) { "terminal task id required" }
-            val query = mapOf(
+            val query = terminalScope(origin) + mapOf(
                 "offset" to offset.coerceAtLeast(0L).toString(),
-                "limit" to limit.coerceIn(1, 262_144).toString(),
+                "limit" to limit.coerceIn(1, 32_768).toString(),
             )
             val request = connection.managementSegmentsQueryRequest(
                 "/api/v1/terminal/tasks",
                 arrayOf(id, "output"),
                 query,
             ).get().build()
-            managementClient.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("terminal output ${resp.code}: ${gatewayError(body)}")
                 json.decodeFromString(TerminalTaskOutputResponse.serializer(), body)
@@ -1671,7 +1726,7 @@ class LuckyAgentApi(
         eof: Boolean = false,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<Unit> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val id = taskId.trim()
             require(id.isNotEmpty()) { "terminal task id required" }
             val payload = json.encodeToString(TerminalInputRequest.serializer(), TerminalInputRequest(input = input, eof = eof))
@@ -1682,6 +1737,7 @@ class LuckyAgentApi(
                 id,
                 "input",
                 payload = payload,
+                query = terminalScope(origin),
                 label = "terminal input",
             )
         }
@@ -1691,7 +1747,7 @@ class LuckyAgentApi(
         taskId: String,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<Unit> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val id = taskId.trim()
             require(id.isNotEmpty()) { "terminal task id required" }
             managementVoidCall(
@@ -1701,6 +1757,7 @@ class LuckyAgentApi(
                 id,
                 "kill",
                 payload = "{}",
+                query = terminalScope(origin),
                 label = "terminal kill",
             )
         }
@@ -1714,7 +1771,7 @@ class LuckyAgentApi(
         limit: Int = 200,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<RuntimeLogsResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val query = buildMap {
                 level?.trim()?.takeIf { it.isNotEmpty() }?.let { put("level", it) }
                 component?.trim()?.takeIf { it.isNotEmpty() }?.let { put("component", it) }
@@ -1738,7 +1795,7 @@ class LuckyAgentApi(
         q: String? = null,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<String> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val fmt = format.trim().lowercase().ifEmpty { "ndjson" }
             require(fmt == "ndjson" || fmt == "json") { "unsupported log export format" }
             val query = buildMap {
@@ -1748,7 +1805,7 @@ class LuckyAgentApi(
                 q?.trim()?.takeIf { it.isNotEmpty() }?.let { put("q", it) }
             }
             val request = connection.managementQueryRequest("/api/v1/logs/export", query).get().build()
-            managementClient.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("export logs ${resp.code}: ${gatewayError(body)}")
                 body
@@ -1762,7 +1819,7 @@ class LuckyAgentApi(
         groupBy: String? = null,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<UsageInsightsResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val query = buildMap {
                 window?.trim()?.takeIf { it.isNotEmpty() }?.let { put("window", it) }
                 sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
@@ -1783,7 +1840,7 @@ class LuckyAgentApi(
         limit: Int = 200,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<WorkspaceFilesResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val query = buildMap {
                 path.trim().takeIf { it.isNotEmpty() }?.let { put("path", it) }
                 if (recursive) put("recursive", "true")
@@ -1804,7 +1861,7 @@ class LuckyAgentApi(
         maxLines: Int = 200,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<WorkspaceFilePreviewResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val targetPath = path.trim()
             require(targetPath.isNotEmpty()) { "workspace file path required" }
             val query = mapOf(
@@ -1824,7 +1881,7 @@ class LuckyAgentApi(
     suspend fun listWorkspaceLocks(
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<WorkspaceLocksResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             managementGetJson(
                 connection = connection,
                 path = "/api/v1/workspace/locks",
@@ -1838,7 +1895,7 @@ class LuckyAgentApi(
         reason: String = "",
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<WorkspaceLock> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val targetPath = path.trim()
             require(targetPath.isNotEmpty()) { "workspace lock path required" }
             val payload = json.encodeToString(
@@ -1859,7 +1916,7 @@ class LuckyAgentApi(
         path: String,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<Unit> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val targetPath = path.trim()
             require(targetPath.isNotEmpty()) { "workspace lock path required" }
             managementVoidCall(
@@ -1875,7 +1932,7 @@ class LuckyAgentApi(
     suspend fun listDeliverables(
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<DeliverablesResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             managementGetJson(
                 connection = connection,
                 path = "/api/v1/deliverables",
@@ -1889,7 +1946,7 @@ class LuckyAgentApi(
         name: String = "",
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<DeliverableEntry> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val targetPath = path.trim()
             require(targetPath.isNotEmpty()) { "deliverable path required" }
             val payload = json.encodeToString(
@@ -1900,7 +1957,7 @@ class LuckyAgentApi(
                 .post(payload.toRequestBody(jsonMedia))
                 .header("Content-Type", "application/json")
                 .build()
-            managementClient.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("stage deliverable ${resp.code}: ${gatewayError(raw)}")
                 val wrapped = json.decodeFromString(DeliverableStageResponse.serializer(), raw)
@@ -1953,7 +2010,7 @@ class LuckyAgentApi(
         token: String,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<Unit> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val trimmed = token.trim()
             require(trimmed.isNotEmpty()) { "deliverable link token required" }
             managementVoidCall(
@@ -1971,7 +2028,7 @@ class LuckyAgentApi(
         bundleName: String = "",
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<ByteArray> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val clean = deliverables.map { it.trim() }.filter { it.isNotEmpty() }
             require(clean.isNotEmpty()) { "deliverables required" }
             val payload = json.encodeToString(
@@ -1982,7 +2039,7 @@ class LuckyAgentApi(
                 .post(payload.toRequestBody(jsonMedia))
                 .header("Content-Type", "application/json")
                 .build()
-            managementClient.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 if (!resp.isSuccessful) {
                     val snippet = resp.body?.string().orEmpty().take(300)
                     error("deliverable bundle ${resp.code}: ${gatewayError(snippet)}")
@@ -2017,7 +2074,7 @@ class LuckyAgentApi(
         origin: ClientSettings = settingsRepository.snapshot(),
         onProgress: (bytesCopied: Long, contentLength: Long?) -> Unit = { _, _ -> },
     ): Result<AttachmentDownload> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val clean = deliverables.map { it.trim() }.filter { it.isNotEmpty() }
             require(clean.isNotEmpty()) { "deliverables required" }
             val safeName = bundleName.trim()
@@ -2036,7 +2093,7 @@ class LuckyAgentApi(
                 .post(payload.toRequestBody(jsonMedia))
                 .header("Content-Type", "application/json")
                 .build()
-            managementClient.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 if (!resp.isSuccessful) {
                     val snippet = resp.body?.string().orEmpty().take(300)
                     error("deliverable bundle ${resp.code}: ${gatewayError(snippet)}")
@@ -2056,7 +2113,7 @@ class LuckyAgentApi(
     suspend fun listToolDownloads(
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<ToolDownloadsResponse> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             managementGetJson(
                 connection = connection,
                 path = "/api/v1/tools/downloads",
@@ -2069,7 +2126,7 @@ class LuckyAgentApi(
         name: String,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<ToolDownloadEntry> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val trimmed = name.trim()
             require(trimmed.isNotEmpty()) { "tool name required" }
             val payload = json.encodeToString(
@@ -2080,7 +2137,7 @@ class LuckyAgentApi(
                 .post(payload.toRequestBody(jsonMedia))
                 .header("Content-Type", "application/json")
                 .build()
-            managementClient.newCall(request).execute().use { resp ->
+            managementClient.newCall(request).readResponse { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("install tool download ${resp.code}: ${gatewayError(raw)}")
                 val wrapped = json.decodeFromString(ToolDownloadInstallResponse.serializer(), raw)
@@ -2093,7 +2150,7 @@ class LuckyAgentApi(
         name: String,
         origin: ClientSettings = settingsRepository.snapshot(),
     ): Result<Unit> = withManagementConnection(origin) { connection ->
-        runCatching {
+        runApiCatching {
             val trimmed = name.trim()
             require(trimmed.isNotEmpty()) { "tool name required" }
             managementVoidCall(
@@ -2120,7 +2177,7 @@ class LuckyAgentApi(
         return request
     }
 
-    private inline fun <reified T> managementGetJson(
+    private suspend inline fun <reified T> managementGetJson(
         connection: ClientSettings,
         path: String,
         query: Map<String, String> = emptyMap(),
@@ -2129,14 +2186,14 @@ class LuckyAgentApi(
         val request = (if (query.isEmpty()) connection.managementRequest(path) else connection.managementQueryRequest(path, query))
             .get()
             .build()
-        managementClient.newCall(request).execute().use { resp ->
+        return managementClient.newCall(request).readResponse { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) error("$label ${resp.code}: ${gatewayError(body)}")
-            return json.decodeFromString(body)
+            json.decodeFromString<T>(body)
         }
     }
 
-    private inline fun <reified T> managementSendJson(
+    private suspend inline fun <reified T> managementSendJson(
         connection: ClientSettings,
         method: String,
         path: String,
@@ -2147,14 +2204,14 @@ class LuckyAgentApi(
         val body = payload?.toRequestBody(jsonMedia)
         val builder = connection.managementRequest(path, *segments).method(method, body)
         if (payload != null) builder.header("Content-Type", "application/json")
-        managementClient.newCall(builder.build()).execute().use { resp ->
+        return managementClient.newCall(builder.build()).readResponse { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) error("$label ${resp.code}: ${gatewayError(raw)}")
-            return json.decodeFromString(raw)
+            json.decodeFromString<T>(raw)
         }
     }
 
-    private fun managementVoidCall(
+    private suspend fun managementVoidCall(
         connection: ClientSettings,
         method: String,
         path: String,
@@ -2166,7 +2223,7 @@ class LuckyAgentApi(
         val body = payload?.toRequestBody(jsonMedia)
         val builder = connection.managementSegmentsQueryRequest(path, segments, query).method(method, body)
         if (payload != null) builder.header("Content-Type", "application/json")
-        managementClient.newCall(builder.build()).execute().use { resp ->
+        managementClient.newCall(builder.build()).readResponse { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) error("$label ${resp.code}: ${gatewayError(raw)}")
         }

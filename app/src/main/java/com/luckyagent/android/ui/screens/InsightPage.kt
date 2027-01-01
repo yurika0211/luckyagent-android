@@ -22,15 +22,17 @@ private fun AppUiState.trajectoryPage(): Map<String, Any> = buildMap {
     put("query", trajectoryQuery)
     val trace = trajectory ?: return@buildMap
     if (!trace.sessionId.isNullOrBlank() && trace.sessionId != settings.sessionId) return@buildMap
+    val rows = trace.trajectoryRows()
     put("total", trace.totalCalls ?: trace.tools.size)
-    put("success", trace.successes ?: trace.tools.count { it.success })
-    put("failure", trace.failures ?: trace.tools.count { !it.success })
+    put("success", trace.successes ?: rows.count { it.ok == true })
+    put("failure", trace.failures ?: rows.count { it.ok == false })
     trace.successRate?.let { put("rate", (it * 100).toInt()) }
-    put("records", trace.tools.mapIndexedNotNull { index, item ->
-        val key = traceRecordKey(item, index, trace.offset ?: 0)
+    put("records", rows.mapNotNull { row ->
+        val item = row.record
+        val key = row.key
         if (hiddenSessionCard(hiddenSessionCards, settings.sessionId, SessionCardKind.Trace, key)) null
         else mapOf(
-            "key" to key, "name" to item.name, "ok" to item.success, "ms" to item.durationMs,
+            "key" to key, "name" to item.name, "ok" to row.ok, "ms" to item.durationMs,
             "note" to item.annotation, "args" to item.arguments, "result" to item.result, "error" to item.error,
         )
     })
@@ -94,9 +96,9 @@ internal fun handleInsightAction(state: AppUiState, vm: AppViewModel, name: Stri
             "filter" -> TrajectoryFilter.entries.firstOrNull { it.name == value }?.let(vm::setTrajectoryFilter)
             "query" -> vm.updateTrajectoryQuery(value)
             "hide" -> state.trajectory?.let { trace ->
-                if (session.isNotBlank() && trace.tools.indices.any {
-                    traceRecordKey(trace.tools[it], it, trace.offset ?: 0) == value
-                }) vm.hideSessionCard(session, SessionCardKind.Trace, value)
+                if (session.isNotBlank() && trace.trajectoryRows().any { it.key == value }) {
+                    vm.hideSessionCard(session, SessionCardKind.Trace, value)
+                }
             }
             "chat" -> vm.navigate(AppDestination.Chat)
         }

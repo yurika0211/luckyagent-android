@@ -3,8 +3,10 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'chat_media.dart';
 import 'chat_markdown.dart';
+import 'clover_mark.dart';
 import 'workspace_ui.dart';
 
 class ChatHistory extends StatefulWidget {
@@ -171,7 +173,8 @@ class _ChatHistoryState extends State<ChatHistory> {
     if (position.maxScrollExtent <= 0.0) return;
     if (position.pixels < position.maxScrollExtent - olderPrefetchExtent) {
       // Only re-arm once the reader has actually left the oldest edge.
-      if (position.pixels < position.maxScrollExtent - olderPrefetchExtent * 2) {
+      if (position.pixels <
+          position.maxScrollExtent - olderPrefetchExtent * 2) {
         olderRequestedKey = null;
       }
       return;
@@ -307,11 +310,17 @@ class _ChatHistoryState extends State<ChatHistory> {
     String intent(String action) => 'historyWork$action:${card['kind']}';
     final progress = (card['progress'] as num?)?.toDouble();
     final title = card['title'] as String;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final appearance = CloverAppearance.of(context);
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xffe0e5d2)),
+        color: colors.surface.withValues(
+          alpha: appearance.wallpaper ? appearance.cardOpacity : 1,
+        ),
+        borderRadius: BorderRadius.circular(CloverRadii.card),
+        border: Border.all(
+            color: colors.outlineVariant, width: CloverRadii.hairline),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Column(
@@ -324,12 +333,8 @@ class _ChatHistoryState extends State<ChatHistory> {
                   title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    height: 20 / 14,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xff161811),
-                  ),
+                  style: theme.textTheme.titleSmall
+                      ?.copyWith(color: colors.onSurface),
                 ),
               ),
               ConstrainedBox(
@@ -344,11 +349,8 @@ class _ChatHistoryState extends State<ChatHistory> {
               IconButton(
                 tooltip: '关闭卡片',
                 onPressed: () => widget.action(intent('Close'), id),
-                icon: const Icon(
-                  Icons.close,
-                  size: 24,
-                  color: Color(0xff737866),
-                ),
+                icon:
+                    Icon(Icons.close, size: 24, color: colors.onSurfaceVariant),
               ),
             ],
           ),
@@ -451,6 +453,11 @@ class _ChatHistoryState extends State<ChatHistory> {
     final body = row['body'] as String;
     final live = row['live'] == true;
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final appearance = CloverAppearance.of(context);
+    final prose = appearance.prose.body.copyWith(
+      color: user ? appearance.tones.onUserBubble : colors.onSurface,
+    );
     final media = (row['media'] as List? ?? const []).cast<Map>();
     final actionable = !live && (body.isNotEmpty || media.isNotEmpty);
     final full = row['full'] == true || row['native'] == true;
@@ -461,14 +468,15 @@ class _ChatHistoryState extends State<ChatHistory> {
       String action,
       IconData icon, {
       double size = 19,
-      Color color = const Color(0xff565a4b),
+      Color? color,
     }) =>
         SizedBox.square(
           dimension: 36,
           child: IconButton(
             tooltip: label,
             padding: EdgeInsets.zero,
-            icon: Icon(icon, size: size, color: color),
+            icon:
+                Icon(icon, size: size, color: color ?? colors.onSurfaceVariant),
             onPressed: () => widget.action(action, row['id']),
           ),
         );
@@ -484,12 +492,8 @@ class _ChatHistoryState extends State<ChatHistory> {
               padding: const EdgeInsets.only(top: 2, bottom: 18),
               child: Text(
                 row['date'],
-                style: const TextStyle(
-                  fontSize: 12,
-                  height: 16 / 12,
-                  fontWeight: FontWeight.w500,
-                  color: Color(0xff3f8a37),
-                ),
+                style: cloverNumeric(theme.textTheme.labelMedium
+                    ?.copyWith(color: colors.primary)),
               ),
             ),
           ),
@@ -512,7 +516,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                   : const EdgeInsets.symmetric(vertical: 4),
               decoration: user
                   ? BoxDecoration(
-                      color: const Color(0xebe9efd9),
+                      color: appearance.tones.userBubble.withValues(alpha: .92),
                       borderRadius: BorderRadius.circular(18).copyWith(
                         topRight: Radius.circular(above ? 4 : 18),
                         bottomRight: Radius.circular(below ? 4 : 18),
@@ -533,22 +537,9 @@ class _ChatHistoryState extends State<ChatHistory> {
                       ),
                     ),
                   if (body.isNotEmpty && row['markdown'] == true && !live)
-                    ChatMarkdown(body,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          height: 1.5,
-                          color: Color(0xff161811),
-                        ))
+                    ChatMarkdown(body, style: prose)
                   else if (body.isNotEmpty)
-                    Text(
-                      body,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        height: 1.5,
-                        color: Color(0xff161811),
-                        letterSpacing: 0,
-                      ),
-                    ),
+                    Text(body, style: prose),
                   if (media.isNotEmpty ||
                       row['markdown'] == true ||
                       row['openUi'] != null)
@@ -595,7 +586,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                         '删除',
                         'historyDelete',
                         Icons.delete_outline,
-                        color: const Color(0xffbf4d4d),
+                        color: colors.error,
                       ),
                     ],
                   ],
@@ -618,13 +609,8 @@ class _ChatHistoryState extends State<ChatHistory> {
                     '运行详情 · $summary',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xff737866),
-                      fontSize: 11,
-                      height: 14 / 11,
-                      fontWeight: FontWeight.w500,
-                      letterSpacing: 0.2,
-                    ),
+                    style: cloverNumeric(theme.textTheme.labelSmall
+                        ?.copyWith(color: colors.onSurfaceVariant)),
                   ),
                 ),
               ),
@@ -643,7 +629,14 @@ class _ChatHistoryState extends State<ChatHistory> {
       children: [
         if (data['notice'] != null) StateNotice(data['notice']),
         if (loading && !loadingMore && !refreshing)
-          const StateNotice('正在读取对话…')
+          const Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CloverMark(size: 18),
+              SizedBox(width: 8),
+              StateNotice('正在读取对话…'),
+            ],
+          )
         else if (!searching && !loading && !refreshing)
           Wrap(
             children: [
@@ -693,7 +686,7 @@ class _ChatHistoryState extends State<ChatHistory> {
             decoration: BoxDecoration(
               color: theme.colorScheme.surfaceContainerHighest
                   .withValues(alpha: .94),
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(CloverRadii.pill),
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -701,11 +694,7 @@ class _ChatHistoryState extends State<ChatHistory> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (busy) ...[
-                    const SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
+                    const CloverMark(size: 18),
                     const SizedBox(width: 8),
                   ],
                   Text(label, style: theme.textTheme.labelSmall),
@@ -808,7 +797,8 @@ class _ChatHistoryState extends State<ChatHistory> {
                                           .colorScheme
                                           .primaryContainer
                                           .withValues(alpha: .32),
-                                      borderRadius: BorderRadius.circular(9),
+                                      borderRadius: BorderRadius.circular(
+                                          CloverRadii.nested),
                                     )
                                   : null,
                               padding: EdgeInsets.only(

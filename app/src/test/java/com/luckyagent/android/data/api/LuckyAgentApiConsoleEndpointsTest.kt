@@ -1,8 +1,12 @@
 package com.luckyagent.android.data.api
 
 import android.content.SharedPreferences
+import com.luckyagent.android.data.openui.openUiTreeFromToolArguments
 import com.luckyagent.android.data.settings.ClientSettings
 import com.luckyagent.android.data.settings.SettingsRepository
+import com.luckyagent.android.ui.ChatBubble
+import com.luckyagent.android.ui.CompletedReply
+import com.luckyagent.android.ui.projectHistoryBubbles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,6 +60,7 @@ class LuckyAgentApiConsoleEndpointsTest {
     private lateinit var server: MockWebServer
     private lateinit var api: LuckyAgentApi
     private lateinit var origin: ClientSettings
+    private lateinit var repo: SettingsRepository
 
     @Before
     fun setUp() {
@@ -67,7 +72,7 @@ class LuckyAgentApiConsoleEndpointsTest {
                 .putBoolean("use_bearer", true)
                 .commit()
         }
-        val repo = SettingsRepository({ prefs }, CoroutineScope(Dispatchers.Unconfined + settingsJob))
+        repo = SettingsRepository({ prefs }, CoroutineScope(Dispatchers.Unconfined + settingsJob))
         runBlocking { repo.awaitReady() }
         api = LuckyAgentApi(repo)
         origin = repo.snapshot()
@@ -80,7 +85,69 @@ class LuckyAgentApiConsoleEndpointsTest {
     }
 
     @Test
+    fun onlineHistoryRefreshRetainsTheWidgetAfterReplacingTheLiveAnswer() = runBlocking {
+        val args = """{"id":"tool:present_ui","arguments":{"tree":{"tree_id":"chart","state":"complete","nodes":[{"id":"w","type":"WebWidget","props":{"html":"<div>synthetic</div>"}}]}}}"""
+        val encoded = kotlinx.serialization.json.JsonPrimitive(args)
+        server.enqueue(MockResponse().setBody(
+            """{"id":"s1","message_count":4,"messages":[
+              {"role":"user","client_message_id":"req","content":"demo"},
+              {"role":"assistant","run_id":"r","tool_calls":[{"id":"c","name":"capability_execute","arguments":$encoded}]},
+              {"role":"tool","name":"capability_execute","run_id":"r","tool_call_id":"c","status":"ok","content":"OpenUI tree chart accepted (1 nodes, state complete)."},
+              {"role":"assistant","content":"done","run_id":"r"}
+            ]}""",
+        ))
+        val history = requireNotNull(api.sessionHistory("s1").getOrThrow().history)
+        assertEquals("/api/v1/sessions/s1", server.takeRequest().requestUrl?.encodedPath)
+        val stored = projectHistoryBubbles(history.messages)
+        val live = listOf(
+            ChatBubble("req", "user", "demo", outboundId = "req"),
+            ChatBubble("live", "assistant", "done", openUi = openUiTreeFromToolArguments(
+                """{"tree_id":"chart","state":"complete","nodes":[{"id":"w","type":"WebWidget","props":{"html":"<div>synthetic</div>"}}]}""",
+            )),
+        )
+        val recent = CompletedReply("s1", "req", "live", 0).missingRows("s1", live, stored)
+        assertTrue(recent.isEmpty())
+        assertEquals("chart", live.last().openUi?.treeId)
+        assertEquals(live.last().openUi, (stored + recent).last().openUi)
+        assertEquals(listOf("user", "assistant"), stored.map { it.role })
+    }
+
+    @Test
+    fun pendingDeliveryKeepsOriginalHostAndCredentialAfterSwitch() = runBlocking {
+        MockWebServer().use { other ->
+            other.start()
+            repo.update { it.copy(apiBase = other.url("/").toString(), apiKey = "other", useBearer = false) }
+            assertEquals("other", repo.snapshot().apiKey)
+            server.enqueue(MockResponse().setResponseCode(204))
+            other.enqueue(MockResponse().setBody("ok"))
+            api.ackCronDelivery("part/1", "device", origin).getOrThrow()
+            val original = requireNotNull(server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("/api/v1/cron/results/deliveries/part%2F1/ack", original.path)
+            assertEquals("Bearer secret-token", original.getHeader("Authorization"))
+            assertEquals(null, original.getHeader("X-API-Key"))
+            assertEquals(0, other.requestCount)
+            api.healthLive().getOrThrow()
+            val fresh = requireNotNull(other.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("other", fresh.getHeader("X-API-Key"))
+            assertEquals(null, fresh.getHeader("Authorization"))
+        }
+    }
+
+    @Test
+    fun legacyEndpointDoesNotForwardApiKeyOnRedirect() = runBlocking {
+        MockWebServer().use { other ->
+            other.start()
+            repo.update { it.copy(useBearer = false) }
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", other.url("/redirected")))
+            other.enqueue(MockResponse().setBody("ok"))
+            assertTrue(api.healthLive().isFailure)
+            assertEquals(0, other.requestCount)
+        }
+    }
+
+    @Test
     fun terminalEndpointsSendAuthAndDecodePayloads() = runBlocking {
+        origin = origin.copy(sessionId = "local/test & 1")
         server.enqueue(
             MockResponse().setBody(
                 """{"tasks":[{"task_id":"shell-1","command":"npm test","workdir":"/ws","state":"running","started_at":"2026-12-25T10:00:00Z","total_bytes":512,"retained_start_offset":0}],"count":1}""",
@@ -99,6 +166,7 @@ class LuckyAgentApiConsoleEndpointsTest {
         assertEquals("shell-1", tasks.tasks.single().taskId)
         assertEquals("running", tasks.tasks.single().state)
         val r1 = server.takeRequest()
+        assertEquals(origin.sessionId, r1.requestUrl?.queryParameter("session_id"))
         assertEquals("GET", r1.method)
         assertEquals("/api/v1/terminal/tasks", r1.requestUrl?.encodedPath)
         assertEquals("Bearer secret-token", r1.getHeader("Authorization"))
@@ -108,6 +176,7 @@ class LuckyAgentApiConsoleEndpointsTest {
         assertEquals(105L, output.nextOffset)
         assertEquals(0, output.exitCode)
         val r2 = server.takeRequest()
+        assertEquals(origin.sessionId, r2.requestUrl?.queryParameter("session_id"))
         assertEquals("GET", r2.method)
         assertEquals("/api/v1/terminal/tasks/shell-1/output", r2.requestUrl?.encodedPath)
         assertEquals("100", r2.requestUrl?.queryParameter("offset"))
@@ -115,6 +184,7 @@ class LuckyAgentApiConsoleEndpointsTest {
 
         api.sendTerminalInput("shell-1", "y\n", eof = true, origin = origin).getOrThrow()
         val r3 = server.takeRequest()
+        assertEquals(origin.sessionId, r3.requestUrl?.queryParameter("session_id"))
         assertEquals("POST", r3.method)
         assertEquals("/api/v1/terminal/tasks/shell-1/input", r3.requestUrl?.encodedPath)
         val r3Body = r3.body.readUtf8()
@@ -123,6 +193,7 @@ class LuckyAgentApiConsoleEndpointsTest {
 
         api.killTerminalTask("shell-1", origin).getOrThrow()
         val r4 = server.takeRequest()
+        assertEquals(origin.sessionId, r4.requestUrl?.queryParameter("session_id"))
         assertEquals("POST", r4.method)
         assertEquals("/api/v1/terminal/tasks/shell-1/kill", r4.requestUrl?.encodedPath)
     }

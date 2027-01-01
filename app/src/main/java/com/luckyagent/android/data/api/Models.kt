@@ -162,6 +162,8 @@ data class ProviderMessage(
     @SerialName("blob_bytes") val blobBytes: Int? = null,
     /** Stable client id used to reconcile a local outbox bubble with server history. */
     @SerialName("client_message_id") val clientMessageId: String? = null,
+    val status: String? = null,
+    @SerialName("run_id") val runId: String? = null,
 )
 
 @Serializable
@@ -225,6 +227,9 @@ data class WsChatHandle(
     val sessionId: String,
     val requestId: String,
     val ownsLease: Boolean = true,
+    // A replayed handoff can have a different parent and server run ID.
+    val runId: String? = null,
+    internal val cursorKey: String = "",
 )
 
 @Serializable
@@ -658,10 +663,12 @@ data class ToolTraceRecord(
     val name: String = "",
     val arguments: String? = null,
     val result: String? = null,
-    val success: Boolean = true,
+    val success: Boolean? = null,
     val error: String? = null,
     @SerialName("duration_ms") val durationMs: Long? = null,
     val annotation: String? = null,
+    val status: String? = null,
+    @SerialName("run_id") val runId: String? = null,
 )
 
 @Serializable
@@ -783,6 +790,7 @@ data class TerminalTaskOutputResponse(
     val truncated: Boolean = false,
     val state: String = "",
     @SerialName("exit_code") val exitCode: Int? = null,
+    @SerialName("total_bytes") val totalBytes: Long? = null,
 )
 
 @Serializable

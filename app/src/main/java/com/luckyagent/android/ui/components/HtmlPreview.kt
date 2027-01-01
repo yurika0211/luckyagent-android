@@ -1,11 +1,12 @@
 package com.luckyagent.android.ui.components
 
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Build
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -28,11 +29,15 @@ import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.motionEventSpy
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -41,6 +46,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiHostRpcDispatcher
 import com.luckyagent.android.data.openui.parseWebWidgetAction
+import com.luckyagent.android.perf.PerfProbe
 import com.luckyagent.android.ui.theme.CloverLightColors
 import com.luckyagent.android.ui.theme.CloverTheme
 import com.luckyagent.android.ui.theme.DEFAULT_FONT_FAMILY
@@ -51,6 +57,7 @@ import com.luckyagent.android.ui.theme.FONT_FAMILY_WENKAI
 import com.luckyagent.android.ui.theme.ionPalette
 import com.luckyagent.android.ui.theme.normalizeFontFamily
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -72,6 +79,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal data class HtmlThemeTokens(
     val isDark: Boolean,
@@ -294,6 +303,11 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
             scheduleHeight();
             return true;
           };
+          window.__luckyRetireInvokes=function(){
+            Object.keys(pending).forEach(function(id){
+              window.__luckyOpenUiResolveInvoke(id,false,null,'卡片已离屏，操作结果请以当前状态为准');
+            });
+          };
           window.LuckyOpenUi={
             getTheme:function(){return theme?JSON.parse(JSON.stringify(theme)):{};},
             canSendAction:function(){
@@ -329,10 +343,13 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
               return null;
             },
             sendAction:function(action){
-              var json=typeof action==='string'?action:JSON.stringify(action==null?{}:action);
               try{
                 if(window.LuckyOpenUiBridge&&window.LuckyOpenUiBridge.sendAction){
-                  return Boolean(window.LuckyOpenUiBridge.sendAction(json));
+                  // Forward invalid/empty JSON to native validation for a visible error.
+                  // A string is still parsed as JSON there, never interpreted as an instruction.
+                  var json;
+                  try{json=typeof action==='string'?action:JSON.stringify(action);}catch(e){json='';}
+                  return Boolean(window.LuckyOpenUiBridge.sendAction(typeof json==='string'?json:''));
                 }
               }catch(e){}
               return false;
@@ -382,6 +399,12 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
               if(hasPatch){try{fn(lastPatch);}catch(e){}}
             }
           };
+          // Some already generated cards call this legacy bare identifier from onclick.
+          // Use exactly the namespaced path: no extra operation, permission or retry.
+          // Widget-defined handlers can still override it.
+          if(typeof window.sendAction==='undefined'){
+            window.sendAction=function(action){return window.LuckyOpenUi.sendAction(action);};
+          }
           function measureHeight(){
             var b=document.body;if(!b)return 0;
             var vh=window.innerHeight||0;
@@ -437,6 +460,9 @@ private fun openUiBridgeShimScript(themeTokens: HtmlThemeTokens?): String {
             if(typeof MutationObserver!=='undefined'){
               try{new MutationObserver(scheduleHeight).observe(document.body,{childList:true,subtree:true});}catch(e){}
             }
+            try{
+              if(document.fonts&&document.fonts.ready){document.fonts.ready.then(scheduleHeight);}
+            }catch(e){}
             scheduleHeight();
           }
           if(document.readyState==='loading'){
@@ -457,7 +483,7 @@ internal fun htmlPreviewDocument(
     allowExternalImages: Boolean = false,
     enableOpenUiBridge: Boolean = false,
 ): String {
-    val doc = Jsoup.parse(source)
+    val doc = PerfProbe.shared.measure("html.parse", inputUnits = source.length) { Jsoup.parse(source) }
     themeTokens?.let {
         doc.selectFirst("html")?.attr("data-theme", if (it.isDark) "dark" else "light")
     }
@@ -495,14 +521,16 @@ internal fun htmlPreviewDocument(
         val anchor = doc.head().selectFirst("base")
             ?: doc.head().selectFirst("meta[http-equiv=Content-Security-Policy]")
         val shim = doc.createElement("script").apply {
-            appendChild(DataNode(openUiBridgeShimScript(themeTokens)))
+            val pageState = if (inline) OPEN_UI_PAGE_STATE + "\n" else ""
+            appendChild(DataNode(pageState + openUiBridgeShimScript(themeTokens) + "\n" + OPEN_UI_DIFF_SCRIPT))
         }
         if (anchor != null) anchor.after(shim) else doc.head().prependChild(shim)
     }
     val inlineFit = if (inline) {
         // A page written for a full viewport (100vh + flex centering) would otherwise
         // become one screen tall and hide its controls under the message card.
-        "html,body{min-height:0!important;height:auto!important}" +
+        val overflowRule = if (enableOpenUiBridge) ";overflow-y:hidden!important" else ""
+        "html,body{min-height:0!important;height:auto!important$overflowRule}" +
             "body{display:block!important;padding-bottom:8px;box-sizing:border-box}" +
             "body *{min-height:0!important}"
     } else ""
@@ -523,10 +551,11 @@ internal fun htmlPreviewDocument(
     } else {
         ":where(code,pre,kbd,samp){font-family:var(--lucky-font-mono,ui-monospace,monospace)}"
     }
-    doc.head().appendElement("style").appendText(
+    val baseStyle = doc.head().appendElement("style").appendText(
         "${fontFaceCss}${themeCss}html,body{margin:0;background:transparent}html{overflow-wrap:anywhere}$bodyTextCss" +
             "img,video{max-width:100%;height:auto}pre{overflow:auto}$inlineFit$editorialBaseCss$monoBaseCss",
     )
+    if (enableOpenUiBridge) baseStyle.appendChild(DataNode(OPEN_UI_DIFF_CSS))
     return doc.outerHtml()
 }
 
@@ -590,6 +619,8 @@ internal class LuckyOpenUiBridge(
     private val postToMain: (Runnable) -> Boolean = { task -> Handler(Looper.getMainLooper()).post(task) },
     private val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
     private val resolveInvoke: (callId: String, result: Result<String>) -> Unit = { _, _ -> },
+    private val onInFlightCountChanged: (Int) -> Unit = {},
+    private val actionTimeoutMs: Long = 1_500,
 ) {
     private val dispatching = AtomicBoolean(false)
     private val inFlightInvokes = AtomicInteger(0)
@@ -609,6 +640,14 @@ internal class LuckyOpenUiBridge(
             if (!retired.get()) resolveInvoke(callId, result)
         }
         if (isMainThread()) deliver.run() else postToMain(deliver)
+    }
+
+    private fun notifyInFlightCount() {
+        if (retired.get()) return
+        val notify = Runnable {
+            if (!retired.get()) onInFlightCountChanged(inFlightInvokes.get().coerceAtLeast(0))
+        }
+        if (isMainThread()) notify.run() else postToMain(notify)
     }
 
     @JavascriptInterface
@@ -642,11 +681,16 @@ internal class LuckyOpenUiBridge(
             }
             if (inFlightInvokes.compareAndSet(current, current + 1)) break
         }
+        notifyInFlightCount()
         val settled = AtomicBoolean(false)
         val reply: (Result<String>) -> Unit = { result ->
             if (settled.compareAndSet(false, true)) {
-                inFlightInvokes.decrementAndGet()
-                deliverInvokeResult(cid, result)
+                inFlightInvokes.updateAndGet { (it - 1).coerceAtLeast(0) }
+                try {
+                    deliverInvokeResult(cid, result)
+                } finally {
+                    notifyInFlightCount()
+                }
             }
         }
         val dispatch = Runnable {
@@ -690,14 +734,21 @@ internal class LuckyOpenUiBridge(
         return writeState(text)
     }
 
+    private fun rejectAction(reason: String): Boolean {
+        val notify = Runnable { if (!retired.get()) onNotice(reason) }
+        if (!retired.get()) {
+            if (isMainThread()) notify.run() else postToMain(notify)
+        }
+        return false
+    }
+
     @JavascriptInterface
     fun sendAction(raw: String?): Boolean {
         if (!canSendAction()) {
-            val reason = blockReason()?.takeIf { it.isNotBlank() } ?: "当前不可提交"
-            postToMain { onNotice(reason) }
-            return false
+            return rejectAction(blockReason()?.takeIf { it.isNotBlank() } ?: "当前不可提交")
         }
-        val action = parseWebWidgetAction(raw.orEmpty(), treeId, nodeId) ?: return false
+        val action = parseWebWidgetAction(raw.orEmpty(), treeId, nodeId)
+            ?: return rejectAction("卡片操作格式无效，无法发送")
         if (!dispatching.compareAndSet(false, true)) return false
         if (isMainThread()) {
             return try {
@@ -708,20 +759,34 @@ internal class LuckyOpenUiBridge(
         }
         val latch = CountDownLatch(1)
         val result = AtomicBoolean(false)
-        val posted = postToMain {
+        // Exactly one side owns dispatching: a cancelled post or the main-thread handler.
+        val pending = AtomicBoolean(true)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(actionTimeoutMs)
+        val posted = postToMain dispatch@{
+            if (!pending.get()) return@dispatch
+            val allowed = canSendAction() && System.nanoTime() < deadline
+            if (!pending.compareAndSet(true, false)) return@dispatch
             try {
-                result.set(canSendAction() && onAction(action))
+                result.set(allowed && onAction(action))
             } finally {
                 dispatching.set(false)
                 latch.countDown()
             }
         }
-        if (!posted) {
+        val completed = posted && try {
+            latch.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (completed) return result.get()
+        if (pending.compareAndSet(true, false)) {
             dispatching.set(false)
             return false
         }
-        val completed = runCatching { latch.await(1500, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-        return completed && result.get()
+        // A handler already executing cannot be recalled. Report acceptance
+        // instead of inviting a second submission while its result is pending.
+        return latch.count != 0L || result.get()
     }
 }
 
@@ -741,7 +806,18 @@ internal data class OpenUiSandboxDialogConfig(
     val onInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
 )
 
+private data class InlinePolicy(
+    val baseUrl: String,
+    val authBaseUrl: String,
+    val headers: Map<String, String>,
+    val allowExternalImages: Boolean,
+    val theme: HtmlThemeTokens,
+)
+
 private data class SandboxWebTag(
+    val policy: InlinePolicy? = null,
+    val route: InlinePageBridge = InlinePageBridge(),
+    val awaitingInput: AtomicBoolean = AtomicBoolean(false),
     var document: String = "",
     var pageLoaded: Boolean = false,
     var lastDispatchedPatch: String? = null,
@@ -756,10 +832,36 @@ private data class SandboxWebTag(
     }
 }
 
+/** Locks a diagonal drag to its first axis outside Android's touch slop. */
+internal class InlineSandboxDrag(private val touchSlop: Float) {
+    private var downX = 0f
+    private var downY = 0f
+    private var horizontal: Boolean? = null
+
+    fun start(x: Float, y: Float) {
+        downX = x
+        downY = y
+        horizontal = null
+    }
+
+    fun isTap(x: Float, y: Float): Boolean =
+        horizontal == null && maxOf(abs(x - downX), abs(y - downY)) <= touchSlop
+
+    fun isHorizontal(x: Float, y: Float): Boolean {
+        if (horizontal == null) {
+            val dx = abs(x - downX)
+            val dy = abs(y - downY)
+            if (maxOf(dx, dy) > touchSlop) horizontal = dx > dy
+        }
+        return horizontal == true
+    }
+}
+
 private fun configureSandboxWebView(
     view: WebView,
     zoomable: Boolean,
     touchCaptured: AtomicBoolean? = null,
+    allowVerticalScroll: Boolean = true,
 ) {
     view.setBackgroundColor(0)
     view.settings.javaScriptEnabled = true
@@ -767,20 +869,38 @@ private fun configureSandboxWebView(
     view.settings.allowContentAccess = false
     view.settings.domStorageEnabled = false
     view.isNestedScrollingEnabled = false
-    val touchSlop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop
-    var downX = 0f
-    var downY = 0f
-    var pastSlop = false
-    view.setOnTouchListener { v, event ->
-        if (!zoomable) {
+    if (!allowVerticalScroll) {
+        view.isVerticalScrollBarEnabled = false
+        view.overScrollMode = android.view.View.OVER_SCROLL_NEVER
+    }
+    if (touchCaptured != null) {
+        view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> {
+                MotionEvent.ACTION_DOWN -> if (allowVerticalScroll) {
+                    // The fullscreen preview owns both axes, including nested DOM scrollers.
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    touchCaptured.set(false)
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
+    } else if (!zoomable) {
+        val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var pastSlop = false
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
                     downX = event.x
                     downY = event.y
                     pastSlop = false
                     v.parent?.requestDisallowInterceptTouchEvent(true)
                 }
-                android.view.MotionEvent.ACTION_MOVE -> {
+                MotionEvent.ACTION_MOVE -> {
                     val dx = event.x - downX
                     val dy = event.y - downY
                     if (!pastSlop) {
@@ -791,23 +911,20 @@ private fun configureSandboxWebView(
                             return@setOnTouchListener false
                         }
                     }
-                    val captured = touchCaptured?.get() == true
-                    val canScroll = if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                    val canScroll = if (abs(dx) > abs(dy)) {
                         v.canScrollHorizontally(if (dx > 0f) -1 else 1)
                     } else {
                         v.canScrollVertically(if (dy > 0f) -1 else 1)
                     }
-                    v.parent?.requestDisallowInterceptTouchEvent(captured || canScroll)
+                    v.parent?.requestDisallowInterceptTouchEvent(canScroll)
                 }
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     pastSlop = false
-                    touchCaptured?.set(false)
                     v.parent?.requestDisallowInterceptTouchEvent(false)
                 }
             }
+            false
         }
-        false
     }
     if (zoomable) {
         view.settings.setSupportZoom(true)
@@ -885,7 +1002,6 @@ private fun handleSandboxUrlOverride(
         external?.let { page ->
             val allowed = inAppBrowserUrl(page)
             if (allowed != null) chatLinkOpener?.invoke(allowed)
-            else runCatching { view.context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page))) }
         }
     }
     return true
@@ -914,6 +1030,7 @@ private suspend fun flushOpenUiWebViewState(view: WebView?) {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 internal fun OpenUiHtmlSandbox(
     treeId: String,
     nodeId: String,
@@ -933,6 +1050,7 @@ internal fun OpenUiHtmlSandbox(
     onStructuredAction: (OpenUiAction) -> Boolean,
     onNotice: (String) -> Unit,
     onOpenUiInvoke: ((op: String, paramsJson: String, reply: (Result<String>) -> Unit) -> Unit)? = null,
+    entry: OpenUiEntry? = null,
 ) {
     val colors = CloverTheme.colors
     if (source.isBlank()) {
@@ -940,24 +1058,39 @@ internal fun OpenUiHtmlSandbox(
         return
     }
     val appContext = LocalContext.current.applicationContext
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    var showFull by remember(treeId, nodeId) { mutableStateOf(false) }
-    var crashed by remember(treeId, nodeId) { mutableStateOf(false) }
-    var contentHeight by remember(treeId, nodeId) { mutableIntStateOf(0) }
-    val render = inlineHtmlShouldRender(source) && !crashed
-    val viewport = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
-    val height = if (!render) 56.dp else inlineHtmlCardHeight(contentHeight, viewport).dp
     val themeTokens = rememberHtmlThemeTokens()
-    val document = remember(source, baseUrl, themeTokens, allowExternalImages) {
-        htmlPreviewDocument(
+    val cacheKey = remember(
+        treeId,
+        nodeId,
+        source,
+        baseUrl,
+        themeTokens.normalizedFontFamily(),
+        configuration.screenWidthDp,
+        density.fontScale,
+    ) {
+        LazyUiHeightCache.openUiHtmlKey(
+            treeId = treeId,
+            nodeId = nodeId,
             source = source,
-            resourceBaseUrl = baseUrl,
-            inline = true,
-            themeTokens = themeTokens,
-            allowExternalImages = allowExternalImages,
-            enableOpenUiBridge = true,
+            baseUrl = baseUrl,
+            fontFamily = themeTokens.normalizedFontFamily(),
+            screenWidthDp = configuration.screenWidthDp,
+            fontScale = density.fontScale,
         )
     }
+    var showFull by remember(treeId, nodeId) { mutableStateOf(false) }
+    var crashed by remember(treeId, nodeId) { mutableStateOf(false) }
+    var heightState by remember(cacheKey) {
+        mutableStateOf(SandboxHeightState.initial(LazyUiHeightCache.get(cacheKey)?.roundToInt() ?: 0))
+    }
+    var settleEpoch by remember(cacheKey) { mutableIntStateOf(0) }
+    var inFlightInvokes by remember(cacheKey) { mutableIntStateOf(0) }
+    val render = inlineHtmlShouldRender(source) && !crashed
+    val viewport = configuration.screenHeightDp.toFloat()
+    val height = if (!render) 56.dp else openUiInlineHtmlHeight(heightState.heightDp, viewport).dp
     val patchJson = remember(dataPatch) { dataPatch?.toString() }
     val initialStateJson = remember(initialState) { initialState?.toString() }
     val loader = remember(headers, authBaseUrl) { HtmlResourceLoader(headers, authBaseUrl) }
@@ -975,21 +1108,53 @@ internal fun OpenUiHtmlSandbox(
     val currentOnAction by rememberUpdatedState(onStructuredAction)
     val currentOnNotice by rememberUpdatedState(onNotice)
     val currentOnInvoke by rememberUpdatedState(onOpenUiInvoke)
-    val currentOnHeight by rememberUpdatedState<(Int) -> Unit> { measured -> contentHeight = measured }
+    val currentOnHeight by rememberUpdatedState<(Int) -> Unit> { measured ->
+        val transition = heightState.onMeasured(measured)
+        heightState = transition.state
+        transition.persistHeightDp?.let { LazyUiHeightCache.put(cacheKey, it.toFloat()) }
+    }
+    val currentOnPageFinished by rememberUpdatedState {
+        heightState = heightState.onPageFinished()
+    }
+    val currentOnInFlightChanged by rememberUpdatedState<(Int) -> Unit> { count ->
+        inFlightInvokes = count.coerceAtLeast(0)
+    }
     val currentOnCrash by rememberUpdatedState { crashed = true }
 
     val touchCaptured = remember(treeId, nodeId) { AtomicBoolean(false) }
-    val heightBridge = remember(treeId, nodeId) {
-        HtmlHeightBridge { measured -> currentOnHeight(measured) }
-    }
     var webViewRef by remember(treeId, nodeId) { mutableStateOf<WebView?>(null) }
-    fun newDocumentBridge(view: WebView): LuckyOpenUiBridge {
+
+    val inlineDrag = remember(touchCaptured, density) {
+        InlineSandboxDrag(ViewConfiguration.get(appContext).scaledTouchSlop.toFloat())
+    }
+    val observeInlineTouch: (MotionEvent) -> Unit = remember(inlineDrag) {
+        { event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchCaptured.set(false)
+                    inlineDrag.start(event.rawX, event.rawY)
+                }
+                MotionEvent.ACTION_UP -> if (inlineDrag.isTap(event.rawX, event.rawY)) {
+                    (webViewRef?.tag as? SandboxWebTag)?.awaitingInput?.set(false)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    // Decide in Compose's Initial pass. The chat can otherwise claim the move
+                    // before AndroidView dispatches it. Chromium hit-tests its nested scrollers.
+                    val horizontal = inlineDrag.isHorizontal(event.rawX, event.rawY)
+                    webViewRef?.parent?.requestDisallowInterceptTouchEvent(horizontal || touchCaptured.get())
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun newDocumentBridge(view: WebView, tag: SandboxWebTag): LuckyOpenUiBridge {
         return LuckyOpenUiBridge(
             treeId = treeId,
             nodeId = nodeId,
             readState = { currentReadState(nodeId)?.takeIf { it.isNotBlank() } ?: currentInitialStateJson },
             writeState = { raw -> currentWriteState(nodeId, raw) },
-            canSendActionCheck = { currentCanSendAction },
+            canSendActionCheck = { currentCanSendAction && !tag.awaitingInput.get() },
             blockReason = { currentBlockReason },
             onAction = { action ->
                 val sent = currentOnAction(action)
@@ -1000,7 +1165,9 @@ internal fun OpenUiHtmlSandbox(
             touchCaptured = touchCaptured,
             onInvoke = { op, paramsJson, reply ->
                 val handler = currentOnInvoke
-                if (handler == null) {
+                if (tag.awaitingInput.get()) {
+                    reply(Result.failure(IllegalStateException("恢复页面不会自动执行操作")))
+                } else if (handler == null) {
                     reply(Result.failure(IllegalStateException("当前组件未启用宿主机调用")))
                 } else {
                     handler(op, paramsJson, reply)
@@ -1009,17 +1176,71 @@ internal fun OpenUiHtmlSandbox(
             resolveInvoke = { cid, result ->
                 view.evaluateJavascript(buildResolveInvokeJs(cid, result), null)
             },
+            onInFlightCountChanged = { count -> currentOnInFlightChanged(count) },
         )
     }
 
     val shouldMountWebView = render && !streaming && active && !showFull
-    var webViewMounted by remember(treeId, nodeId) { mutableStateOf(shouldMountWebView) }
-    LaunchedEffect(shouldMountWebView) {
+    // Retain a finished document across visibility changes, never across content or policy changes.
+    val policy = InlinePolicy(baseUrl, authBaseUrl, headers, allowExternalImages, themeTokens)
+    val prepared = remember(treeId, nodeId, source, policy, entry) {
+        val previous = entry?.parked?.tag as? SandboxWebTag
+        mutableStateOf(previous?.takeIf { it.policy == policy }?.document)
+    }
+    val document = prepared.value
+    var webViewMounted by remember(prepared) { mutableStateOf(shouldMountWebView && document != null) }
+    LaunchedEffect(shouldMountWebView, prepared) {
         if (shouldMountWebView) {
+            if (prepared.value == null) {
+                prepared.value = withContext(Dispatchers.Default) {
+                    htmlPreviewDocument(
+                        source = source,
+                        resourceBaseUrl = baseUrl,
+                        inline = true,
+                        themeTokens = themeTokens,
+                        allowExternalImages = allowExternalImages,
+                        enableOpenUiBridge = true,
+                    )
+                }
+            }
             webViewMounted = true
         } else if (webViewMounted) {
-            flushOpenUiWebViewState(webViewRef)
+            if (entry == null) flushOpenUiWebViewState(webViewRef)
             webViewMounted = false
+        }
+    }
+    LaunchedEffect(
+        cacheKey,
+        settleEpoch,
+        webViewMounted,
+        heightState.pageLoaded,
+        heightState.settled,
+        heightState.lockedFloorUntilSettled,
+        inFlightInvokes,
+    ) {
+        if (webViewMounted && heightState.lockedFloorUntilSettled && heightState.pageLoaded && !heightState.settled && inFlightInvokes == 0) {
+            delay(SANDBOX_SETTLE_GRACE_MS)
+            if (heightState.lockedFloorUntilSettled && !heightState.settled) {
+                val transition = heightState.onSettled()
+                heightState = transition.state
+                transition.persistHeightDp?.let { LazyUiHeightCache.put(cacheKey, it.toFloat()) }
+            }
+        }
+    }
+    LaunchedEffect(
+        cacheKey,
+        settleEpoch,
+        webViewMounted,
+        heightState.pageLoaded,
+        heightState.lockedFloorUntilSettled,
+    ) {
+        if (webViewMounted && heightState.lockedFloorUntilSettled && heightState.pageLoaded && !heightState.settled) {
+            delay(SANDBOX_SETTLE_MAX_WAIT_MS)
+            if (heightState.lockedFloorUntilSettled && !heightState.settled) {
+                val transition = heightState.onSettled()
+                heightState = transition.state
+                transition.persistHeightDp?.let { LazyUiHeightCache.put(cacheKey, it.toFloat()) }
+            }
         }
     }
 
@@ -1048,20 +1269,42 @@ internal fun OpenUiHtmlSandbox(
         ) {
             Text("互动内容生成中…", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
         }
-    } else if (!active && !webViewMounted) {
+    } else if (!active && (!webViewMounted || entry != null)) {
         Spacer(Modifier.fillMaxWidth().height(height))
-    } else if (webViewMounted) {
+    } else if (webViewMounted && document != null && !showFull) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(height),
         ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
+            OpenUiPageHost(
+                modifier = Modifier.fillMaxSize().motionEventSpy(observeInlineTouch),
                 factory = { context ->
-                    WebView(context).apply {
-                        configureSandboxWebView(this, zoomable = false, touchCaptured = touchCaptured)
-                        addJavascriptInterface(heightBridge, "LuckyHtmlBridge")
+                    val cached = entry?.session?.take(entry)
+                    val reuse = cached != null && (cached.tag as? SandboxWebTag)?.policy == policy
+                    if (!reuse) cached?.destroy()
+                    val page = if (reuse) {
+                        checkNotNull(cached)
+                    } else {
+                        entry?.let { it.session.createPage(context) } ?: WebView(context)
+                    }
+                    val tag = (page.tag as? SandboxWebTag) ?: SandboxWebTag(policy).also {
+                        page.tag = it
+                        it.awaitingInput.set(entry != null && !entry.session.firstLoad(entry.address))
+                        val route = it.route
+                        page.addJavascriptInterface(HtmlHeightBridge { px -> route.height?.invoke(px) }, "LuckyHtmlBridge")
+                        page.addJavascriptInterface(it.route, "LuckyOpenUiBridge")
+                    }
+                    if (reuse) tag.route.reattach()
+                    tag.route.height = { px -> currentOnHeight(px) }
+                    tag.route.current = newDocumentBridge(page, tag)
+                    page.apply {
+                        configureSandboxWebView(
+                            this,
+                            zoomable = false,
+                            touchCaptured = touchCaptured,
+                            allowVerticalScroll = false,
+                        )
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                                 interceptSandboxResource(
@@ -1076,51 +1319,69 @@ internal fun OpenUiHtmlSandbox(
                                 handleSandboxUrlOverride(view, request, currentBase)
 
                             override fun onPageFinished(view: WebView, url: String) {
-                                val tag = view.tag as? SandboxWebTag
-                                if (tag != null) {
+                                if (!tag.pageLoaded) {
                                     tag.pageLoaded = true
                                     dispatchOpenUiPatch(view, tag, currentPatchJson)
+                                    entry?.restore(view, currentPatchJson)
+                                    entry?.loaded = true
+                                    currentOnPageFinished()
                                 }
                             }
 
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-                                view.stopLoading()
+                                tag.pageLoaded = false
                                 currentOnCrash()
                                 return true
                             }
                         }
                         webViewRef = this
+                        onResume()
+                        if (reuse) {
+                            evaluateJavascript("window.__luckyResume && window.__luckyResume()", null)
+                            currentOnPageFinished()
+                        }
                     }
                 },
                 update = { view ->
-                    webViewRef = view
-                    view.onResume()
-                    view.visibility = android.view.View.VISIBLE
-                    val tag = (view.tag as? SandboxWebTag) ?: SandboxWebTag().also { view.tag = it }
-                    val pendingPatch = currentPatchJson
+                    val tag = view.tag as SandboxWebTag
                     if (tag.document != document) {
-                        tag.bind(view, newDocumentBridge(view))
+                        touchCaptured.set(false)
                         tag.document = document
                         tag.pageLoaded = false
                         tag.lastDispatchedPatch = null
+                        heightState = heightState.onDocumentLoadStart()
+                        inFlightInvokes = 0
+                        settleEpoch += 1
                         view.loadDataWithBaseURL(HTML_PREVIEW_ORIGIN, document, "text/html", null, null)
                     } else {
-                        dispatchOpenUiPatch(view, tag, pendingPatch)
+                        dispatchOpenUiPatch(view, tag, currentPatchJson)
                     }
                 },
                 onRelease = { view ->
-                    (view.tag as? SandboxWebTag)?.bridge?.invalidateDocument()
+                    val tag = view.tag as SandboxWebTag
+                    tag.route.detach()
+                    tag.awaitingInput.set(true)
+                    touchCaptured.set(false)
+                    currentOnInFlightChanged(0)
                     if (webViewRef === view) webViewRef = null
-                    view.stopLoading()
                     view.onPause()
-                    view.destroy()
+                    if (entry != null && tag.pageLoaded && !showFull && !crashed) {
+                        view.setOnTouchListener(null)
+                        view.webViewClient = ParkedPageClient(entry)
+                        entry.capture(view, tag.lastDispatchedPatch, tag.route)
+                        entry.session.park(entry, view)
+                    } else {
+                        view.stopLoading()
+                        view.destroy()
+                    }
                 },
             )
             HtmlFullscreenPillButton(
                 onClick = {
                     scope.launch {
                         flushOpenUiWebViewState(webViewRef)
+                        entry?.snapshot = null
                         showFull = true
                     }
                 },
@@ -1174,6 +1435,16 @@ internal fun inlineHtmlCardScrolls(measuredPx: Int, viewportDp: Float): Boolean 
     return measuredPx.toFloat() > inlineHtmlCardHeight(measuredPx, viewportDp) + 1f
 }
 
+internal const val OPENUI_INLINE_MAX_HEIGHT_DP = 4096f
+
+internal fun openUiInlineHtmlHeight(
+    measuredPx: Int,
+    @Suppress("UNUSED_PARAMETER") viewportDp: Float,
+): Float {
+    if (measuredPx <= 0) return 48f
+    return measuredPx.toFloat().coerceIn(24f, OPENUI_INLINE_MAX_HEIGHT_DP)
+}
+
 /** Heavy pages stay as source until the user asks. A light page can render inline. */
 internal const val INLINE_HTML_ACTIVE_LIMIT = 48_000
 
@@ -1190,11 +1461,23 @@ internal const val HTML_RENDER_CRASH_MESSAGE = "这段 HTML 把预览进程打�
  */
 @Composable
 internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<String, String>) {
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val cacheKey = remember(source, baseUrl, configuration.screenWidthDp, density.fontScale) {
+        LazyUiHeightCache.inlineHtmlKey(
+            source = source,
+            baseUrl = baseUrl,
+            screenWidthDp = configuration.screenWidthDp,
+            fontScale = density.fontScale,
+        )
+    }
     var show by remember(source) { mutableStateOf(false) }
     var crashed by remember(source) { mutableStateOf(false) }
-    var contentHeight by remember(source) { mutableIntStateOf(0) }
+    var contentHeight by remember(cacheKey) {
+        mutableIntStateOf(LazyUiHeightCache.get(cacheKey)?.roundToInt() ?: 0)
+    }
     val render = inlineHtmlShouldRender(source) && !crashed
-    val viewport = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
+    val viewport = configuration.screenHeightDp.toFloat()
     // JS offsetHeight is a CSS pixel. With width=device-width that matches 1 dp, so do not divide by density again.
     val height = if (!render) {
         96.dp
@@ -1224,7 +1507,12 @@ internal fun InlineHtmlPreview(source: String, baseUrl: String, headers: Map<Str
                 modifier = Modifier.fillMaxSize(),
                 visible = true,
                 zoomable = false,
-                onContentHeight = { contentHeight = it },
+                onContentHeight = { measured ->
+                    contentHeight = measured
+                    if (measured > 0) {
+                        LazyUiHeightCache.put(cacheKey, measured.toFloat())
+                    }
+                },
                 onRenderCrashed = { crashed = true },
             )
         } else {

@@ -54,11 +54,14 @@ data class ClientSettings(
     val notifyOnBackground: Boolean = true,
     /** Off: only finished, failed, or blocked work alerts. On: progress updates a quiet notice. */
     val notifyOnProgress: Boolean = false,
+    val mainReturnMode: String = "quiet",
+    val mainReturnLowFrequency: Boolean = false,
     /** Opt-in local performance capture and periodic upload. */
     val performanceDiagnosticsEnabled: Boolean = false,
     /** Restrict performance diagnostic uploads to unmetered networks. */
     val performanceDiagnosticsWifiOnly: Boolean = false,
     val chatBackgroundFile: String = "",
+    val chatBackgroundPreset: String = "",
     val chatBackgroundDim: Int = 12,
     val chatBackgroundVersion: Long = 0L,
     val avatarFile: String = "",
@@ -92,9 +95,8 @@ data class ClientSettings(
 )
 
 /** Session IDs only identify a draft within one connection. Never adopt unowned legacy drafts. */
-internal fun sessionDraftStorageKey(settings: ClientSettings, trial: Boolean): String {
+internal fun sessionDraftStorageKey(settings: ClientSettings): String {
     val legacy = "session_drafts"
-    if (!trial) return legacy
     val fields = if (settings.connectionMode == "standalone") {
         listOf(settings.connectionMode, settings.standaloneApiBase, settings.standaloneApiKey)
     } else {
@@ -214,9 +216,14 @@ class SettingsRepository internal constructor(
             notifyOnSubagent = values.boolean(KEY_NOTIFY_ON_SUBAGENT, true),
             notifyOnBackground = values.boolean(KEY_NOTIFY_ON_BACKGROUND, true),
             notifyOnProgress = values.boolean(KEY_NOTIFY_ON_PROGRESS, false),
+            mainReturnMode = values.string(KEY_MAIN_RETURN_MODE)?.takeIf {
+                it == "quiet" || it == "brief" || it == "off"
+            } ?: "quiet",
+            mainReturnLowFrequency = values.boolean(KEY_MAIN_RETURN_LOW_FREQUENCY, false),
             performanceDiagnosticsEnabled = values.boolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, false),
             performanceDiagnosticsWifiOnly = values.boolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, false),
             chatBackgroundFile = values.string(KEY_CHAT_BACKGROUND).orEmpty(),
+            chatBackgroundPreset = values.string(KEY_CHAT_BACKGROUND_PRESET).orEmpty(),
             chatBackgroundDim = values.int(KEY_CHAT_BACKGROUND_DIM, 12).coerceIn(0, 70),
             chatBackgroundVersion = values[KEY_CHAT_BACKGROUND_VERSION] as? Long ?: 0L,
             avatarFile = values.string(KEY_AVATAR).orEmpty(),
@@ -314,9 +321,12 @@ class SettingsRepository internal constructor(
         if (force || next.notifyOnSubagent != previous.notifyOnSubagent) putBoolean(KEY_NOTIFY_ON_SUBAGENT, next.notifyOnSubagent)
         if (force || next.notifyOnBackground != previous.notifyOnBackground) putBoolean(KEY_NOTIFY_ON_BACKGROUND, next.notifyOnBackground)
         if (force || next.notifyOnProgress != previous.notifyOnProgress) putBoolean(KEY_NOTIFY_ON_PROGRESS, next.notifyOnProgress)
+        if (force || next.mainReturnMode != previous.mainReturnMode) putString(KEY_MAIN_RETURN_MODE, next.mainReturnMode)
+        if (force || next.mainReturnLowFrequency != previous.mainReturnLowFrequency) putBoolean(KEY_MAIN_RETURN_LOW_FREQUENCY, next.mainReturnLowFrequency)
         if (force || next.performanceDiagnosticsEnabled != previous.performanceDiagnosticsEnabled) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_ENABLED, next.performanceDiagnosticsEnabled)
         if (force || next.performanceDiagnosticsWifiOnly != previous.performanceDiagnosticsWifiOnly) putBoolean(KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY, next.performanceDiagnosticsWifiOnly)
         if (force || next.chatBackgroundFile != previous.chatBackgroundFile) putString(KEY_CHAT_BACKGROUND, next.chatBackgroundFile)
+        if (force || next.chatBackgroundPreset != previous.chatBackgroundPreset) putString(KEY_CHAT_BACKGROUND_PRESET, next.chatBackgroundPreset)
         if (force || next.chatBackgroundDim != previous.chatBackgroundDim) putInt(KEY_CHAT_BACKGROUND_DIM, next.chatBackgroundDim.coerceIn(0, 70))
         if (force || next.chatBackgroundVersion != previous.chatBackgroundVersion) putLong(KEY_CHAT_BACKGROUND_VERSION, next.chatBackgroundVersion)
         if (force || next.avatarFile != previous.avatarFile) putString(KEY_AVATAR, next.avatarFile)
@@ -442,15 +452,15 @@ class SettingsRepository internal constructor(
         }
     }
 
-    fun sessionDraft(sessionId: String): SessionDraft? = synchronized(stateLock) {
+    fun sessionDraft(sessionId: String, settings: ClientSettings = snapshot()): SessionDraft? = synchronized(stateLock) {
         if (sessionId.isBlank()) return@synchronized null
-        val storageKey = sessionDraftStorageKey(snapshot(), BuildConfig.FLUTTER_TASK_DETAIL)
+        val storageKey = sessionDraftStorageKey(settings)
         localState.drafts[storageKey]?.get(sessionId)
     }
 
     fun saveSessionDraft(draft: SessionDraft, settings: ClientSettings = snapshot()) {
         if (draft.sessionId.isBlank()) return
-        val storageKey = sessionDraftStorageKey(settings, BuildConfig.FLUTTER_TASK_DETAIL)
+        val storageKey = sessionDraftStorageKey(settings)
         editLocalState { state, changes ->
             val drafts = state.drafts.getOrPut(storageKey) { mutableMapOf() }
             val changed = if (draft.isEmpty()) {
@@ -509,8 +519,7 @@ class SettingsRepository internal constructor(
     private fun readLocalState(values: Map<String, *>): LocalState = LocalState().apply {
         scrollAnchors.putAll(decodeScrollMap(values.string(KEY_SCROLL_ANCHORS)))
         values.forEach { (key, value) ->
-            val ownsNamespace = if (BuildConfig.FLUTTER_TASK_DETAIL) key.startsWith(KEY_SESSION_DRAFTS + "_v2_")
-                else key == KEY_SESSION_DRAFTS
+            val ownsNamespace = key.startsWith(KEY_SESSION_DRAFTS + "_v2_")
             if (ownsNamespace && value is String) {
                 val decoded = runCatching { json.decodeFromString<Map<String, SessionDraft>>(value) }
                     .getOrDefault(emptyMap())
@@ -660,9 +669,12 @@ class SettingsRepository internal constructor(
         private const val KEY_NOTIFY_ON_SUBAGENT = "notify_on_subagent"
         private const val KEY_NOTIFY_ON_BACKGROUND = "notify_on_background"
         private const val KEY_NOTIFY_ON_PROGRESS = "notify_on_progress"
+        private const val KEY_MAIN_RETURN_MODE = "main_return_mode"
+        private const val KEY_MAIN_RETURN_LOW_FREQUENCY = "main_return_low_frequency"
         private const val KEY_PERFORMANCE_DIAGNOSTICS_ENABLED = "performance_diagnostics_enabled"
         private const val KEY_PERFORMANCE_DIAGNOSTICS_WIFI_ONLY = "performance_diagnostics_wifi_only"
         private const val KEY_CHAT_BACKGROUND = "chat_background_file"
+        private const val KEY_CHAT_BACKGROUND_PRESET = "chat_background_preset"
         private const val KEY_CHAT_BACKGROUND_DIM = "chat_background_dim"
         private const val KEY_CHAT_BACKGROUND_VERSION = "chat_background_version"
         private const val KEY_AVATAR = "avatar_file"

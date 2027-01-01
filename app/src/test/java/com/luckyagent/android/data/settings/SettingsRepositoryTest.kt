@@ -35,6 +35,23 @@ class SettingsRepositoryTest {
     }
 
     @Test
+    fun returningToConnectionRestoresOnlyItsOwnDraftAndMedia() = runBlocking {
+        val prefs = RecordingPreferences()
+        val repo = SettingsRepository({ prefs }, scope, writeDelayMs = 0)
+        withTimeout(5_000) { repo.awaitReady() }
+        repo.update { it.copy(apiBase = "https://a.test", apiKey = "a") }
+        val a = repo.snapshot()
+        val draft = SessionDraft(a.sessionId, "A", quoteMessageId = "q",
+            media = listOf(DraftMedia("content://a", "a.png", "image/png", fileUrl = "/a", type = "image")))
+        repo.saveSessionDraft(draft)
+        repo.update { it.copy(apiBase = "https://b.test", apiKey = "b") }
+        assertNull(repo.sessionDraft(a.sessionId))
+        repo.saveSessionDraft(SessionDraft(a.sessionId, "B"))
+        repo.update { a }
+        assertEquals(draft, repo.sessionDraft(a.sessionId))
+    }
+
+    @Test
     fun mergesEarlyEditsWithEncryptedLegacyRecords() = runBlocking {
         val opened = CountDownLatch(1)
         val releaseOpen = CountDownLatch(1)
@@ -60,6 +77,7 @@ class SettingsRepositoryTest {
             assertTrue(opened.await(5, TimeUnit.SECONDS))
             assertFalse(repository.ready.value)
             repository.update { it.copy(sessionId = "new") }
+            val earlyKey = sessionDraftStorageKey(repository.snapshot())
             repository.saveSessionDraft(SessionDraft("removed"))
             repository.saveSessionDraft(SessionDraft("new", "new draft"))
             repository.saveScrollAnchor("new", ScrollAnchor(index = 6, offset = -4, followLatest = false))
@@ -76,7 +94,8 @@ class SettingsRepositoryTest {
             assertEquals(4 to 18, repository.scrollAnchor("kept"))
             assertEquals(6 to 0, repository.scrollAnchor("new"))
             assertFalse(repository.scrollAnchorRecord("new")!!.followLatest)
-            assertEquals(kept, repository.sessionDraft("kept"))
+            assertNull(repository.sessionDraft("kept"))
+            assertNull(repository.sessionDraft("new"))
             assertNull(repository.sessionDraft("removed"))
             assertEquals("old-message", repository.readCursor("kept")?.messageId)
             assertEquals("new-message", repository.readCursor("new")?.messageId)
@@ -84,7 +103,9 @@ class SettingsRepositoryTest {
             assertEquals(setOf("kept\u001fold-bubble", "new\u001fnew-bubble"), repository.hiddenMessageIds())
 
             val saved = prefs.nextCommit()
-            assertEquals(mapOf("kept" to kept, "new" to SessionDraft("new", "new draft")),
+            assertEquals(mapOf("new" to SessionDraft("new", "new draft")),
+                json.decodeFromString<Map<String, SessionDraft>>(saved.getValue(earlyKey) as String))
+            assertEquals(mapOf("kept" to kept, "removed" to removed),
                 json.decodeFromString<Map<String, SessionDraft>>(saved.getValue("session_drafts") as String))
             assertEquals(4, json.decodeFromString<Map<String, ScrollAnchor>>(saved.getValue("scroll_anchors") as String).getValue("kept").index)
             assertEquals("old-event", saved["event_cursor_v2_kept"])
@@ -176,7 +197,7 @@ class SettingsRepositoryTest {
         assertFalse(repository.ready.value)
     }
 
-    private class RecordingPreferences(
+    internal class RecordingPreferences(
         private var values: Map<String, Any> = emptyMap(),
         private val beforeCommit: (Int) -> Boolean = { true },
     ) : SharedPreferences {

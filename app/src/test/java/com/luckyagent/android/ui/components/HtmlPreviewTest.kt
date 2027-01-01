@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.components
 
+import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.R
 import com.luckyagent.android.ui.theme.FONT_FAMILY_MONO
 import com.luckyagent.android.ui.theme.FONT_FAMILY_SANS
@@ -26,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -345,7 +347,9 @@ class HtmlPreviewTest {
         val scripts = doc.select("script")
         assertTrue(scripts.first()!!.data().contains("window.LuckyOpenUi"))
         assertTrue(scripts.first()!!.data().contains("ResizeObserver"))
-        assertTrue(doc.select("style").last()!!.data().contains("--lucky-accent:#9FCE53"))
+        val styles = doc.select("style").last()!!.data()
+        assertTrue(styles.contains("--lucky-accent:#9FCE53"))
+        assertTrue(styles.contains(OPEN_UI_DIFF_CSS.trim()))
 
         // Even when author places <script> before <meta name="viewport"> in <head>, shim comes first.
         val headOrderSource = "<html><head><script>window.early=window.LuckyOpenUi.getTheme()</script><meta name='viewport' content='width=device-width'></head><body><p>ok</p></body></html>"
@@ -493,6 +497,10 @@ class HtmlPreviewTest {
 
         val shim = doc.head().selectFirst("script")!!.data()
         assertTrue(shim.contains("canSendAction"))
+        assertTrue(shim.contains("if(typeof window.sendAction==='undefined')"))
+        assertTrue(shim.contains("return window.LuckyOpenUi.sendAction(action);"))
+        val plainPreview = Jsoup.parse(htmlPreviewDocument(source, "", inline = true, enableOpenUiBridge = false))
+        assertFalse(plainPreview.select("script").any { it.data().contains("window.sendAction=function") })
         assertTrue(shim.contains("cloneJson"))
         assertTrue(shim.contains("__luckyOpenUiFlushState"))
         assertTrue(shim.contains("setTouchCapture"))
@@ -502,6 +510,98 @@ class HtmlPreviewTest {
         assertFalse(shim.contains("attributes:true"))
         assertFalse(shim.contains("characterData:true"))
         assertFalse(shim.contains("bottom+8"))
+    }
+
+    @Test fun malformedWidgetActionsAreRejectedWithVisibleFeedbackAndNeverDispatched() {
+        val notices = mutableListOf<String>()
+        val actions = mutableListOf<OpenUiAction>()
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t", nodeId = "widget", readState = { null }, writeState = { true },
+            canSendActionCheck = { true }, isMainThread = { true },
+            onNotice = { notices += it }, onAction = { actions += it; true },
+        )
+        for (invalid in listOf(null, "", "arbitrary free text", "[]")) {
+            assertFalse(bridge.sendAction(invalid))
+        }
+        assertEquals(4, notices.size)
+        assertTrue(notices.all { it.contains("格式无效") })
+        assertTrue(actions.isEmpty())
+        assertTrue(bridge.sendAction("""{"widget_id":"widget","action_id":"choose","label":"Synthetic"}"""))
+        assertEquals("choose", actions.single().actionId)
+        assertEquals("Synthetic", actions.single().values["label"])
+    }
+
+    @Test fun expiredActionCannotRunWhenMainResumesOrDuplicateARetry() {
+        val jobs = ArrayDeque<Runnable>()
+        var actions = 0
+        var main = false
+        val raw = """{"operation":"step"}"""
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+            canSendActionCheck = { true }, onAction = { actions++; true },
+            isMainThread = { main }, postToMain = { jobs.addLast(it); true },
+            actionTimeoutMs = 0,
+        )
+        assertFalse(bridge.sendAction(raw))
+        assertEquals(1, jobs.size)
+        main = true
+        assertTrue(bridge.sendAction(raw))
+        jobs.removeFirst().run()
+        assertEquals(1, actions)
+    }
+
+    @Test fun interruptedWaitCannotInviteARetryOfAnAlreadyStartedAction() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val raw = """{"operation":"step"}"""
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+                canSendActionCheck = { true }, isMainThread = { false },
+                onAction = {
+                    calls.incrementAndGet()
+                    started.countDown()
+                    release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                },
+                postToMain = { task ->
+                    worker.execute(task)
+                    check(started.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                    Thread.currentThread().interrupt()
+                    true
+                },
+            )
+            assertTrue(bridge.sendAction(raw))
+            assertTrue(Thread.interrupted())
+            assertFalse(bridge.sendAction(raw))
+            release.countDown()
+            worker.submit {}.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(1, calls.get())
+        } finally {
+            Thread.interrupted()
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun queuedActionRechecksPermissionAndDocumentBeforeDispatch() {
+        var calls = 0
+        lateinit var bridge: LuckyOpenUiBridge
+        for (retire in listOf(false, true)) {
+            var allowed = true
+            bridge = LuckyOpenUiBridge(
+                treeId = "t", nodeId = "w", readState = { null }, writeState = { true },
+                canSendActionCheck = { allowed }, onAction = { calls++; true },
+                isMainThread = { false }, postToMain = { task ->
+                    if (retire) bridge.invalidateDocument() else allowed = false
+                    task.run()
+                    true
+                },
+            )
+            assertFalse(bridge.sendAction("""{"operation":"step"}"""))
+        }
+        assertEquals(0, calls)
     }
 
     @Test fun luckyOpenUiBridgeSyncsSendActionResultEnforcesUtf8CapAndReportsBlockReason() {
@@ -910,5 +1010,248 @@ class HtmlPreviewTest {
         assertFalse(monoStyle.contains("@font-face"))
         val expectedMonoStack = "ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace"
         assertTrue(monoStyle.contains("--lucky-font-body:$expectedMonoStack;"))
+    }
+
+    @Test fun openUiBridgeShimReMeasuresAfterFontsReadyWithoutRelaxingCsp() {
+        val html = htmlPreviewDocument(
+            source = "<p>hello</p>",
+            resourceBaseUrl = "",
+            inline = true,
+            themeTokens = sampleThemeTokens(FONT_FAMILY_WENKAI),
+            enableOpenUiBridge = true,
+        )
+        val doc = Jsoup.parse(html)
+        val csp = doc.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("default-src 'none'"))
+        assertTrue(csp.contains("font-src 'self' data:"))
+
+        val shim = doc.head().selectFirst("script")!!.data()
+        assertTrue(shim.contains("if(document.fonts&&document.fonts.ready){document.fonts.ready.then(scheduleHeight);}"))
+    }
+
+    @Test fun luckyOpenUiBridgeReportsInFlightCountOnSuccessFailureAndIgnoresAfterRetirement() {
+        val counts = mutableListOf<Int>()
+        val results = mutableListOf<Pair<String, Result<String>>>()
+        val pending = mutableMapOf<String, (Result<String>) -> Unit>()
+        var nextKey = 0
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            isMainThread = { true },
+            postToMain = { task ->
+                task.run()
+                true
+            },
+            onInvoke = { _, _, reply ->
+                pending["req_${++nextKey}"] = reply
+            },
+            resolveInvoke = { callId, result ->
+                results += callId to result
+            },
+            onInFlightCountChanged = { count ->
+                counts += count
+            },
+        )
+
+        // Synchronous validation error before incrementing does not emit count changes.
+        bridge.invoke("bad_op", "   ", "{}")
+        assertTrue(counts.isEmpty())
+        assertEquals(1, results.size)
+        assertTrue(results.single().second.isFailure)
+        results.clear()
+
+        // Success reply: 1 -> 0
+        bridge.invoke("c1", "models.list", "{}")
+        assertEquals(listOf(1), counts)
+        pending.remove("req_1")!!.invoke(Result.success("""{"ok":true}"""))
+        assertEquals(listOf(1, 0), counts)
+        assertEquals("c1", results.single().first)
+        assertTrue(results.single().second.isSuccess)
+
+        // Duplicate reply does not emit another count or go negative.
+        bridge.invoke("c2", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1), counts)
+        val failReply = pending.remove("req_2")!!
+        failReply(Result.failure(IllegalStateException("boom")))
+        failReply(Result.failure(IllegalStateException("duplicate")))
+        assertEquals(listOf(1, 0, 1, 0), counts)
+        assertEquals("c2", results.last().first)
+        assertTrue(results.last().second.isFailure)
+
+        // Retirement suppresses any subsequent notifications and resolves.
+        bridge.invoke("c3", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1, 0, 1), counts)
+        val retiredReply = pending.remove("req_3")!!
+        bridge.invalidateDocument()
+        retiredReply(Result.success("""{"late":true}"""))
+        bridge.invoke("c4", "models.list", "{}")
+        assertEquals(listOf(1, 0, 1, 0, 1), counts)
+        assertEquals(2, results.size)
+    }
+
+    @Test fun luckyOpenUiBridgeDispatchesInFlightCountOnMainThreadAndCleansUpWhenPostFails() {
+        val counts = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val pendingReplies = java.util.concurrent.CopyOnWriteArrayList<(Result<String>) -> Unit>()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val bridge = LuckyOpenUiBridge(
+                treeId = "t1",
+                nodeId = "w1",
+                readState = { null },
+                writeState = { true },
+                canSendActionCheck = { true },
+                onAction = { true },
+                isMainThread = { false },
+                postToMain = { task ->
+                    worker.execute(task)
+                    true
+                },
+                onInvoke = { _, _, reply ->
+                    pendingReplies += reply
+                },
+                onInFlightCountChanged = { count ->
+                    counts += count
+                },
+            )
+            bridge.invoke("async_1", "models.list", "{}")
+            val waitStart = System.currentTimeMillis() + 2_000
+            while (pendingReplies.isEmpty() && System.currentTimeMillis() < waitStart) {
+                Thread.sleep(10)
+            }
+            assertEquals(1, pendingReplies.size)
+            assertEquals(listOf(1), counts.toList())
+
+            pendingReplies.removeAt(0)(Result.success("{}"))
+            val waitEnd = System.currentTimeMillis() + 2_000
+            while (counts.size < 2 && System.currentTimeMillis() < waitEnd) {
+                Thread.sleep(10)
+            }
+            assertEquals(listOf(1, 0), counts.toList())
+        } finally {
+            worker.shutdownNow()
+        }
+
+        // If postToMain rejects dispatch, inFlightInvokes decrements cleanly back to 0.
+        val failCounts = mutableListOf<Int>()
+        var dispatchAttempts = 0
+        val failingBridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            isMainThread = { false },
+            postToMain = { task ->
+                dispatchAttempts += 1
+                // Let notify run, reject the dispatch task, then let reply notify run.
+                if (dispatchAttempts == 2) {
+                    false
+                } else {
+                    task.run()
+                    true
+                }
+            },
+            onInvoke = { _, _, _ -> fail("handler must not run when dispatch post fails") },
+            onInFlightCountChanged = { failCounts += it },
+        )
+        failingBridge.invoke("fail_post", "models.list", "{}")
+        assertEquals(listOf(1, 0), failCounts)
+    }
+
+    @Test fun openUiInlineHtmlHeightExpandsPastViewportCapUpToSafetyLimit() {
+        val viewport = 800f
+        assertEquals(48f, openUiInlineHtmlHeight(0, viewport), 0.01f)
+        assertEquals(48f, openUiInlineHtmlHeight(-12, viewport), 0.01f)
+        assertEquals(24f, openUiInlineHtmlHeight(10, viewport), 0.01f)
+
+        // Expands past the 72% viewport cap used by plain InlineHtmlPreview
+        val tallMeasured = 1200
+        assertEquals(viewport * 0.72f, inlineHtmlCardHeight(tallMeasured, viewport), 0.01f)
+        assertEquals(1200f, openUiInlineHtmlHeight(tallMeasured, viewport), 0.01f)
+
+        // Coerced at OPENUI_INLINE_MAX_HEIGHT_DP safety limit
+        assertEquals(4096f, OPENUI_INLINE_MAX_HEIGHT_DP, 0.01f)
+        assertEquals(OPENUI_INLINE_MAX_HEIGHT_DP, openUiInlineHtmlHeight(8000, viewport), 0.01f)
+    }
+
+    @Test fun openUiInlineDocumentHidesRootVerticalOverflowWhileFullscreenAndPlainInlineKeepScroll() {
+        val source = "<p>widget</p>"
+
+        val openUiInline = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = true,
+                enableOpenUiBridge = true,
+            ),
+        )
+        val openUiInlineStyle = openUiInline.select("style").last()!!.data()
+        assertTrue(openUiInlineStyle.contains("html,body{min-height:0!important;height:auto!important;overflow-y:hidden!important}"))
+        val csp = openUiInline.selectFirst("meta[http-equiv=Content-Security-Policy]")!!.attr("content")
+        assertTrue(csp.contains("connect-src 'none'"))
+
+        val plainInline = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = true,
+                enableOpenUiBridge = false,
+            ),
+        )
+        val plainInlineStyle = plainInline.select("style").last()!!.data()
+        assertTrue(plainInlineStyle.contains("html,body{min-height:0!important;height:auto!important}"))
+        assertFalse(plainInlineStyle.contains("overflow-y:hidden!important"))
+
+        val openUiFullscreen = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = false,
+                enableOpenUiBridge = true,
+            ),
+        )
+        val openUiFullscreenStyle = openUiFullscreen.select("style").last()!!.data()
+        assertFalse(openUiFullscreenStyle.contains("overflow-y:hidden!important"))
+        assertFalse(openUiFullscreenStyle.contains("height:auto!important"))
+
+        val plainFullscreen = Jsoup.parse(
+            htmlPreviewDocument(
+                source = source,
+                resourceBaseUrl = "",
+                inline = false,
+                enableOpenUiBridge = false,
+            ),
+        )
+        assertFalse(plainFullscreen.select("style").last()!!.data().contains("overflow-y:hidden!important"))
+    }
+
+    @Test fun luckyOpenUiBridgeTouchCaptureUpdatesFlagSynchronouslyAndIgnoresRetiredDocument() {
+        val flag = AtomicBoolean(false)
+        val bridge = LuckyOpenUiBridge(
+            treeId = "t1",
+            nodeId = "w1",
+            readState = { null },
+            writeState = { true },
+            canSendActionCheck = { true },
+            onAction = { true },
+            touchCaptured = flag,
+            isMainThread = { false },
+            postToMain = { error("Touch capture must be available before the next native input event") },
+        )
+
+        bridge.setTouchCapture(true)
+        assertTrue(flag.get())
+        bridge.setTouchCapture(false)
+        assertFalse(flag.get())
+
+        bridge.invalidateDocument()
+        bridge.setTouchCapture(true)
+        assertFalse(flag.get())
     }
 }

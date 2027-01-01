@@ -3,6 +3,8 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
+
 import 'workspace_ui.dart';
 
 class WorkPage extends StatefulWidget {
@@ -477,7 +479,8 @@ class _BoardState extends State<_Board> {
                                     ? scheme.secondaryContainer
                                     : scheme.surface,
                                 shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(16),
+                                  borderRadius:
+                                      BorderRadius.circular(CloverRadii.card),
                                   side: BorderSide(
                                     color: selected == node['id']
                                         ? scheme.primary

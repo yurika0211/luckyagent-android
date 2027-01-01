@@ -6,10 +6,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,11 +24,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.noties.jlatexmath.JLatexMathDrawable
@@ -66,6 +70,11 @@ internal fun LatexView(
         textSizePx != null -> textSizePx
         else -> defaultSizePx
     }
+    val textSizeDpBucket = with(density) { (textSize.toDp().value * 4f).roundToInt() }
+    val cacheKey = remember(latex, display, textSizeDpBucket, inline) {
+        if (inline) null else LazyUiHeightCache.latexBlockKey(latex, display, textSizeDpBucket)
+    }
+    val cachedHeightDp = remember(cacheKey) { cacheKey?.let { LazyUiHeightCache.get(it) } }
     var result by remember(latex, display, argb, textSize, inline) {
         mutableStateOf<Result<JLatexMathDrawable>?>(null)
     }
@@ -86,7 +95,18 @@ internal fun LatexView(
     }
     val drawable = result?.getOrNull()
     if (drawable == null) {
-        androidx.compose.material3.Text(latex, color = color, modifier = modifier)
+        if (!inline && result?.isFailure != true && cachedHeightDp != null) {
+            Box(
+                modifier
+                    .fillMaxWidth()
+                    .height(cachedHeightDp.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(latex, color = color.copy(alpha = 0.6f), maxLines = 2)
+            }
+        } else {
+            Text(latex, color = color, modifier = modifier)
+        }
         return
     }
     if (inline) {
@@ -98,7 +118,16 @@ internal fun LatexView(
             FormulaImage(drawable)
         }
     } else {
-        BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = 36.dp)) {
+        BoxWithConstraints(
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .onSizeChanged { size ->
+                    if (size.height > 0 && cacheKey != null) {
+                        LazyUiHeightCache.put(cacheKey, with(density) { size.height.toDp().value })
+                    }
+                },
+        ) {
             Box(
                 Modifier
                     .fillMaxWidth()

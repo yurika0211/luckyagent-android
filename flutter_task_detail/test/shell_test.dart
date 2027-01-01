@@ -1,8 +1,12 @@
 // ignore: deprecated_member_use
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:task_detail/appearance.dart';
+import 'package:task_detail/clover_mark.dart';
 import 'package:task_detail/main.dart';
 import 'package:task_detail/shell.dart';
 
@@ -141,6 +145,10 @@ void main() {
   });
 
   testWidgets('真实页面快照应用宿主字体、字号、颜色和透明度', (tester) async {
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.light;
+    addTearDown(
+        tester.binding.platformDispatcher.clearPlatformBrightnessTestValue);
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (_) async => null);
@@ -159,6 +167,8 @@ void main() {
             'drawerOpacity': 47,
             'dark': true,
             'primary': 0xff9fce53,
+            'surfaceContainerHigh': 0xff2b2c26,
+            'outlineVariant': 0xff3c3e35,
           },
         }),
       ),
@@ -166,10 +176,139 @@ void main() {
     );
     await tester.pump();
     final context = tester.element(find.text('LuckyAgent'));
-    expect(Theme.of(context).textTheme.bodyMedium?.fontFamily, 'serif');
+    final theme = Theme.of(context);
+    expect(theme.brightness, Brightness.dark);
+    expect(theme.textTheme.bodyMedium?.fontFamily, cloverSans);
+    expect(CloverAppearance.of(context).prose.body.fontFamily, 'serif');
+    expect(theme.colorScheme.surfaceContainerHigh, const Color(0xff2b2c26));
+    expect(theme.colorScheme.outlineVariant, const Color(0xff3c3e35));
+    expect((theme.cardTheme.shape as RoundedRectangleBorder).borderRadius,
+        BorderRadius.circular(CloverRadii.card));
+    expect((theme.dialogTheme.shape as RoundedRectangleBorder).borderRadius,
+        BorderRadius.circular(CloverRadii.sheet));
     expect(MediaQuery.textScalerOf(context).scale(12), 15);
     expect(Theme.of(context).colorScheme.primary, const Color(0xff9fce53));
     expect(CloverAppearance.of(context).drawerOpacity, .47);
     await tester.pumpWidget(const SizedBox());
+  });
+  test('默认文楷界面和正文沿用原生排印，并打包字体许可', () async {
+    final license = await rootBundle.loadString(
+      'packages/luckyagent_android_fonts/assets/licenses/LXGW_WENKAI_OFL.txt',
+    );
+    expect(license, contains('SIL OPEN FONT LICENSE'));
+
+    for (final appearance in [
+      const <String, Object?>{},
+      const {'fontFamily': ' WENKAI '},
+      const {'fontFamily': 'unknown'},
+    ]) {
+      final theme = cloverTheme(appearance);
+      final text = theme.textTheme;
+      final prose = theme.extension<CloverAppearance>()!.prose;
+      expect(text.bodyMedium?.fontFamily, cloverWenKai);
+      expect(text.headlineSmall?.height, 36 / 28);
+      expect(text.headlineSmall?.letterSpacing, 0);
+      expect(text.titleLarge?.height, 25 / 18);
+      expect(text.titleLarge?.letterSpacing, .1);
+      expect(text.titleMedium?.height, 23 / 16);
+      expect(text.titleMedium?.letterSpacing, .1);
+      expect(text.bodyLarge?.height, 25 / 16);
+      expect(text.bodyLarge?.letterSpacing, .15);
+      expect(text.bodyMedium?.height, 21 / 14);
+      expect(text.bodyMedium?.letterSpacing, .15);
+      expect(prose.body.fontFamily, cloverWenKai);
+      expect(prose.body.height, 26.5 / 16);
+      expect(prose.body.letterSpacing, .2);
+      expect(prose.compact.height, 22 / 14);
+      expect(prose.compact.letterSpacing, .15);
+      expect(prose.heading(1).height, 29 / 20);
+      expect(prose.heading(1).letterSpacing, .1);
+      expect(prose.heading(2).height, 25 / 17);
+      expect(prose.heading(2).letterSpacing, .1);
+      expect(prose.heading(3).height, 22 / 15);
+      expect(prose.heading(3).letterSpacing, 0);
+      expect(prose.code.fontFamily, 'monospace');
+      expect(prose.code.height, 20 / 13);
+    }
+
+    for (final entry in {
+      'sans': cloverSans,
+      'serif': 'serif',
+      'mono': 'monospace',
+    }.entries) {
+      final theme = cloverTheme({'fontFamily': entry.key});
+      final prose = theme.extension<CloverAppearance>()!.prose;
+      expect(theme.textTheme.bodyMedium?.fontFamily, cloverSans);
+      expect(theme.textTheme.bodyMedium?.height, 20 / 14);
+      expect(prose.body.fontFamily, entry.value);
+      expect(prose.body.height, 25 / 16);
+    }
+  });
+
+  testWidgets('等待原生字体时仅应用最新页面快照', (tester) async {
+    final previousTarget = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = previousTarget);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final nativeFonts = Completer<Object?>();
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'wenKaiFonts') return nativeFonts.future;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(const TaskDetailHost());
+
+    Future<void> snapshot(int version, String font, String computer) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall('snapshot', {
+          ...navigation,
+          'page': 'navigation',
+          'version': version,
+          'computer': computer,
+          'appearance': {'fontFamily': font},
+        })),
+        null,
+      );
+    }
+
+    final waiting = snapshot(1, 'wenkai', 'waiting');
+    await tester.pump();
+    expect(calls, contains('wenKaiFonts'));
+    expect(find.text('waiting'), findsNothing);
+
+    await snapshot(2, 'sans', 'latest');
+    await tester.pump();
+    expect(find.text('latest'), findsOneWidget);
+    nativeFonts.completeError(PlatformException(code: 'unavailable'));
+    await waiting;
+    await tester.pump();
+    expect(find.text('waiting'), findsNothing);
+    expect(find.text('latest'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('四叶草在允许动效时呼吸，宿主或设备减少动效时停住', (tester) async {
+    Widget page({bool system = false, bool host = false}) => MaterialApp(
+          themeAnimationDuration: Duration.zero,
+          theme: cloverTheme({'reduceMotion': host}),
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: system),
+            child: const Center(child: CloverMark(size: 42, label: '正在连接')),
+          ),
+        );
+    await tester.pumpWidget(page());
+    expect(tester.hasRunningAnimations, isTrue);
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pumpWidget(page(system: true));
+    expect(tester.hasRunningAnimations, isFalse);
+    expect(find.bySemanticsLabel('正在连接'), findsOneWidget);
+    await tester.pumpWidget(page());
+    expect(tester.hasRunningAnimations, isTrue);
+    await tester.pumpWidget(page(host: true));
+    expect(tester.hasRunningAnimations, isFalse);
   });
 }

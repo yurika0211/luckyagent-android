@@ -29,6 +29,7 @@ data class DraftMedia(
     val fileSize: Long? = null,
     /** Ordinary-image compression is skipped for this pending pick. Default off. */
     val sendOriginal: Boolean = false,
+    val type: String = "document",
 )
 
 /** Last message the reader has seen in this session. */
@@ -118,4 +119,5 @@ fun draftMediaFrom(
         fileId = descriptor?.fileId,
         fileSize = descriptor?.fileSize,
         sendOriginal = sendOriginal,
+        type = descriptor?.type ?: "document",
     )

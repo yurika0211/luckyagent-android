@@ -1,0 +1,19 @@
+name: luckyagent_android_fonts
+description: Shared bundled fonts for LuckyAgent Android and its Flutter trial.
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.5.0
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  assets:
+    # Embedded Android reads the same fonts from its existing R.font resources.
+    - path: res/font/clover_wenkai_regular.ttf
+      platforms: [ios, web, windows, linux, macos]
+    - path: res/font/clover_wenkai_medium.ttf
+      platforms: [ios, web, windows, linux, macos]
+    - assets/licenses/LXGW_WENKAI_OFL.txt

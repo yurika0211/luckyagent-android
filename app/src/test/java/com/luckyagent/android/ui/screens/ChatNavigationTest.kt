@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui.screens
 
+import androidx.compose.ui.unit.dp
 import com.luckyagent.android.data.api.AutonomyTaskSummary
 import com.luckyagent.android.data.api.TaskSummary
 import com.luckyagent.android.data.api.MemoryEntry
@@ -80,13 +81,11 @@ class ChatNavigationTest {
         assertFalse(com.luckyagent.android.data.settings.ClientSettings().showSessionCard)
     }
 
-    @Test fun compactPhonePagerLandsOnChatWithSessionsOnTheRight() {
-        assertEquals(0, CompactNavPage)
-        assertEquals(1, CompactChatPage)
-        assertEquals(3, compactPagerPageCount(hasNavigation = true))
-        assertEquals(2, compactSessionsPage(hasNavigation = true))
-        assertEquals(2, compactPagerPageCount(hasNavigation = false))
-        assertEquals(0, compactSessionsPage(hasNavigation = false))
+    @Test fun phoneDrawerAlwaysLeavesAnExposedDismissArea() {
+        assertEquals(272.dp, com.luckyagent.android.ui.navigationDrawerWidth(320.dp))
+        assertEquals(337.dp, com.luckyagent.android.ui.navigationDrawerWidth(390.dp))
+        assertEquals(337.dp, com.luckyagent.android.ui.navigationDrawerWidth(412.dp))
+        assertTrue(com.luckyagent.android.ui.navigationDrawerWidth(200.dp) < 200.dp)
     }
 
     @Test fun navigationKeepsSessionProgressOffTheModuleList() {

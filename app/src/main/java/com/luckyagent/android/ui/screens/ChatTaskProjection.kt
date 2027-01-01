@@ -36,7 +36,7 @@ internal fun collabTasksForTurn(
     session: String,
 ): List<TaskSummary> {
     if (session.isBlank()) return emptyList()
-    val subagentSteps = steps.filter { it.role == "tool" && it.toolName?.lowercase() in subagentTools }
+    val subagentSteps = steps.filter { it.role == "tool" && it.toolAttempt?.queued != true && it.toolName?.lowercase() in subagentTools }
     if (subagentSteps.isEmpty()) return emptyList()
     val argumentsByCall by lazy(LazyThreadSafetyMode.NONE) {
         buildMap {

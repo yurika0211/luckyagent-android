@@ -1,26 +1,33 @@
 package com.luckyagent.android.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -32,7 +39,6 @@ import com.luckyagent.android.data.api.MemoryGraphNode
 import com.luckyagent.android.data.api.MemoryTraceNode
 import com.luckyagent.android.ui.AppUiState
 import com.luckyagent.android.ui.AppViewModel
-import com.luckyagent.android.ui.components.CloverCard
 import com.luckyagent.android.ui.components.CloverSearchField
 import com.luckyagent.android.ui.components.CloverSegmentedRow
 import com.luckyagent.android.ui.components.EmptyState
@@ -52,6 +58,9 @@ private val unresolvedSummaryRegex = Regex("unresolved=(\\d+)")
 
 @Composable
 fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
+    var showGraph by rememberSaveable(state.settings.sessionId) { mutableStateOf(false) }
+    var recordKey by remember(state.settings.sessionId) { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
     var graphSearch by remember { mutableStateOf("") }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var liveDialog by remember { mutableStateOf(false) }
@@ -61,8 +70,8 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
     var speed by remember { mutableIntStateOf(950) }
     val trace = state.memoryTrace
     val maxDepth = trace?.hops?.maxOfOrNull { it.depth } ?: trace?.graphDepth ?: 0
-    LaunchedEffect(trace, playing, playhead, speed) {
-        if (trace != null && playing && playhead < maxDepth) {
+    LaunchedEffect(trace, showGraph, playing, playhead, speed) {
+        if (showGraph && trace != null && playing && playhead < maxDepth) {
             delay(speed.toLong())
             playhead += 1
         } else if (playhead >= maxDepth) playing = false
@@ -98,14 +107,53 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
         }.distinct().mapNotNull { id -> nodes.firstOrNull { it.id == id } }.sortedByDescending { it.degree ?: 0 }
     }
 
+    val key = recordKey
+    val entry = remember(state.memoryEntries, key) {
+        if (key == null) null else state.memoryEntries.withIndex()
+            .firstOrNull { memoryCardKey(it.value, it.index) == key }?.value
+    }
+    fun back() {
+        when {
+            showGraph -> showGraph = false
+            key != null -> recordKey = null
+            else -> vm.navigate(com.luckyagent.android.ui.AppDestination.Chat)
+        }
+    }
+    BackHandler(enabled = showGraph || key != null) { back() }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             eyebrow = "知识库",
-            title = appDestinationTitle(com.luckyagent.android.ui.AppDestination.Memory),
-            subtitle = "已连接电脑上的知识图谱和召回",
-            onBack = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
-            actions = { IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Refresh, "刷新") } },
+            title = when {
+                showGraph -> "记忆图谱"
+                entry != null -> "记忆详情"
+                else -> appDestinationTitle(com.luckyagent.android.ui.AppDestination.Memory)
+            },
+            onBack = { back() },
+            actions = {
+                if (!showGraph && entry == null) {
+                    TextButton(onClick = { showGraph = true }) { Text("图谱", color = CloverTheme.colors.text) }
+                }
+                IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Refresh, "刷新") }
+            },
         )
+        if (!showGraph) {
+            if (entry != null && key != null) {
+                val nodeId = entry.id?.takeIf { it.isNotBlank() && it in graphNodeIds }
+                MemoryRecord(
+                    entry = entry,
+                    onGraph = nodeId?.let { id ->
+                        { selectedId = id; graphSearch = ""; showGraph = true }
+                    },
+                    onHide = {
+                        vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Memory, key)
+                        recordKey = null
+                    },
+                )
+            } else {
+                MemoryList(state, vm, listState) { recordKey = it }
+            }
+            return@Column
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             contentPadding = rememberScreenContentPadding(horizontal = 0.dp, top = 8.dp),
@@ -157,10 +205,24 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
         if (trace != null) {
             item(key = "trace-controls") {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { playhead = 0; playing = false }) { Text("↺ 重置") }
-                    TextButton(onClick = { playhead = (playhead - 1).coerceAtLeast(0); playing = false }, enabled = playhead > 0) { Text("‹ 上一步") }
-                    Button(onClick = { if (playhead >= maxDepth) playhead = 0; playing = !playing }) { Text(if (playing) "❚❚ 暂停" else "▶ 播放") }
-                    TextButton(onClick = { playhead = (playhead + 1).coerceAtMost(maxDepth); playing = false }, enabled = playhead < maxDepth) { Text("下一步 ▶") }
+                    TextButton(onClick = { playhead = 0; playing = false }) {
+                        Icon(Icons.Outlined.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("重置")
+                    }
+                    TextButton(onClick = { playhead = (playhead - 1).coerceAtLeast(0); playing = false }, enabled = playhead > 0) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("上一步")
+                    }
+                    Button(onClick = { if (playhead >= maxDepth) playhead = 0; playing = !playing }) {
+                        Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (playing) "暂停" else "播放")
+                    }
+                    TextButton(onClick = { playhead = (playhead + 1).coerceAtMost(maxDepth); playing = false }, enabled = playhead < maxDepth) {
+                        Text("下一步")
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
                     TextButton(onClick = { playhead = maxDepth; playing = false }) { Text("展开全部") }
                     CloverSegmentedRow(
                         options = listOf(1700 to "慢速", 950 to "常速", 480 to "快速"),
@@ -221,7 +283,6 @@ fun MemoryScreen(state: AppUiState, vm: AppViewModel) {
                 }
             }
         }
-        memoryRecallItems(state, vm)
         }
     }
     if (liveDialog) AlertDialog(
@@ -252,7 +313,6 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
     val panelShape = RoundedCornerShape(CloverRadii.Card)
     Column(
         modifier
-            .shadow(2.dp, panelShape)
             .clip(panelShape)
             .background(colors.surface)
             .border(1.dp, colors.border, panelShape)
@@ -270,8 +330,8 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
         Spacer(Modifier.height(8.dp))
         if (node != null) {
             DetailValue("连接数", (node.degree ?: 0).toString())
-            node.category?.let { DetailValue("分类", it) }
-            node.tier?.let { DetailValue("层级", it) }
+            node.category?.let { DetailValue("分类", memoryCategory(it)) }
+            node.tier?.let { DetailValue("层级", memoryTier(it)) }
             node.importance?.let { DetailValue("重要度", "%.2f".format(it)) }
             if (node.resolved == false) DetailValue("状态", "暂无笔记内容")
             node.path?.let { Text(it, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textTertiary, modifier = Modifier.padding(vertical = 5.dp)) }
@@ -312,7 +372,7 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
 
 @Composable private fun TraceLayerRow(title: String, content: String, selected: Boolean, onClick: () -> Unit) {
     val colors = CloverTheme.colors
-    Surface(onClick = onClick, color = if (selected) colors.accentSoft else colors.surfaceAlt, shape = RoundedCornerShape(8.dp)) {
+    Surface(onClick = onClick, color = if (selected) colors.accentSoft else colors.surfaceAlt, shape = RoundedCornerShape(CloverRadii.Chip)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold, color = colors.accent, style = MaterialTheme.typography.labelSmall)
             Text(content.ifBlank { "(未直接命中)" }, color = colors.textSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -320,43 +380,129 @@ private fun DetailPanel(node: MemoryGraphNode?, traceNode: MemoryTraceNode?, nei
     }
 }
 
-private fun LazyListScope.memoryRecallItems(state: AppUiState, vm: AppViewModel) {
-    item(key = "recall-search") { RecallSearchBar(state.memoryQuery, state.memoryEntries.size, vm) }
-    if (state.memoryEntries.isEmpty() && !state.memoryLoading && state.memoryError == null) {
-        item(key = "recall-empty") {
-            EmptyState(
-                "没有匹配的记忆",
-                "换个召回词再试。写入仍在已连接的电脑上完成。",
-                Modifier.padding(horizontal = 16.dp),
-                actionLabel = "回到聊天",
-                onAction = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
-            )
+private fun memoryCategory(raw: String?): String = when (raw?.lowercase()) {
+    "project" -> "项目"
+    "preference" -> "偏好"
+    "event" -> "事件"
+    else -> raw?.takeIf { it.isNotBlank() } ?: "默认分类"
+}
+
+private fun memoryTier(raw: String): String = when (raw.lowercase()) {
+    "short", "short_term" -> "短期"
+    "medium", "medium_term" -> "中期"
+    "long", "long_term" -> "长期"
+    else -> raw
+}
+
+@Composable
+private fun MemoryList(
+    state: AppUiState,
+    vm: AppViewModel,
+    listState: LazyListState,
+    onOpen: (String) -> Unit,
+) {
+    val colors = CloverTheme.colors
+    val entries = remember(state.memoryEntries, state.hiddenSessionCards, state.settings.sessionId) {
+        state.memoryEntries.mapIndexedNotNull { index, entry ->
+            val key = memoryCardKey(entry, index)
+            if (hiddenSessionCard(state.hiddenSessionCards, state.settings.sessionId, SessionCardKind.Memory, key)) null
+            else key to entry
         }
     }
-    itemsIndexed(state.memoryEntries, key = { index, entry -> entry.id?.let { "memory-$it" } ?: "memory-index-$index" }) { index, entry ->
-        val key = memoryCardKey(entry, index)
-        if (hiddenSessionCard(state.hiddenSessionCards, state.settings.sessionId, SessionCardKind.Memory, key)) return@itemsIndexed
-        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            MemoryEntryCard(entry) {
-                vm.hideSessionCard(state.settings.sessionId, SessionCardKind.Memory, key)
+    // The existing endpoint uses "project" for an empty query. Only suppress its
+    // initial value, never a query the user is actively entering.
+    var edited by rememberSaveable { mutableStateOf(false) }
+    val defaultQuery = state.memoryQuery == "project" && !edited
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(), state = listState,
+        contentPadding = rememberScreenContentPadding(top = 0.dp),
+    ) {
+        item(key = "recall-search") {
+            CloverSearchField(
+                query = if (defaultQuery) "" else state.memoryQuery,
+                onQueryChange = { edited = true; vm.updateMemoryQuery(it) },
+                placeholder = "搜索记忆，默认召回项目",
+                imeAction = ImeAction.Search,
+                onSearch = vm::refreshMemory,
+                leadingIcon = null,
+                trailingContent = {
+                    IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Search, contentDescription = "召回") }
+                },
+            )
+            Text(
+                when {
+                    state.memoryLoading -> "正在召回…"
+                    else -> "共 ${entries.size} 条"
+                },
+                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.bodySmall.tabularDigits(), color = colors.textSecondary,
+            )
+        }
+        state.memoryError?.let { error -> item(key = "memory-error") { ErrorLine(error) } }
+        if (entries.isEmpty() && !state.memoryLoading && state.memoryError == null) {
+            item(key = "recall-empty") {
+                EmptyState(
+                    "没有匹配的记忆", "换个召回词再试。",
+                    actionLabel = "回到聊天",
+                    onAction = { vm.navigate(com.luckyagent.android.ui.AppDestination.Chat) },
+                )
             }
+        }
+        items(entries, key = { "entry-${it.first}" }) { (key, entry) ->
+            Column(
+                modifier = Modifier.fillMaxWidth().clickable { onOpen(key) }.padding(vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        listOfNotNull(
+                            memoryCategory(entry.category),
+                            entry.tier?.takeIf { it.isNotBlank() }?.let(::memoryTier),
+                            entry.importance?.let { "重要度 ${"%.2f".format(it)}" },
+                        ).joinToString(" · "),
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                    )
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.textTertiary, modifier = Modifier.size(18.dp))
+                }
+                Text(
+                    entry.content.orEmpty().ifBlank { "（空内容）" },
+                    style = MaterialTheme.typography.bodyMedium, color = colors.text,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            HorizontalDivider(color = colors.border)
         }
     }
 }
 
-@Composable private fun RecallSearchBar(query: String, count: Int, vm: AppViewModel) {
+@Composable
+private fun MemoryRecord(entry: MemoryEntry, onGraph: (() -> Unit)?, onHide: () -> Unit) {
     val colors = CloverTheme.colors
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        CloverSearchField(
-            query = query,
-            onQueryChange = vm::updateMemoryQuery,
-            placeholder = "输入要召回的内容",
-            imeAction = ImeAction.Search,
-            onSearch = vm::refreshMemory,
-            modifier = Modifier.weight(1f),
+    var confirmHide by remember { mutableStateOf(false) }
+    if (confirmHide) {
+        HideSessionCardDialog(
+            name = "记忆",
+            onDismiss = { confirmHide = false },
+            onConfirm = { confirmHide = false; onHide() },
         )
-        IconButton(onClick = vm::refreshMemory) { Icon(Icons.Outlined.Search, contentDescription = "召回") }
-        Text("共 $count 条", style = MaterialTheme.typography.titleSmall.tabularDigits(), color = colors.textSecondary)
+    }
+    LazyColumn(contentPadding = rememberScreenContentPadding()) {
+        item {
+            SelectionContainer {
+                Text(
+                    entry.content.orEmpty().ifBlank { "（空内容）" }, style = MaterialTheme.typography.bodyLarge,
+                    color = colors.text, modifier = Modifier.padding(bottom = 14.dp),
+                )
+            }
+            DetailValue("分类", memoryCategory(entry.category))
+            entry.tier?.let { DetailValue("层级", memoryTier(it)) }
+            entry.importance?.let { DetailValue("重要度", "%.2f".format(it)) }
+            entry.tags.takeIf { it.isNotEmpty() }?.let { FlowTags(it) }
+            entry.stateKey?.let { Text("$it=${entry.stateValue ?: "?"}", color = colors.textSecondary) }
+            entry.id?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.textTertiary) }
+            if (onGraph != null) TextButton(onClick = onGraph) { Text("在图谱中查看") }
+            TextButton(onClick = { confirmHide = true }) { Text("隐藏记忆", color = colors.textSecondary) }
+        }
     }
 }
 
@@ -381,39 +527,4 @@ internal fun memoryCardKey(entry: MemoryEntry, index: Int): String {
     val id = entry.id?.trim().orEmpty()
     if (id.isNotEmpty()) return id
     return "index-$index-${entry.content.orEmpty().hashCode()}"
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable private fun MemoryEntryCard(entry: MemoryEntry, onHide: (() -> Unit)? = null) {
-    val colors = CloverTheme.colors
-    var confirmHide by remember { mutableStateOf(false) }
-    if (confirmHide && onHide != null) {
-        HideSessionCardDialog(
-            name = "记忆",
-            onDismiss = { confirmHide = false },
-            onConfirm = {
-                confirmHide = false
-                onHide()
-            },
-        )
-    }
-    CloverCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(entry.category ?: "默认分类", style = MaterialTheme.typography.labelLarge, color = colors.accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (onHide != null) {
-                IconButton(onClick = { confirmHide = true }) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "隐藏记忆", modifier = Modifier.size(18.dp), tint = colors.textTertiary)
-                }
-            }
-            entry.tier?.let { MetaChip(it) }
-            entry.importance?.let { Spacer(Modifier.width(6.dp)); MetaChip("重要度 ${"%.1f".format(it)}") }
-        }
-        Text(entry.content.orEmpty().ifBlank { "(空内容)" }, style = MaterialTheme.typography.bodyMedium, color = colors.text, maxLines = 6, overflow = TextOverflow.Ellipsis)
-        if (entry.tags.isNotEmpty() || entry.stateKey != null) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                entry.tags.forEach { MetaChip(it) }; entry.stateKey?.let { MetaChip("$it=${entry.stateValue ?: "?"}") }
-            }
-        }
-        entry.id?.let { Text(it.take(12), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textTertiary) }
-    }
 }

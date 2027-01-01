@@ -1,8 +1,6 @@
 package com.luckyagent.android.ui
 
 import com.luckyagent.android.data.api.ProviderMessage
-import com.luckyagent.android.data.openui.OpenUiDelta
-import com.luckyagent.android.data.openui.openUiTreeFromToolArguments
 
 /**
  * Project each message once and join tool results through their most recent
@@ -15,35 +13,34 @@ internal fun projectHistoryBubbles(
     project: (ProviderMessage, Int) -> List<ChatBubble> = { message, index -> message.toHistoryBubbles(index) },
 ): List<ChatBubble> {
     val bubbles = mutableListOf<ChatBubble>()
-    val toolIndices = HashMap<String, Int>()
-    // A stored `present_ui` call belongs to the answer that follows it, which is
-    // usually the next assistant row rather than the row holding the call.
-    var pendingOpenUi: OpenUiDelta? = null
+    val toolIndices = HashMap<Pair<String?, String>, Int>()
+    val presentations = HistoryPresentations()
     messages.forEachIndexed { index, message ->
-        if (message.role == "user") pendingOpenUi = null
-        message.toolCalls.forEach { call ->
-            if (call.name == "present_ui") {
-                openUiTreeFromToolArguments(call.arguments)?.let { pendingOpenUi = it }
-            }
-        }
-        project(message, startIndex + index).forEach { raw ->
-            var bubble = raw
-            val tree = pendingOpenUi
-            if (tree != null && bubble.openUi == null && bubble.role.equals("assistant", true) &&
-                !bubble.isIntermediate && bubble.content.isNotBlank()
-            ) {
-                bubble = bubble.copy(openUi = tree)
-                pendingOpenUi = null
-            }
+        if (message.role == "user") toolIndices.clear()
+        val projected = presentations.observe(message)
+        val tree = presentations.takeForAnswer(message)
+        project(projected, startIndex + index).forEach { raw ->
+            val bubble = if (tree != null && raw.openUi == null && raw.role == "assistant" && !raw.isIntermediate) {
+                raw.copy(openUi = tree)
+            } else raw
             val callIndex = if (message.role == "tool" && bubble.role == "tool" && !message.toolCallId.isNullOrBlank()) {
-                toolIndices[message.toolCallId]
+                val key = message.runId to message.toolCallId
+                // Some old assistant rows have no run ID. Bind such a call only once.
+                val legacy = null to message.toolCallId
+                val candidate = toolIndices[key] ?: toolIndices[legacy]?.takeIf { bubbles[it].toolAttempt == null }
+                candidate?.takeIf { bubbles[it].toolAttempt?.queued != true || bubble.toolAttempt?.queued == true }
             } else null
             if (callIndex != null) {
                 val call = bubbles[callIndex]
+                val callId = requireNotNull(message.toolCallId)
+                if (message.runId != null && call.toolAttempt == null) toolIndices.remove(null to callId)
+                toolIndices[message.runId to callId] = callIndex
                 bubbles[callIndex] = call.copy(
                     content = bubble.content,
                     searchText = bubble.searchText,
                     toolOutput = bubble.toolOutput,
+                    toolSuccess = bubble.toolSuccess,
+                    toolAttempt = bubble.toolAttempt,
                     attachments = if (bubble.attachments.isNotEmpty()) bubble.attachments else call.attachments,
                     // A call lives on the assistant row; its result owns these
                     // fields, including the ordinal used to expand a preview.
@@ -53,13 +50,20 @@ internal fun projectHistoryBubbles(
             } else {
                 bubbles += bubble
                 if (bubble.role == "tool" && !bubble.stepId.isNullOrBlank()) {
-                    toolIndices[bubble.stepId] = bubbles.lastIndex
+                    toolIndices[message.runId to bubble.stepId] = bubbles.lastIndex
                 }
             }
         }
     }
+    bubbles.annotateQueuedTools()
     promoteToolMediaToAnswer(bubbles)
-    return bubbles
+    val monitors = mutableSetOf<String>()
+    return buildList {
+        for (row in bubbles) {
+            add(row)
+            row.terminalMonitor(allowCancel = false)?.let { if (monitors.add(it.id)) add(it) }
+        }
+    }
 }
 
 /**
@@ -76,7 +80,7 @@ private fun promoteToolMediaToAnswer(bubbles: MutableList<ChatBubble>) {
     bubbles.forEachIndexed { index, bubble ->
         when (bubble.role.lowercase()) {
             "user" -> pending = emptyList()
-            "tool" -> if (bubble.attachments.isNotEmpty()) {
+            "tool" -> if (bubble.toolAttempt?.queued != true && bubble.attachments.isNotEmpty()) {
                 pending = mergeMedia(pending, bubble.attachments)
             }
             // `isIntermediate` marks a row that still calls tools: the deliverable
@@ -172,6 +176,7 @@ internal fun ProviderMessage.toHistoryBubbles(
             toolArgs = tool.arguments?.takeIf { it.isNotEmpty() },
             toolDone = true,
             stepId = tool.id,
+            toolAttempt = runId?.let { ToolAttempt(it, tool.name, tool.id, null, null) },
             attachments = messageAttachments,
             serverOrdinal = idx,
         )
@@ -179,12 +184,15 @@ internal fun ProviderMessage.toHistoryBubbles(
     if (role == "tool") {
         // The acknowledgement text of a rendered tree is not a step the user reads.
         if (name == "present_ui") return result
+        val attempt = historyAttempt(raw)
         result += ChatBubble(
             id = "$bubbleBase-tool-result",
             role = "tool",
             content = base,
             toolName = name ?: "tool",
             toolOutput = base.takeIf { it.isNotBlank() },
+            toolSuccess = attempt.success,
+            toolAttempt = attempt.takeIf { status != null || runId != null },
             toolDone = true,
             stepId = toolCallId,
             attachments = messageAttachments,
@@ -226,8 +234,10 @@ internal fun buildToolContent(
     output: String?,
     done: Boolean,
     success: Boolean?,
+    preparation: String? = null,
 ): String {
     val status = when {
+        preparation != null -> preparation
         !done -> "running"
         success == false -> "failed"
         else -> "done"

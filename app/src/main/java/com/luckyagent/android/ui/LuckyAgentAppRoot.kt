@@ -25,13 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.distinctUntilChanged
-import com.luckyagent.android.perf.PerfFrameTracker
-import com.luckyagent.android.perf.PerfProbe
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -41,7 +34,8 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Schedule
@@ -61,18 +55,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -93,20 +82,26 @@ import com.luckyagent.android.ui.screens.FlutterPairing
 import com.luckyagent.android.ui.screens.FlutterTaskHost
 import com.luckyagent.android.ui.screens.LocalFlutterPresentation
 import com.luckyagent.android.ui.screens.ShellTrial
-import com.luckyagent.android.ui.screens.computerNavDestinations
+import com.luckyagent.android.ui.screens.LocalSessionTools
+import com.luckyagent.android.ui.screens.SessionTool
+import com.luckyagent.android.ui.screens.SessionToolSheet
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Timeline
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.Storage
 import com.luckyagent.android.ui.screens.needsConnectionSetup
 import com.luckyagent.android.ui.screens.WorkspaceScreen
 import com.luckyagent.android.ui.screens.decodeQrUri
 import com.luckyagent.android.ui.screens.flutterPresentation
-import com.luckyagent.android.ui.theme.CloverAccent
-import com.luckyagent.android.ui.theme.CloverLeaf
-import com.luckyagent.android.ui.theme.CloverText2
-import com.luckyagent.android.ui.theme.CloverError
-import com.luckyagent.android.ui.theme.CloverText3
-import com.luckyagent.android.ui.theme.CloverWarning
+import com.luckyagent.android.ui.components.CloverFrames
+import com.luckyagent.android.ui.components.LocalCloverLaunch
+import com.luckyagent.android.ui.theme.CloverRadii
+import com.luckyagent.android.ui.theme.CloverTheme
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal val AppNavRailWidth = 88.dp
@@ -121,47 +116,50 @@ private data class NavSpec(
 
 private val navItems = listOf(
     NavSpec(AppDestination.Chat, "聊天", Icons.Outlined.ChatBubbleOutline),
-    NavSpec(AppDestination.Cron, "定时", Icons.Outlined.Schedule),
+    NavSpec(AppDestination.Cron, "定时任务", Icons.Outlined.Schedule),
     NavSpec(AppDestination.Gateways, "渠道", Icons.Outlined.Hub),
-    NavSpec(AppDestination.Plugins, "插件", Icons.Outlined.Widgets),
-    NavSpec(AppDestination.Skills, "技能", Icons.Outlined.Extension),
+    NavSpec(AppDestination.Plugins, "插件", Icons.Outlined.Extension),
+    NavSpec(AppDestination.Skills, "技能", Icons.AutoMirrored.Outlined.MenuBook),
     NavSpec(AppDestination.RuntimeConfig, "服务器配置", Icons.Outlined.Code),
     NavSpec(AppDestination.Settings, "基础设置", Icons.Outlined.Settings),
 )
 
 private fun nav(dest: AppDestination) = navItems.first { it.dest == dest }
 
-/**
- * Phone home is chat. Progress, traces, memory, and the background board grow
- * out of the current session card. Host controls — including the server config —
- * stay under one computer, not beside chat.
- */
-private val computerNavItems = computerNavDestinations.map(::nav)
+private val computerNavItems = listOf(nav(AppDestination.Skills), nav(AppDestination.Plugins))
+private val sessionDestinations = listOf(
+    NavSpec(AppDestination.Tasks, "任务", Icons.Outlined.Checklist),
+    NavSpec(AppDestination.Background, "后台黑板", Icons.Outlined.Storage),
+    nav(AppDestination.Cron),
+    NavSpec(AppDestination.Trajectory, "执行轨迹", Icons.Outlined.Timeline),
+    NavSpec(AppDestination.Memory, "记忆", Icons.Outlined.AccountTree),
+)
 
 /** Returns a badge color when a page has a notable status, or null when things look normal. */
+@Composable
 private fun badgeColor(dest: AppDestination, state: AppUiState): Color? = when (dest) {
     AppDestination.Chat -> when {
         state.socketState == com.luckyagent.android.data.api.SocketState.Idle ||
-            state.socketState == com.luckyagent.android.data.api.SocketState.Closed -> CloverError
-        state.socketState == com.luckyagent.android.data.api.SocketState.Reconnecting -> CloverWarning
+            state.socketState == com.luckyagent.android.data.api.SocketState.Closed -> CloverTheme.colors.danger
+        state.socketState == com.luckyagent.android.data.api.SocketState.Reconnecting -> CloverTheme.colors.warning
         else -> null
     }
     AppDestination.Gateways -> when {
-        state.gatewaysError != null -> CloverError
-        state.gateways.isNotEmpty() && state.gateways.none { it.running } -> CloverWarning
+        state.gatewaysError != null -> CloverTheme.colors.danger
+        state.gateways.isNotEmpty() && state.gateways.none { it.running } -> CloverTheme.colors.warning
         else -> null
     }
     AppDestination.Cron -> when {
-        state.cronError != null -> CloverError
+        state.cronError != null -> CloverTheme.colors.danger
         else -> null
     }
     AppDestination.Settings -> when {
-        state.healthOk == false -> CloverError
+        state.healthOk == false -> CloverTheme.colors.danger
         else -> null
     }
     AppDestination.Plugins -> when {
-        state.pluginManager.loadError != null || state.pluginManager.operationError != null -> CloverError
-        state.pluginManager.restartRequired || state.pluginManager.plugins.any { !it.error.isNullOrBlank() } -> CloverWarning
+        state.pluginManager.loadError != null || state.pluginManager.operationError != null -> CloverTheme.colors.danger
+        state.pluginManager.restartRequired || state.pluginManager.plugins.any { !it.error.isNullOrBlank() } -> CloverTheme.colors.warning
         else -> null
     }
     else -> null
@@ -212,14 +210,19 @@ private fun StandaloneComputerPage(dest: AppDestination, vm: AppViewModel) {
 @Composable
 fun LuckyAgentAppRoot(vm: AppViewModel) {
     val state by vm.shellUi.collectAsStateWithLifecycle()
+    val launchedAt = rememberSaveable { android.os.SystemClock.elapsedRealtime() }
     if (!state.settingsReady) {
-        Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverTheme.colors.bg)) {
+        Box(Modifier.fillMaxSize().background(CloverTheme.colors.bg)) {
             if (state.settingsLoadFailed) {
                 EmptyState(
                     title = "无法读取本机设置",
                     body = "请重新打开应用后再试。",
                     centered = true,
                 )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CloverFrames(size = 108.dp, launchAt = launchedAt)
+                }
             }
         }
         return
@@ -229,130 +232,60 @@ fun LuckyAgentAppRoot(vm: AppViewModel) {
     val wallpaper = state.settings.chatBackgroundFile
         .takeIf { it == AppearanceStore.BACKGROUND_FILE }
         ?.let { com.luckyagent.android.ui.components.rememberAppearanceImageRequest(it, version = state.settings.chatBackgroundVersion) != null } == true
-    CompositionLocalProvider(LocalFlutterPresentation provides state.settings.flutterPresentation(wallpaper)) {
+    var tool by remember(state.taskConnection, state.settings.sessionId) { mutableStateOf<SessionTool?>(null) }
+    CompositionLocalProvider(
+        LocalCloverLaunch provides launchedAt,
+        LocalFlutterPresentation provides state.settings.flutterPresentation(wallpaper),
+        com.luckyagent.android.ui.components.LocalHasWallpaper provides wallpaper,
+        LocalSessionTools provides { tool = it },
+    ) {
         LuckyAgentLayout(vm, state, trial)
+        tool?.let { SessionToolSheet(it, vm) { tool = null } }
     }
 }
 
 @Composable
 private fun LuckyAgentLayout(vm: AppViewModel, state: AppUiState, trial: ShellTrial) {
-    val navigationPager = rememberPagerState(initialPage = 1, pageCount = { 2 })
-    val compactNavigationDiagnosticsEnabled = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 700
-    SideEffect {
-        if (state.performanceDiagnosticsActive && compactNavigationDiagnosticsEnabled && navigationPager.isScrollInProgress) {
-            PerfProbe.shared.bumpCounter("scroll.navigation_pager_recompositions")
-        }
-    }
-    LaunchedEffect(state.performanceDiagnosticsActive, navigationPager) {
-        if (!state.performanceDiagnosticsActive || !compactNavigationDiagnosticsEnabled) return@LaunchedEffect
-        snapshotFlow { navigationPager.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) return@collect
-                val tracker = PerfFrameTracker(
-                    section = "scroll.navigation_pager",
-                    extraAttributes = mapOf("pager" to "navigation"),
-                    counterName = "scroll.navigation_pager_recompositions",
-                )
-                tracker.begin()
-                while (navigationPager.isScrollInProgress) {
-                    withFrameNanos { frameNanos -> tracker.frame(frameNanos) }
-                }
-                tracker.end()
-            }
-    }
-    val scope = rememberCoroutineScope()
-    val openNavigation: () -> Unit = remember(navigationPager, scope) {
-        { scope.launch { navigationPager.animateScrollToPage(0) }; Unit }
-    }
     val setupRequired = needsConnectionSetup(state.settings, state.computerLink)
     val guard = remember { NavigationGuard() }
-    // Chat owns a continuous navigation/chat/sessions pager on compact layouts.
-    // Other destinations reuse the same full-page navigation beside their content.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 700.dp && maxWidth >= (AppNavRailWidth + MinMainContentWidth)
-        val navigationOpen = !useRail && !setupRequired &&
-            state.destination != AppDestination.Chat && navigationPager.currentPage == 0
-        BackHandler(enabled = navigationOpen) {
-            scope.launch { navigationPager.animateScrollToPage(1) }
-        }
-        BackHandler(
-            enabled = !setupRequired && !navigationOpen && (
-                state.destination != AppDestination.Chat ||
-                    state.selectedTaskId != null ||
-                    state.selectedBackgroundTaskId != null
-                ),
-        ) {
-            vm.handleSystemBack()
-        }
-
-        if (useRail) {
-            // The first connection replaces every page, including the wide rail.
+        val useRail = maxWidth >= 700.dp && maxHeight >= 480.dp && maxWidth >= (AppNavRailWidth + MinMainContentWidth)
+        ButtonNavigationHost(
+            enabled = !useRail && !setupRequired,
+            destination = state.destination,
+            drawer = { close ->
+                WallpaperLayer(state.settings)
+                AppNavigationMenu(
+                    state = state,
+                    trial = trial,
+                    onSelect = { destination ->
+                        close()
+                        if (destination != state.destination) guard.leave { vm.navigate(destination) }
+                    },
+                    onClose = close,
+                )
+            },
+        ) { navigationOpen ->
+            BackHandler(
+                enabled = !setupRequired && !navigationOpen && (
+                    state.destination != AppDestination.Chat ||
+                        state.selectedTaskId != null ||
+                        state.selectedBackgroundTaskId != null
+                    ),
+            ) { vm.handleSystemBack() }
             AppScaffold(
                 guard = guard,
                 state = state,
                 vm = vm,
                 trial = trial,
-                useRail = true,
-                openNavigation = null,
+                useRail = useRail,
+                workspaceVisible = !navigationOpen,
             )
-        } else if (setupRequired || state.destination == AppDestination.Chat) {
-            AppScaffold(
-                guard = guard,
-                state = state,
-                vm = vm,
-                trial = trial,
-                useRail = false,
-                openNavigation = openNavigation,
-                navigationContent = { onSelect, onClose ->
-                    AppNavigationMenu(state, trial, onSelect, onClose)
-                },
-            )
-        } else {
-            val focusManager = LocalFocusManager.current
-            val keyboard = LocalSoftwareKeyboardController.current
-            LaunchedEffect(navigationPager.settledPage, state.destination) {
-                focusManager.clearFocus()
-                keyboard?.hide()
-            }
-            HorizontalPager(
-                state = navigationPager,
-                modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1,
-                // Feature pages own their drag gestures (blackboard, memory graph,
-                // horizontal lists). Open navigation with the header button; its
-                // full-page menu still supports swiping back to the feature page.
-                userScrollEnabled = navigationPager.settledPage == 0,
-            ) { page ->
-                if (page == 0) {
-                    AppNavigationMenu(
-                        state = state,
-                        trial = trial,
-                        onSelect = { destination ->
-                            scope.launch {
-                                navigationPager.scrollToPage(1)
-                                guard.leave { vm.navigate(destination) }
-                            }
-                        },
-                        onClose = { scope.launch { navigationPager.animateScrollToPage(1) } },
-                    )
-                } else {
-                    AppScaffold(
-                        guard = guard,
-                        state = state,
-                        vm = vm,
-                        trial = trial,
-                        useRail = false,
-                        openNavigation = openNavigation,
-                        workspaceVisible = !navigationOpen,
-                    )
-                }
-            }
         }
     }
 }
 
-// Both the compact pager and the wide rail can leave a page without pressing Back.
+// Both the compact drawer and the wide rail may leave a page without pressing Back.
 internal class NavigationGuard {
     var intercept: ((() -> Unit) -> Unit)? = null
     fun leave(next: () -> Unit) = intercept?.invoke(next) ?: next()
@@ -363,10 +296,9 @@ private fun ChatRoute(
     vm: AppViewModel,
     railOccupied: Boolean,
     onOpenSettings: () -> Unit,
-    navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)?,
 ) {
     val state by vm.ui.collectAsStateWithLifecycle()
-    ChatScreen(state, vm, railOccupied, onOpenSettings, navigationContent)
+    ChatScreen(state, vm, railOccupied, onOpenSettings)
 }
 
 @Composable
@@ -376,9 +308,7 @@ private fun AppScaffold(
     vm: AppViewModel,
     trial: ShellTrial,
     useRail: Boolean,
-    openNavigation: (() -> Unit)?,
     workspaceVisible: Boolean = true,
-    navigationContent: (@Composable (onSelect: (AppDestination) -> Unit, onClose: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     fun pairingVisit(): String = vm.ui.value.let { current ->
@@ -432,7 +362,6 @@ private fun AppScaffold(
         drawer = state.settings.drawerOpacity.coerceIn(0, 100) / 100f,
     )
     CompositionLocalProvider(
-        LocalOpenNavigationDrawer provides openNavigation,
         com.luckyagent.android.ui.components.LocalSurfaceOpacity provides surfaceOpacity,
     ) {
         Scaffold(
@@ -485,7 +414,6 @@ private fun AppScaffold(
                                 vm = vm,
                                 railOccupied = useRail,
                                 onOpenSettings = { vm.navigate(AppDestination.Settings) },
-                                navigationContent = navigationContent,
                             )
                             AppDestination.Cron, AppDestination.Gateways, AppDestination.Skills,
                             AppDestination.Plugins, AppDestination.RuntimeConfig,
@@ -530,10 +458,10 @@ private fun AppScaffold(
 }
 
 @Composable
-private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.ClientSettings) {
-    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile)
+internal fun WallpaperLayer(settings: com.luckyagent.android.data.settings.ClientSettings) {
+    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(settings.chatBackgroundFile, version = settings.chatBackgroundVersion)
     if (model == null) {
-        Box(Modifier.fillMaxSize().background(com.luckyagent.android.ui.theme.CloverBg))
+        Box(Modifier.fillMaxSize().background(CloverTheme.colors.bg))
         return
     }
     AsyncImage(
@@ -542,7 +470,7 @@ private fun WallpaperLayer(settings: com.luckyagent.android.data.settings.Client
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
     )
-    Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = settings.chatBackgroundDim.coerceIn(0, 70) / 100f)))
+    Box(Modifier.fillMaxSize().background(CloverTheme.colors.surface.copy(alpha = settings.chatBackgroundDim.coerceIn(0, 70) / 100f)))
 }
 
 @Composable
@@ -597,18 +525,18 @@ private fun AppNavigationRail(
         ),
     ) {
         Spacer(Modifier.height(16.dp))
-        BrandMark(state.settings.avatarFile, size = 42.dp, corner = 14.dp)
+        Text("LuckyAgent", style = MaterialTheme.typography.labelSmall, maxLines = 1)
         Spacer(Modifier.height(16.dp))
         RailDestination(nav(AppDestination.Chat), state, vm, guard)
-        Text(
-            "这台电脑",
-            style = MaterialTheme.typography.labelSmall,
-            color = CloverText3,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-        )
-        computerNavItems.forEach { RailDestination(it, state, vm, guard) }
+        val openTool = LocalSessionTools.current
+        if (state.destination == AppDestination.Chat) {
+            IconButton(onClick = { openTool(SessionTool.Details) }) { Icon(Icons.Outlined.Info, "会话详情") }
+        }
+        if (state.settings.connectionMode != "standalone") {
+            IconButton(onClick = { openTool(SessionTool.Projects()) }) { Icon(Icons.Outlined.Folder, "项目") }
+            IconButton(onClick = { openTool(SessionTool.Models) }) { Icon(Icons.Outlined.Tune, "模型管理") }
+        }
+        (computerNavItems + sessionDestinations).forEach { RailDestination(it, state, vm, guard) }
         Spacer(Modifier.height(12.dp))
         RailDestination(nav(AppDestination.Settings), state, vm, guard)
         if (BuildConfig.FLUTTER_TASK_DETAIL) {
@@ -727,18 +655,18 @@ private fun RailDestination(item: NavSpec, state: AppUiState, vm: AppViewModel, 
 }
 
 @Composable
-private fun NavigationPage(
+internal fun NavigationPage(
     state: AppUiState,
     onSelect: (AppDestination) -> Unit,
     onClose: () -> Unit,
     onTryFlutter: (() -> Unit)?,
 ) {
+    val palette = CloverTheme.colors
     val live = com.luckyagent.android.ui.components.socketStateLive(state.socketState)
-    val drawerAlpha = state.settings.drawerOpacity.coerceIn(0, 100) / 100f
+    val drawerAlpha = if (com.luckyagent.android.ui.components.LocalHasWallpaper.current)
+        state.settings.drawerOpacity.coerceIn(0, 100) / 100f else 1f
     Column(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = drawerAlpha))
+        Modifier.fillMaxSize().background(palette.surface.copy(alpha = drawerAlpha))
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         // Keep the brand quiet and useful: the connection state sits in its own
@@ -746,19 +674,10 @@ private fun NavigationPage(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 16.dp),
+                .padding(start = 22.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BrandMark(state.settings.avatarFile, size = 38.dp, corner = 13.dp)
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text("LuckyAgent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "本地客户端",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
+            Text("LuckyAgent", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             if (onTryFlutter != null) {
                 IconButton(onClick = onTryFlutter) {
                     Icon(Icons.Outlined.Apps, contentDescription = "试用 Flutter 导航")
@@ -768,107 +687,59 @@ private fun NavigationPage(
                 Icon(Icons.Outlined.Close, contentDescription = "关闭导航")
             }
         }
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = .48f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)),
-        ) {
-            Row(
-                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (live) CloverLeaf else CloverError),
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        com.luckyagent.android.ui.components.socketStateLabel(
-                            state.socketState,
-                            responding = state.isResponding,
-                            addressMissing = state.settings.apiBase.isBlank(),
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    if (state.settings.apiBase.isNotBlank()) {
-                        Text(
-                            state.settings.apiBase,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CloverText3,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
         ) {
             DrawerNavItem(nav(AppDestination.Chat), state, onSelect)
-            Text(
-                "这台电脑",
-                style = MaterialTheme.typography.labelSmall,
-                color = CloverText3,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 6.dp),
-            )
+            val openTool = LocalSessionTools.current
+            if (state.destination == AppDestination.Chat) {
+                SessionToolItem("会话详情", Icons.Outlined.Info) { onClose(); openTool(SessionTool.Details) }
+            }
+            if (state.settings.connectionMode != "standalone") {
+                SessionToolItem("项目", Icons.Outlined.Folder) { onClose(); openTool(SessionTool.Projects()) }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp, horizontal = 10.dp), color = palette.border)
             computerNavItems.forEach { DrawerNavItem(it, state, onSelect) }
+            if (state.settings.connectionMode != "standalone") {
+                SessionToolItem("模型管理", Icons.Outlined.Tune) { onClose(); openTool(SessionTool.Models) }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp, horizontal = 10.dp), color = palette.border)
+            sessionDestinations.forEach { DrawerNavItem(it, state, onSelect) }
         }
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-            state.hostResourceLines.take(3).forEach { line ->
-                Text(
-                    line,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CloverText3,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
+        if (state.settings.connectionMode != "standalone") {
+            var expanded by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(if (live) palette.success else palette.danger))
+                Text(com.luckyagent.android.ui.components.socketStateLabel(state.socketState,
+                    responding = state.isResponding, addressMissing = state.settings.apiBase.isBlank()),
+                    style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+            }
+            if (expanded) state.hostResourceLines.take(3).forEach { line ->
+                Text(line, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
+                    color = palette.textTertiary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
         HorizontalDivider(Modifier.padding(horizontal = 20.dp))
-        Box(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+        Box(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
             DrawerNavItem(nav(AppDestination.Settings), state, onSelect)
         }
     }
 }
 
 @Composable
-private fun BrandMark(avatarFile: String, size: androidx.compose.ui.unit.Dp, corner: androidx.compose.ui.unit.Dp) {
-    val model = com.luckyagent.android.ui.components.rememberAppearanceImageRequest(avatarFile)
-    if (model != null) {
-        AsyncImage(
-            model = model,
-            contentDescription = "设置头像",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size).clip(CircleShape),
-        )
-        return
-    }
-    Box(
-        Modifier
-            .size(size)
-            .clip(RoundedCornerShape(corner))
-            .background(CloverAccent),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            "✣",
-            color = MaterialTheme.colorScheme.onPrimary,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-        )
-    }
+private fun SessionToolItem(label: String, icon: ImageVector, open: () -> Unit) {
+    NavigationDrawerItem(
+        label = { Text(label, style = MaterialTheme.typography.bodyLarge, color = CloverTheme.colors.text) },
+        icon = { Icon(icon, null, modifier = Modifier.size(20.dp)) },
+        selected = false,
+        onClick = open,
+        modifier = Modifier.height(48.dp),
+        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+    )
 }
 
 @Composable
@@ -877,29 +748,23 @@ private fun DrawerNavItem(
     state: AppUiState,
     onSelect: (AppDestination) -> Unit,
 ) {
+    val palette = CloverTheme.colors
     val badge = badgeColor(item.dest, state)
     NavigationDrawerItem(
-        label = { Text(item.label) },
-        icon = {
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (state.destination == item.dest) CloverAccent.copy(alpha = .12f) else Color.Transparent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(item.icon, contentDescription = null)
-            }
+        label = { Text(item.label, style = MaterialTheme.typography.bodyLarge) },
+        icon = { Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+        badge = {
+            if (state.destination == item.dest) Icon(Icons.Outlined.Check, "当前页面", Modifier.size(18.dp))
+            else if (badge != null) Box(Modifier.size(7.dp).clip(CircleShape).background(badge))
         },
-        badge = badge?.let { color -> { Box(Modifier.size(8.dp).clip(CircleShape).background(color)) } },
         selected = state.destination == item.dest,
         onClick = { onSelect(item.dest) },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(8.dp),
         colors = NavigationDrawerItemDefaults.colors(
-            selectedContainerColor = CloverAccent.copy(alpha = .10f),
+            selectedContainerColor = palette.text.copy(alpha = .08f),
             unselectedContainerColor = Color.Transparent,
-            selectedIconColor = MaterialTheme.colorScheme.primary,
-            unselectedIconColor = CloverText2,
+            selectedIconColor = palette.text,
+            unselectedIconColor = palette.textSecondary,
             selectedTextColor = MaterialTheme.colorScheme.onSurface,
             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
         ),
@@ -924,10 +789,10 @@ private fun CronPopupBanner(
             .widthIn(max = 560.dp)
             .fillMaxWidth()
             .clickable(onClick = onOpen),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(CloverRadii.Media),
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, CloverLeaf.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, CloverTheme.colors.success.copy(alpha = 0.45f)),
     ) {
         Row(
             modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
@@ -935,7 +800,7 @@ private fun CronPopupBanner(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(title.ifBlank { "定时消息" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(body, style = MaterialTheme.typography.bodySmall, color = CloverText2, maxLines = 2)
+                Text(body, style = MaterialTheme.typography.bodySmall, color = CloverTheme.colors.textSecondary, maxLines = 2)
             }
             TextButton(onClick = onDismiss) { Text("关闭") }
         }

@@ -1,6 +1,7 @@
 package com.luckyagent.android.ui.components
 
 import android.graphics.Bitmap
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
@@ -19,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -30,9 +33,13 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.luckyagent.android.data.openui.OpenUiAction
 import com.luckyagent.android.data.openui.OpenUiDelta
+import com.luckyagent.android.data.openui.OpenUiNode
 import com.luckyagent.android.data.openui.asOpenUiDelta
 import com.luckyagent.android.data.openui.htmlSource
 import com.luckyagent.android.data.openui.mergePatch
+import com.luckyagent.android.perf.PerfProbe
+import com.luckyagent.android.ui.ChatBubble
+import com.luckyagent.android.ui.terminalMonitor
 import com.luckyagent.android.ui.OpenUiWidgetStateStore
 import com.luckyagent.android.ui.theme.CloverTheme
 import kotlinx.serialization.json.Json
@@ -73,6 +80,134 @@ class OpenUiSandboxE2ETest {
     val compose = createComposeRule()
 
     @Test
+    fun inlineHtmlParsesOnDemandOffMainAndDropsSupersededDocuments() {
+        val probe = PerfProbe.shared
+        val previousEnabled = probe.enabled
+        val previousSink = probe.sink
+        val main = Looper.getMainLooper().thread
+        val parses = CopyOnWriteArrayList<Thread>()
+        val replacing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var active by mutableStateOf(false)
+        var streaming by mutableStateOf(false)
+        var source by mutableStateOf("<p>hidden</p>")
+        fun expectDeferred() {
+            compose.waitForIdle()
+            assertNull(webView())
+            assertEquals(0, parses.size)
+        }
+        fun awaitDocument(label: String) = compose.waitUntil(15_000) {
+            javascript("document.querySelector('p') && document.querySelector('p').textContent") == "\"$label\""
+        }
+        try {
+            probe.sink = { sample ->
+                previousSink?.invoke(sample)
+                if (sample.section == "html.parse") {
+                    parses.add(Thread.currentThread())
+                    // Hold a real parse off the UI thread while a newer document replaces it.
+                    if (parses.size == 2 && Thread.currentThread() !== main) {
+                        replacing.countDown()
+                        release.await(10, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            probe.enabled = true
+            compose.setContent {
+                SandboxHost {
+                    OpenUiHtmlSandbox(
+                        treeId = "parse", nodeId = "card", source = source, baseUrl = "",
+                        dataPatch = null, initialState = null, allowExternalImages = false,
+                        canSendAction = false, active = active, streaming = streaming, headers = emptyMap(),
+                        readWidgetState = { null }, writeWidgetState = { _, _ -> false },
+                        onStructuredAction = { false }, onNotice = {},
+                    )
+                }
+            }
+            expectDeferred()
+            compose.runOnIdle { active = true; streaming = true; source = "<p>partial</p>" }
+            expectDeferred()
+            compose.runOnIdle { streaming = false; source = "x".repeat(INLINE_HTML_ACTIVE_LIMIT + 1) }
+            expectDeferred()
+            compose.runOnIdle { source = "<p>first</p>" }
+            awaitDocument("first")
+            assertEquals(1, parses.size)
+            assertTrue(parses.single() !== main)
+
+            compose.runOnIdle { source = "<p>superseded</p>" }
+            compose.waitForIdle()
+            assertTrue("Replacement parser did not start", replacing.await(5, TimeUnit.SECONDS))
+            assertNull("Old document remained mounted under new inputs", webView())
+            compose.runOnIdle { source = "<p>latest</p>" }
+            compose.waitForIdle()
+            release.countDown()
+            awaitDocument("latest")
+            compose.runOnIdle { active = false }
+            compose.waitUntil(5_000) { webView() == null }
+            compose.runOnIdle { active = true }
+            awaitDocument("latest")
+            assertEquals(3, parses.size)
+            assertTrue(parses.none { it === main })
+        } finally {
+            release.countDown()
+            probe.sink = previousSink
+            probe.enabled = previousEnabled
+        }
+    }
+
+    @Test
+    fun terminalReadsOnlyOnTapAndResumesAfterRemount() {
+        val id = "shell-12345678-1234-1234-1234-123456789abc"
+        val tree = ChatBubble(
+            id = "step", role = "tool", content = "", toolDone = true, toolName = "terminal",
+            toolArgs = """{"background":true}""", toolSuccess = true,
+            toolOutput = "task_id=$id\nbackground terminal started",
+        ).terminalMonitor(allowCancel = false)!!.openUi!!
+        val calls = CopyOnWriteArrayList<String>()
+        val store = OpenUiWidgetStateStore()
+        var active by mutableStateOf(true)
+        compose.setContent {
+            SandboxHost {
+                OpenUiTree(
+                    tree = tree, interactive = true, active = active, onAction = { _, _ -> },
+                    readWidgetState = { key -> store.read("a", tree.treeId, key) },
+                    writeWidgetState = { key, raw -> store.write("a", tree.treeId, key, raw) },
+                    onOpenUiInvoke = { call ->
+                        calls += call.operation + call.paramsJson
+                        val response = when (calls.size) {
+                            1 -> """{"task_id":"$id","offset":0,"next_offset":4,"chunk":"<br>","state":"running","total_bytes":4}"""
+                            2 -> null
+                            else -> """{"task_id":"$id","offset":4,"next_offset":8,"chunk":"oops","state":"exited","exit_code":7,"total_bytes":8}"""
+                        }
+                        call.reply(if (response == null) Result.failure(IllegalStateException("断线")) else Result.success(response))
+                    },
+                )
+            }
+        }
+        fun waitFor(text: String) = compose.waitUntil(20_000) {
+            webView() != null && javascript("document.body.innerText")?.contains(text) == true
+        }
+        waitFor("查看进度")
+        assertTrue(calls.isEmpty())
+        javascript("document.getElementById('more').click()")
+        waitFor("运行中")
+        assertEquals("0", javascript("document.getElementById('log').children.length"))
+        assertEquals("true", javascript("document.getElementById('stop').hidden"))
+        compose.runOnIdle { active = false }
+        compose.waitUntil(10_000) { webView() == null }
+        assertEquals(1, calls.size)
+        compose.runOnIdle { active = true }
+        waitFor("继续查看")
+        javascript("document.getElementById('more').click()")
+        waitFor("重试读取")
+        javascript("document.getElementById('more').click()")
+        waitFor("退出码 7")
+        assertEquals(3, calls.size)
+        assertTrue(calls.all { it.startsWith("terminal.tasks.output") && it.contains(id) })
+        assertTrue(calls.drop(1).all { it.contains("\"offset\":4") })
+        assertNull(store.read("other", tree.treeId, "output"))
+    }
+
+    @Test
     fun teachingFixtureRendersWithZeroNetworkRequestsAndSavesStateAcrossUnmountRemount() {
         val tree = loadFixtureDelta("01_teaching.json")
         val store = OpenUiWidgetStateStore()
@@ -111,6 +246,137 @@ class OpenUiSandboxE2ETest {
             }
             assertEquals(0, probe.requestCount)
         }
+    }
+
+    @Test
+    fun bareWebWidgetClickUsesSameStructuredActionAndPermissionGate() {
+        // Exact shape of the observed generated card: no helper script or operation,
+        // just a bare onclick with widget_id/action_id/label (synthetic data only).
+        val html = """
+            <button id="legacy" onclick="this.dataset.result=String(sendAction({widget_id:'card',action_id:'choose',label:'Synthetic'}))">Select</button>
+            <button id="namespaced" onclick="this.dataset.result=String(window.LuckyOpenUi.sendAction({widget_id:'card',action_id:'canonical',label:'Canonical'}))">Canonical</button>
+            <button id="bad" onclick="this.dataset.result=String(sendAction('arbitrary free text'))">Invalid</button>
+            <button id="host" onclick="this.dataset.result=String(sendAction({widget_id:'card',action_id:'install',operation:'installToolDownload'}))">Host write</button>
+        """.trimIndent()
+        val actions = CopyOnWriteArrayList<OpenUiAction>()
+        val notices = CopyOnWriteArrayList<String>()
+        var historical by mutableStateOf(false)
+        var readOnly by mutableStateOf(false)
+        var inFlight by mutableStateOf(false)
+        var allowSubmit by mutableStateOf(true)
+        compose.setContent {
+            SandboxHost {
+                val tree = OpenUiDelta(
+                    treeId = "synthetic_action",
+                    state = "complete",
+                    nodes = listOf(OpenUiNode(id = "card", type = "WebWidget", props = buildJsonObject {
+                        put("html", html)
+                        put("allow_actions", !readOnly)
+                    })),
+                )
+                OpenUiTree(
+                    tree = tree, interactive = true, isHistoricalTurn = historical, inFlightAction = inFlight,
+                    onStructuredAction = { action ->
+                        if (allowSubmit) actions += action
+                        allowSubmit
+                    },
+                    onNotice = { notices += it },
+                )
+            }
+        }
+        fun click(id: String): String? =
+            javascript("document.getElementById('$id').click();document.getElementById('$id').dataset.result")
+        fun expectGate(allowed: Boolean) {
+            // Two locked states can both report false before Compose applies the new reason.
+            compose.waitForIdle()
+            compose.waitUntil(10_000) {
+                webView() != null && javascript("window.LuckyOpenUi.canSendAction()") == allowed.toString()
+            }
+        }
+        expectGate(true)
+        assertEquals("\"true\"", click("legacy"))
+        compose.waitUntil(5_000) { actions.size == 1 }
+        assertEquals("synthetic_action", actions[0].treeId)
+        assertEquals("card", actions[0].widgetId)
+        assertEquals("choose", actions[0].actionId)
+        assertEquals("Synthetic", actions[0].values["label"])
+        assertTrue(actions[0].operation.isBlank())
+        assertEquals("\"true\"", click("namespaced"))
+        compose.waitUntil(5_000) { actions.size == 2 }
+        assertEquals("canonical", actions[1].actionId)
+
+        assertEquals("\"false\"", click("bad"))
+        compose.waitUntil(5_000) { notices.any { it.contains("格式无效") } }
+        // Deterministic host write cannot fall through to a model turn; no host is bound here.
+        assertEquals("\"false\"", click("host"))
+        assertEquals(2, actions.size)
+
+        compose.runOnIdle { allowSubmit = false }
+        assertEquals("\"false\"", click("legacy"))
+        compose.waitUntil(5_000) { notices.any { it.contains("无法发给模型") } }
+        compose.runOnIdle { allowSubmit = true; inFlight = true }
+        expectGate(false)
+        assertEquals("\"false\"", click("legacy"))
+        compose.waitUntil(5_000) { notices.any { it.contains("正在发送") } }
+        compose.runOnIdle { inFlight = false; historical = true }
+        expectGate(false)
+        assertEquals("\"false\"", click("legacy"))
+        compose.waitUntil(5_000) { notices.any { it.contains("历史对话") } }
+        compose.runOnIdle { historical = false; readOnly = true }
+        expectGate(false)
+        assertEquals("\"false\"", click("legacy"))
+        compose.waitUntil(5_000) { notices.any { it.contains("只读") } }
+        assertEquals(2, actions.size)
+    }
+
+    @Test
+    fun bareDeterministicActionStillRequiresNativeApprovalAndCancellationDoesNotWrite() {
+        val html = """<button id="ask" onclick="this.dataset.result=String(sendAction({widget_id:'card',action_id:'share',operation:'createDeliverableLink',payload:{deliverable_id:'synthetic'}}))">Ask</button>"""
+        val tree = OpenUiDelta("approve_synthetic", "complete", listOf(
+            OpenUiNode(id = "card", type = "WebWidget", policy = "mutate",
+                props = buildJsonObject { put("html", html) }),
+        ))
+        val lifecycle = CopyOnWriteArrayList<String>()
+        val modelTurns = CopyOnWriteArrayList<OpenUiAction>()
+        compose.setContent {
+            SandboxHost {
+                val scope = rememberCoroutineScope()
+                OpenUiTree(
+                    tree = tree, interactive = true,
+                    onStructuredAction = { modelTurns += it; true },
+                    onOpenUiInvoke = { call ->
+                        scope.launch {
+                            lifecycle += "prompt:" + call.operation
+                            if (call.confirm("Synthetic change", call.paramsJson)) {
+                                lifecycle += "write"
+                                call.reply(Result.success("{}"))
+                            } else {
+                                lifecycle += "cancelled"
+                                call.reply(Result.failure(IllegalStateException("cancelled")))
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        compose.waitUntil(15_000) {
+            webView() != null && javascript("document.getElementById('ask')!==null && !!window.LuckyOpenUi") == "true"
+        }
+        fun click() {
+            assertEquals("\"true\"", javascript("document.getElementById('ask').click();document.getElementById('ask').dataset.result"))
+            compose.waitUntil(5_000) { compose.onNodeWithText("确认执行").isDisplayed() }
+        }
+        click()
+        assertEquals(listOf("prompt:createDeliverableLink"), lifecycle.toList())
+        compose.onNodeWithText("取消").performClick()
+        compose.waitUntil(5_000) { lifecycle.contains("cancelled") }
+        assertFalse(lifecycle.contains("write"))
+        click()
+        assertEquals(listOf("prompt:createDeliverableLink", "cancelled", "prompt:createDeliverableLink"), lifecycle.toList())
+        compose.onNodeWithText("确认执行").performClick()
+        compose.waitUntil(5_000) { lifecycle.contains("write") }
+        assertEquals(1, lifecycle.count { it == "write" })
+        assertTrue(modelTurns.isEmpty())
     }
 
     @Test
@@ -197,7 +463,7 @@ class OpenUiSandboxE2ETest {
             }
         }
         assertSingleSandbox("霓虹雨夜：第七区档案")
-        compose.onNodeWithText("骇入电网").assertIsEnabled()
+        compose.onNodeWithText("骇入电网").assertIsEnabled().assertIsNotSelected()
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('act-badge')?.textContent")?.contains("第 1 幕") == true
         }
@@ -207,14 +473,13 @@ class OpenUiSandboxE2ETest {
             javascript("document.getElementById('act-badge')?.textContent")?.contains("第 2 幕") == true
         }
         assertEquals("\"ok\"", javascript("window.__novelNoReload"))
-        compose.onNodeWithText("✓ 骇入电网").assertIsDisplayed()
-        compose.onNodeWithText("✓ 骇入电网").assertIsNotEnabled()
+        compose.onNodeWithText("骇入电网").assertIsDisplayed().assertIsSelected().assertIsNotEnabled()
         screenshot("openui-04-novel")
 
         // Now render multi-round 05_dynamic_logic sequence and verify 3 rounds without WebView reload
         compose.runOnIdle { currentTree = logicFrames[0] }
         assertSingleSandbox("风控与优惠规则引擎")
-        compose.onNodeWithText("叠加会员券").assertIsEnabled()
+        compose.onNodeWithText("叠加会员券").assertIsEnabled().assertIsNotSelected()
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('pipeline-status')?.textContent")?.contains("阶段 1") == true
         }
@@ -231,8 +496,7 @@ class OpenUiSandboxE2ETest {
             javascript("document.getElementById('pipeline-status')?.textContent")?.contains("阶段 3") == true
         }
         assertEquals("\"alive\"", javascript("window.__logicNoReload"))
-        compose.onNodeWithText("✓ 叠加会员券").assertIsDisplayed()
-        compose.onNodeWithText("✓ 叠加会员券").assertIsNotEnabled()
+        compose.onNodeWithText("叠加会员券").assertIsDisplayed().assertIsSelected().assertIsNotEnabled()
         waitForWebDraw()
         screenshot("openui-05-dynamic-logic")
     }
@@ -518,15 +782,19 @@ class OpenUiSandboxE2ETest {
         compose.waitUntil(15_000) {
             webView() != null && javascript("document.getElementById('txt')?.textContent") == "\"Dark mode text\""
         }
+        val inlineView = requireNotNull(webView())
         compose.onNodeWithContentDescription("全屏查看").performClick()
-        compose.onNodeWithContentDescription("关闭 HTML 预览").assertIsDisplayed()
+        val closePreview = compose.onNodeWithContentDescription("关闭 HTML 预览")
         compose.waitUntil(15_000) {
-            webView() != null && javascript("window.LuckyOpenUi && window.LuckyOpenUi.getTheme().isDark") == "true"
+            closePreview.isDisplayed() && webView()?.let { it !== inlineView } == true &&
+                javascript("window.LuckyOpenUi && window.LuckyOpenUi.getTheme().isDark") == "true"
         }
-        compose.onNodeWithContentDescription("关闭 HTML 预览").performClick()
+        closePreview.performClick()
     }
 
     private fun assertSingleSandbox(title: String) {
+        // The inline document is prepared off main. Check the mounted card, not the spacer.
+        compose.waitUntil(15_000) { compose.onNodeWithContentDescription("全屏查看").isDisplayed() }
         // HTML widgets own their content. The surrounding Compose card must not repeat the title.
         compose.onNodeWithText(title).assertDoesNotExist()
         compose.onNodeWithContentDescription("全屏查看").assertIsDisplayed()

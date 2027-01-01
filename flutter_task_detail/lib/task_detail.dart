@@ -121,7 +121,7 @@ class _TaskDetailBodyState extends State<TaskDetailBody> {
     final heading = theme.textTheme.titleMedium;
     Widget section(List<Widget> content) => Card(
           elevation: 0,
-          color: Colors.white,
+          color: theme.colorScheme.surface,
           margin: const EdgeInsets.only(bottom: 12),
           child: Padding(
             padding: const EdgeInsets.all(16),

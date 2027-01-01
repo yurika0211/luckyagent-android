@@ -107,13 +107,16 @@ import com.luckyagent.android.data.api.toTaskNode
 import com.luckyagent.android.data.api.toTaskSummary
 import com.luckyagent.android.data.api.WsChatHandle
 import com.luckyagent.android.data.api.WsEvent
+import com.luckyagent.android.data.api.ConversationInbox
+import com.luckyagent.android.data.api.ConversationReturnOffer
+import com.luckyagent.android.data.api.ConversationTask
 import com.luckyagent.android.data.settings.ClientSettings
+import com.luckyagent.android.data.settings.sessionDraftStorageKey
 import com.luckyagent.android.data.settings.RuntimeEndpoint
 import com.luckyagent.android.ui.screens.ComputerLink
 import com.luckyagent.android.ui.screens.connectionFailureMessage
 import com.luckyagent.android.ui.screens.connectionHostLabel
 import com.luckyagent.android.ui.screens.manualConnection
-import com.luckyagent.android.data.standalone.StandaloneMessage
 import com.luckyagent.android.data.standalone.StandaloneSession
 import com.luckyagent.android.data.standalone.StandaloneSettings
 import com.luckyagent.android.data.standalone.buildStandaloneMessages
@@ -151,6 +154,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
@@ -269,7 +274,7 @@ internal fun normalizeAutoSessionTitle(raw: String): String? {
     return "$type(android): $summary".take(80).trimEnd()
 }
 
-enum class ProgressStatus { Active, Complete, Failed }
+enum class ProgressStatus { Active, Complete, Failed, NotExecuted }
 
 data class ChatProgressStep(
     val id: String,
@@ -291,6 +296,7 @@ data class ChatBubble(
     val toolOutput: String? = null,
     val toolDone: Boolean = false,
     val toolSuccess: Boolean? = null,
+    val toolAttempt: ToolAttempt? = null,
     val stepId: String? = null,
     val reasoningRound: Int? = null,
     val reasoningHasContent: Boolean = false,
@@ -350,11 +356,15 @@ data class PendingMedia(
 data class LuckyPendingSegment(
     val id: String,
     val sessionId: String,
+    internal val owner: String,
     val preview: String,
     val message: String,
     val attachments: List<MediaAttachment> = emptyList(),
     val error: String? = null,
-)
+) {
+    internal fun belongsTo(connection: ClientSettings, target: String = connection.sessionId): Boolean =
+        sessionId == target && owner == sessionDraftStorageKey(connection)
+}
 
 data class AttachmentNotice(
     val text: String,
@@ -393,6 +403,9 @@ data class AppUiState(
     val standaloneTokens: Int = 0,
     val sessions: List<RuntimeSession> = emptyList(),
     val sessionRecap: SessionRecapPreview? = null,
+    val mainSessionId: String? = null,
+    val conversationInbox: ConversationInbox? = null,
+    val conversationReturn: ConversationReturnOffer? = null,
     val sessionsLoading: Boolean = false,
     val sessionsError: String? = null,
     /** True when the visible sessions or history came from disk after a failed refresh. */
@@ -601,6 +614,7 @@ class AppViewModel(
 ) : ViewModel() {
     /** Survives configuration and layout changes; see [SessionSearchUiState]. */
     val sessionSearch = com.luckyagent.android.ui.screens.SessionSearchUiState()
+    internal val tabOwner = com.luckyagent.android.ui.screens.TabOwner()
     private val _ui = MutableStateFlow(
         AppUiState(
             settingsReady = false,
@@ -677,6 +691,7 @@ class AppViewModel(
     private var turnSendBaseline: Int? = null
     /** Server ordinal of that user message, resolved once history catches up. */
     private var turnUserOrdinal: Int? = null
+    private var completedReply: CompletedReply? = null
     /** In-progress turn for a session that is not on screen. Keyed by session id. */
     private val parkedTurns = mutableMapOf<String, ParkedTurn>()
     private val toolStepIndex = mutableMapOf<String, String>()
@@ -714,6 +729,11 @@ class AppViewModel(
     private val openUiActionRequestIds = mutableMapOf<String, OpenUiActionRequest>()
     private val hostCalls = OpenUiHostCalls()
     private var appInForeground = false
+    private var conversationVisitJob: Job? = null
+    private var conversationVisitOrigin: AppUiState? = null
+    private var conversationInputRevision = 0L
+    private var conversationInboxRevision = 0L
+
     private var updateDownloadJob: Job? = null
     private var attachmentNoticeJob: Job? = null
     private var attachmentDownloadJob: Job? = null
@@ -722,10 +742,11 @@ class AppViewModel(
     private var pluginsMutationJob: Job? = null
     /** In-flight slash command; cancelled when the phone leaves the computer connection. */
     private var runtimeCommandJob: Job? = null
-    /** The standalone reply in flight, if any. */
-    private var standaloneJob: Job? = null
-    /** Newest standalone attempt; only that one may settle 「正在回复」. */
+    private val standaloneRequests = Mutex()
+    @Volatile private var standaloneStopEpoch = 0
     private var standaloneRequestGeneration = 0
+    private var standaloneRender = 0
+    private var standaloneWrites = 0
 
     init {
         container.perfDiagnostics.contextProvider = {
@@ -818,7 +839,7 @@ class AppViewModel(
                     connectSocket()
                 }
             }
-            if (BuildConfig.FLUTTER_TASK_DETAIL) restoreComposerDraft(currentSessionId())
+            restoreComposerDraft(currentSessionId())
             _ui.update { it.copy(settingsReady = true) }
             if (appInForeground) setAppForeground(true)
             var previousSettings = initial
@@ -830,6 +851,7 @@ class AppViewModel(
                 val changedScope = !before.settings.sameTaskConnection(s) || before.settings.wsUrl != s.wsUrl ||
                     before.settings.standaloneApiBase != s.standaloneApiBase ||
                     before.settings.standaloneApiKey != s.standaloneApiKey
+                val draftChanged = changedScope || before.settings.draftSessionId() != s.draftSessionId()
                 val expansionScopeChanged = !before.settings.sameComposerExpansionScope(s)
                 if (expansionScopeChanged) composerExpansionRevision++
                 if (changedScope || before.settings.sessionId != s.sessionId) {
@@ -841,7 +863,14 @@ class AppViewModel(
                     attachmentDownloadJob?.cancel()
                     attachmentNoticeJob?.cancel()
                 }
-                if (BuildConfig.FLUTTER_TASK_DETAIL && changedScope) persistComposerDraft()
+                if (changedScope || before.settings.standaloneSessionId != s.standaloneSessionId) persistComposerDraft()
+                if (changedScope) {
+                    luckyPending.replaceAll { _, segment ->
+                        if (segment.error == null && segment.belongsTo(before.settings, segment.sessionId)) {
+                            segment.copy(error = "连接已切换，请核对后重试")
+                        } else segment
+                    }
+                }
                 _ui.update { current ->
                     endpointChanged = current.settings.apiBase != s.apiBase ||
                         current.settings.apiKey != s.apiKey ||
@@ -866,7 +895,13 @@ class AppViewModel(
                         trajectoryError = if (sessionChanged) null else next.trajectoryError,
                         trajectoryJson = if (sessionChanged) null else next.trajectoryJson,
                         computerLink = if (endpointChanged) ComputerLink.Unknown else current.computerLink,
-                        pendingQuote = if (current.settings.sessionId != s.sessionId) null else current.pendingQuote,
+                        composer = if (changedScope) "" else current.composer,
+                        pendingMedia = if (changedScope) emptyList() else current.pendingMedia,
+                        pendingQuote = if (changedScope || sessionChanged) null else current.pendingQuote,
+                        luckyPending = if (changedScope || sessionChanged) visibleLuckyPending(s) else current.luckyPending,
+                        luckyActive = !changedScope && current.luckyActive,
+                        luckySegments = if (changedScope) 0 else current.luckySegments,
+                        luckyAttachments = if (changedScope) 0 else current.luckyAttachments,
                         models = if (modelConnectionChanged) emptyList() else current.models,
                         activeModels = if (modelConnectionChanged) emptyMap() else current.activeModels,
                         modelsLoaded = !modelConnectionChanged && current.modelsLoaded,
@@ -880,7 +915,7 @@ class AppViewModel(
                     )
                 }
                 if (endpointChanged && s.connectionMode != "standalone") resetForEndpointChange(s)
-                if (BuildConfig.FLUTTER_TASK_DETAIL && (changedScope || before.settings.sessionId != s.sessionId)) {
+                if (draftChanged) {
                     if (changedScope) _ui.update { it.copy(draftSessionIds = emptySet(), draftPreviews = emptyMap()) }
                     restoreComposerDraft(s.sessionId)
                 }
@@ -948,7 +983,7 @@ class AppViewModel(
                 luckyActive = false,
                 luckySegments = 0,
                 luckyAttachments = 0,
-                luckyPending = luckyPending.values.filter { segment -> segment.sessionId == target },
+                luckyPending = visibleLuckyPending(settings, target),
                 progressSteps = emptyList(),
                 liveSummary = null,
                 processNotice = null,
@@ -984,10 +1019,7 @@ class AppViewModel(
                 ApprovalOption(id = "cancel", label = "取消", kind = "cancel"),
             )
         } else {
-            listOf(
-                ApprovalOption(id = "allow", label = "允许", kind = "allow_once"),
-                ApprovalOption(id = "deny", label = "拒绝", kind = "deny"),
-            )
+            approvalDecisions(text("action"))
         }
         val approval = PendingApproval(
             provider = text("provider") ?: "runtime",
@@ -1145,6 +1177,10 @@ class AppViewModel(
                 if (!inboundEventGate.admit(event, container.wsClient::isSupersededConnection)) return@collect
                 try {
                     val env = event.envelope
+                    if (isRunCancellation(event)) {
+                        applyRunCancellation(event)
+                        return@collect
+                    }
                     ensureReplayedRun(event)
                     touchRun(event)
                     markOutboundAccepted(event)
@@ -1196,6 +1232,7 @@ class AppViewModel(
                                     createdAt = extractField(env.data, "created_at") ?: env.timestamp,
                                     usage = extractUsage(env.data),
                                     attachments = attachments,
+                                    completedRequestId = requestId,
                                 )
                                 notifyChatCompleted(event.sessionId, requestId, piece ?: _ui.value.bubbles.lastOrNull { it.role == "assistant" }?.content, true)
                                 _ui.update { it.copy(isResponding = false) }
@@ -1207,40 +1244,10 @@ class AppViewModel(
                             refreshSessions()
                             if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) refreshContextInspect()
                         }
-                        "tool_call", "tool" -> if (foreground) handleToolCall(env.data)
-                        "tool_result" -> if (foreground) handleToolResult(env.data)
+                        "tool_call", "tool" -> if (foreground) handleToolCall(env.runId, env.data)
+                        "tool_result" -> if (foreground) handleToolResult(env.runId, env.data)
                         "approval", "approval_required" -> handleApprovalEvent(event)
                         "approval_resolved" -> handleApprovalResolved(event)
-                        "cancel", "cancelled" -> {
-                            val requestId = terminalRequestId(event)
-                            val visibleTurn = hasVisibleTurn(event.sessionId)
-                            val terminalForeground = isForegroundEvent(event, requestId)
-                            if (isConcurrentOpenUiTerminal(requestId, event.sessionId, terminalForeground, openUiActionRequestIds)) {
-                                completeRun(event, requestId)
-                                settleOpenUiActions(event.sessionId, requestId, failed = true)
-                                return@collect
-                            }
-                            if (!completeRun(event, requestId) && !visibleTurn) return@collect
-                            settleOpenUiActions(event.sessionId, requestId, failed = true)
-                            finishOutboundRequest(event.sessionId, requestId, success = true)
-                            if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
-                                finishAssistant(null)
-                                _ui.update {
-                                    it.copy(
-                                        isResponding = false,
-                                        activityLine = "已取消。可以重新发送这一条。",
-                                        liveSummary = null,
-                                        processNotice = "已取消",
-                                        progressSteps = it.progressSteps.map { step ->
-                                            if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
-                                        },
-                                    )
-                                }
-                                prepareNextForeground(event.sessionId)
-                            } else {
-                                finishBackgroundRun(event.sessionId)
-                            }
-                        }
                         "error" -> {
                             val requestId = terminalRequestId(event)
                             val msg = errorText(env)
@@ -1350,7 +1357,7 @@ class AppViewModel(
                                     finishOutboundRequest(event.sessionId, requestId, success = true)
                                     scheduleAutoSessionTitle(event.sessionId, requestId, null)
                                     if (terminalForeground || visibleTurn && event.sessionId == currentSessionId()) {
-                                        finishAssistant(null)
+                                        finishAssistant(null, completedRequestId = requestId)
                                         notifyChatCompleted(event.sessionId, requestId, _ui.value.bubbles.lastOrNull { it.role == "assistant" }?.content, true)
                                         _ui.update { current ->
                                             current.copy(
@@ -1486,7 +1493,7 @@ class AppViewModel(
             }
             // Stop may have run while listOutbound was reading an older snapshot.
             val (cancelled, pending) = restoredItems.partition {
-                it.sessionId in stopped && outboundChatQueue.findByRequestOrId(it.sessionId, it.id) == null
+                it.id in stopped && outboundChatQueue.findByRequestOrId(it.sessionId, it.id) == null
             }
             cancelled.forEach { removePersistedOutbound(it) }
             val inMemoryItems = outboundChatQueue.sessionIds().flatMap(outboundChatQueue::items)
@@ -1511,10 +1518,11 @@ class AppViewModel(
         }
     }
 
-    private fun persistOutbound(item: OutboundQueueItem): Job {
+    private fun persistOutbound(item: OutboundQueueItem) {
         val settings = container.settingsRepository.snapshot()
-        return enqueueOutboundPersistence(item.id) {
-            runCatching {
+        enqueueOutboundPersistence(item.id) {
+            val initial = item.status == OutboundQueueStatus.Persisting
+            val saved = writeOutboxRow {
                 container.sessionCache.saveOutbound(
                     apiBase = settings.apiBase,
                     apiKey = settings.apiKey,
@@ -1524,7 +1532,7 @@ class AppViewModel(
                         preview = item.preview,
                         message = item.message,
                         attachments = item.attachments,
-                        status = item.status.name,
+                        status = if (initial) OutboundQueueStatus.Queued.name else item.status.name,
                         requestId = item.requestId,
                         error = item.error,
                         createdAt = item.createdAt,
@@ -1532,19 +1540,34 @@ class AppViewModel(
                     ),
                 )
             }
+            if (!saved && !initial && currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) {
+                _ui.update { it.copy(snackbarMessage = "待发状态未保存，重连时请核对消息") }
+            }
+            if (initial) withContext(Dispatchers.Main.immediate) {
+                if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@withContext
+                val row = outboundChatQueue.finishPersistence(item, saved) ?: return@withContext
+                if (!saved) {
+                    if (!isCurrentSessionRunActive()) noteOutboundSendFailure(row, row.error.orEmpty())
+                }
+                publishOutboundQueue(item.sessionId)
+                dispatchNextOutbound(item.sessionId)
+            }
         }
     }
 
     private fun removePersistedOutbound(item: OutboundQueueItem): Job {
         val settings = container.settingsRepository.snapshot()
         return enqueueOutboundPersistence(item.id) {
-            runCatching {
+            val removed = writeOutboxRow {
                 container.sessionCache.removeOutbound(
                     apiBase = settings.apiBase,
                     apiKey = settings.apiKey,
                     sessionId = item.sessionId,
                     clientMessageId = item.id,
                 )
+            }
+            if (!removed && currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) {
+                _ui.update { it.copy(snackbarMessage = "未能清除本地待发记录，请在重启前核对消息") }
             }
         }
     }
@@ -1606,11 +1629,14 @@ class AppViewModel(
     }
 
     private fun trySendOutbound(item: OutboundQueueItem): Boolean {
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin) || origin.settings.wsUrl != container.settingsRepository.snapshot().wsUrl) return false
         val sessionId = item.sessionId
         val handle = container.wsClient.sendChat(
             item.message,
             attachments = item.attachments,
             sessionId = sessionId,
+            origin = origin.settings,
             requestId = item.id,
         )
         if (handle != null) {
@@ -1701,6 +1727,7 @@ class AppViewModel(
     }
 
     fun retryOutboundMessage(itemId: String) {
+        if (!composerConnectionCurrent(_ui.value)) return
         val item = outboundChatQueue.items(currentSessionId()).firstOrNull { it.id == itemId }
             ?: return
         if (item.status != OutboundQueueStatus.Failed) return
@@ -1709,10 +1736,9 @@ class AppViewModel(
         holdOutboundUntilSocketReady { force ->
             container.wsClient.connect(item.sessionId, force = force)
         }
-        val retried = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Queued, clearError = true)
+        val retried = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Persisting, clearError = true)
         if (retried != null) persistOutbound(retried)
         publishOutboundQueue(item.sessionId)
-        dispatchNextOutbound(item.sessionId)
     }
 
     /** Removes one outbound item (including stuck in-flight indicators) without touching the rest of the FIFO. */
@@ -1736,6 +1762,7 @@ class AppViewModel(
                 outboundQueue = outboundChatQueue.items(item.sessionId),
             )
         }
+        dispatchNextOutbound(item.sessionId)
     }
 
     /** Returns one queued/failed message to the composer and removes its row. */
@@ -1753,6 +1780,7 @@ class AppViewModel(
                 activityLine = null,
             )
         }
+        dispatchNextOutbound(item.sessionId)
     }
 
     private fun sessionRuns(sessionId: String): LinkedHashMap<String, ActiveRun> =
@@ -1803,13 +1831,7 @@ class AppViewModel(
         return requestId == foregroundRequestIds[event.sessionId]
     }
 
-    private fun isTerminalEvent(event: WsEvent): Boolean = when (event.envelope.type) {
-        "stream_end", "assistant_message", "final", "done", "chat_done", "message",
-        "cancel", "cancelled", "error",
-        -> true
-        "status", "info" -> extractField(event.envelope.data, "state")?.equals("idle", ignoreCase = true) == true
-        else -> false
-    }
+    private fun isTerminalEvent(event: WsEvent): Boolean = isTerminalFrame(event)
 
     private fun terminalRequestId(event: WsEvent): String? {
         if (!isTerminalEvent(event)) return eventRequestId(event)
@@ -2156,7 +2178,7 @@ class AppViewModel(
         // Replay updates records. Only an explicit still-executing mark may
         // light 「生成中」. A historical status or reasoning frame must not.
         if (!replayRegistersLiveRun(event.envelope)) return
-        registerRun(container.wsClient.replayHandle(event.sessionId, requestId, event.connectionId))
+        registerRun(container.wsClient.replayHandle(event, requestId))
     }
 
     private fun errorText(env: com.luckyagent.android.data.api.WsEnvelope): String =
@@ -2287,7 +2309,7 @@ class AppViewModel(
         return historyMessageCount.coerceAtLeast(historyStartIndex + historyMessages.size)
     }
 
-    private fun handleToolCall(data: kotlinx.serialization.json.JsonElement?) {
+    private fun handleToolCall(runId: String?, data: kotlinx.serialization.json.JsonElement?) {
         foldAssistantRound()
         val name = extractToolName(data) ?: "tool"
         // The tree reaches the client as `ui_delta`; showing the raw call would
@@ -2295,9 +2317,9 @@ class AppViewModel(
         if (name == "present_ui") return
         val stepId = extractField(data, "step_id").orEmpty()
         val args = extractToolArgs(data)
-        val stepKey = "$currentTurnId:$stepId"
+        val stepKey = toolStepKey(currentTurnId, runId, stepId, extractField(data, "tool_call_id"))
         val id = when {
-            stepId.isNotBlank() -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
+            stepKey != null -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
             else -> "tool-$currentTurnId-${System.currentTimeMillis()}"
         }
         upsertToolBubble(
@@ -2312,7 +2334,7 @@ class AppViewModel(
         _ui.update { it.copy(activityLine = "正在使用$name") }
     }
 
-    private fun handleToolResult(data: kotlinx.serialization.json.JsonElement?) {
+    private fun handleToolResult(runId: String?, data: kotlinx.serialization.json.JsonElement?) {
         val name = extractToolName(data) ?: "tool"
         // Its acknowledgement is a rendering instruction, not a result to read.
         if (name == "present_ui") return
@@ -2334,22 +2356,16 @@ class AppViewModel(
             ?: extractField(data, "display")
             ?: extractText(data)
             ?: "")
-        val success = when (val raw = (data as? JsonObject)?.get("success")) {
-            is JsonPrimitive -> when {
-                raw.isString -> raw.contentOrNull?.toBooleanStrictOrNull() ?: true
-                else -> runCatching { raw.content.toBooleanStrict() }.getOrElse {
-                    raw.contentOrNull?.toBooleanStrictOrNull() ?: true
-                }
-            }
-            else -> true
-        }
-        val attachments = distinctMedia(extractAttachments(data))
-        val stepKey = "$currentTurnId:$stepId"
-        val id = when {
-            stepId.isNotBlank() -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
+        val attempt = liveToolAttempt(runId, data)
+        val success = attempt.liveSuccess(data, output)
+        val attachments = if (attempt.queued) emptyList() else distinctMedia(extractAttachments(data))
+        val stepKey = toolStepKey(currentTurnId, runId, stepId, extractField(data, "tool_call_id"))
+        val originalId = when {
+            stepKey != null -> toolStepIndex[stepKey] ?: "tool-$stepKey".also { toolStepIndex[stepKey] = it }
             else -> _ui.value.bubbles.lastOrNull { it.role == "tool" && it.toolName == name && !it.toolDone }?.id
                 ?: "tool-${System.currentTimeMillis()}"
         }
+        val id = _ui.value.bubbles.toolResultId(originalId, attempt)
         upsertToolBubble(
             id = id,
             name = name,
@@ -2357,17 +2373,30 @@ class AppViewModel(
             done = true,
             success = success,
             output = output,
+            attempt = attempt,
             attachments = attachments,
         )
         upsertProgress(
             ChatProgressStep(
                 id = "tool-$id",
-                label = if (success) "$name finished" else "$name failed",
-                status = if (success) ProgressStatus.Complete else ProgressStatus.Failed,
+                label = when (success) {
+                    true -> "$name finished"
+                    false -> "$name failed"
+                    null -> "$name · ${attempt.preparationLabel}"
+                },
+                status = when (success) {
+                    true -> ProgressStatus.Complete
+                    false -> ProgressStatus.Failed
+                    null -> ProgressStatus.NotExecuted
+                },
             ),
         )
         _ui.update {
-            it.copy(activityLine = if (success) "已完成$name" else "${name}失败。回到聊天后重试这一条。")
+            it.copy(activityLine = when (success) {
+                true -> "已完成$name"
+                false -> "${name}失败。回到聊天后重试这一条。"
+                null -> "$name · ${attempt.preparationLabel}"
+            })
         }
     }
 
@@ -2519,6 +2548,7 @@ class AppViewModel(
         done: Boolean,
         success: Boolean?,
         output: String?,
+        attempt: ToolAttempt? = null,
         attachments: List<ChatMedia> = emptyList(),
     ) {
         val safeArgs = args
@@ -2529,20 +2559,23 @@ class AppViewModel(
             val idx = list.indexOfLast { it.id == id }
             if (idx >= 0) {
                 val old = list[idx]
+                val result = attempt ?: old.toolAttempt
                 list[idx] = old.copy(
                     role = "tool",
+                    toolAttempt = result,
                     toolName = name,
                     toolArgs = safeArgs?.takeIf { it.isNotBlank() } ?: old.toolArgs,
                     toolOutput = safeOutput?.takeIf { it.isNotBlank() } ?: old.toolOutput,
                     toolDone = done || old.toolDone,
-                    toolSuccess = success ?: old.toolSuccess,
+                    toolSuccess = if (done) success else old.toolSuccess,
                     attachments = if (safeAttachments.isNotEmpty()) safeAttachments else old.attachments,
                     content = buildToolContent(
                         name = name,
                         args = safeArgs?.takeIf { it.isNotBlank() } ?: old.toolArgs,
                         output = safeOutput?.takeIf { it.isNotBlank() } ?: old.toolOutput,
                         done = done || old.toolDone,
-                        success = success ?: old.toolSuccess,
+                        success = if (done) success else old.toolSuccess,
+                        preparation = result?.preparationLabel,
                     ),
                     searchText = null,
                     stepId = old.stepId,
@@ -2552,7 +2585,8 @@ class AppViewModel(
                     ChatBubble(
                         id = id,
                         role = "tool",
-                        content = buildToolContent(name, safeArgs, safeOutput, done, success),
+                        content = buildToolContent(name, safeArgs, safeOutput, done, success, attempt?.preparationLabel),
+                        toolAttempt = attempt,
                         toolName = name,
                         toolArgs = safeArgs,
                         toolOutput = safeOutput,
@@ -2562,6 +2596,12 @@ class AppViewModel(
                         stepId = id.removePrefix("tool-").takeIf { it != id },
                     ),
                 )
+            }
+            if (done) list.annotateQueuedTools(currentTurnOnly = true)
+            if (done && name == "terminal") {
+                list.firstOrNull { it.id == id }?.terminalMonitor()?.let { card ->
+                    if (list.none { it.id == card.id }) list.insertBeforeStreamingAnswer(card)
+                }
             }
             st.copy(bubbles = list)
         }
@@ -2834,12 +2874,14 @@ class AppViewModel(
         createdAt: String? = null,
         usage: TokenUsage? = null,
         attachments: List<ChatMedia> = emptyList(),
+        completedRequestId: String? = null,
     ) {
         assistantFlushJob?.cancel()
         assistantFlushJob = null
         val pending = assistantPending.toString()
         assistantPending.setLength(0)
         val id = assistantBufferId
+        val finalId = id ?: "a-${System.currentTimeMillis()}"
         val waitingTree = consumePendingOpenUi()
         _ui.update { st ->
             val updated = finalizeAssistantBubbles(
@@ -2853,7 +2895,7 @@ class AppViewModel(
                 waitingTree = waitingTree,
                 maxChars = MAX_UI_MESSAGE_CHARS,
                 maxAttachments = MAX_UI_ATTACHMENTS,
-                fallbackBubbleId = "a-${System.currentTimeMillis()}",
+                fallbackBubbleId = finalId,
                 isPlaceholder = ::isEmptyTurnStatusPlaceholder,
             )
             st.copy(
@@ -2865,6 +2907,11 @@ class AppViewModel(
         }
         assistantBufferId = null
         assistantBufferIndex = null
+        if (completedRequestId != null && _ui.value.bubbles.lastOrNull()?.id == finalId) {
+            completedReply = CompletedReply(
+                currentSessionId(), completedRequestId, finalId, turnUserOrdinal ?: turnSendBaseline,
+            )
+        }
         // The turn is over, so its anchor no longer applies to the next one.
         turnSendBaseline = null
         turnUserOrdinal = null
@@ -2939,7 +2986,7 @@ class AppViewModel(
     }
 
     fun navigate(dest: AppDestination) {
-        if (BuildConfig.FLUTTER_TASK_DETAIL && _ui.value.destination == AppDestination.Chat &&
+        if (_ui.value.destination == AppDestination.Chat &&
             dest != AppDestination.Chat
         ) persistComposerDraft()
         _ui.update {
@@ -2986,7 +3033,7 @@ class AppViewModel(
             clearSelectedBackgroundTask()
             return true
         }
-        if (_ui.value.destination == AppDestination.RuntimeConfig) {
+        if (_ui.value.destination == AppDestination.RuntimeConfig || _ui.value.destination == AppDestination.Gateways) {
             navigate(AppDestination.Settings)
             return true
         }
@@ -2998,12 +3045,16 @@ class AppViewModel(
     fun setAppForeground(value: Boolean) {
         appInForeground = value
         if (!_ui.value.settingsReady) return
-        if (!value && BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
+        if (!value) {
+            persistComposerDraft()
+            _ui.update { it.copy(conversationReturn = null) }
+        }
         if (value) {
             ensureRuntimeWatch()
             startApprovalPolling()
             refreshForegroundCronPending()
             startProactiveBannerPolling()
+            visitConversation()
         } else {
             stopRuntimeWatch()
             stopApprovalPolling()
@@ -3018,7 +3069,9 @@ class AppViewModel(
      * the worker retries. This is not FCM and does not clear stored tasks.
      */
     private fun refreshForegroundCronPending() {
-        if (!container.settingsRepository.snapshot().notifyOnCron) return
+        val origin = _ui.value
+        fun current() = taskConnectionMatches(origin) && container.settingsRepository.snapshot().notifyOnCron
+        if (!current()) return
         if (isStandaloneConnection()) return
         viewModelScope.launch {
             val capability = container.notifications.cronNotificationCapability()
@@ -3027,7 +3080,9 @@ class AppViewModel(
                 .getSharedPreferences(com.luckyagent.android.data.work.CronWatchWorker.PREFS, android.content.Context.MODE_PRIVATE)
                 .getString(com.luckyagent.android.data.work.CronWatchWorker.KEY_DEVICE_ID, null)
                 ?: return@launch
-            val pending = container.api.pendingCronResults(deviceId, limit = 10).getOrNull() ?: return@launch
+            if (!current()) return@launch
+            val pending = container.api.pendingCronResults(deviceId, limit = 10, origin = origin.settings).getOrNull() ?: return@launch
+            if (!current()) return@launch
             val item = newestPending(pending.items) ?: return@launch
             val prefs = container.appContext.getSharedPreferences(
                 com.luckyagent.android.data.work.CronWatchWorker.PREFS,
@@ -3039,7 +3094,7 @@ class AppViewModel(
             // Already submitted on this device: retry the ACK only. Do not
             // raise the in-app card or the system notification again.
             if (posted.contains(item.execution.id)) {
-                container.api.ackCronDelivery(item.delivery.id, deviceId)
+                container.api.ackCronDelivery(item.delivery.id, deviceId, origin.settings)
                 return@launch
             }
             val failed = item.execution.status.equals("failed", ignoreCase = true)
@@ -3061,7 +3116,8 @@ class AppViewModel(
                     posted.remember(item.execution.id).encoded(),
                 )
                 .apply()
-            container.api.ackCronDelivery(item.delivery.id, deviceId)
+            container.api.ackCronDelivery(item.delivery.id, deviceId, origin.settings)
+            if (!current()) return@launch
             _ui.update {
                 it.copy(cronPopup = CronPopup(
                     jobId = item.task.id,
@@ -3229,6 +3285,10 @@ class AppViewModel(
         if (proactivePollingJob?.isActive == true) return
         proactivePollingJob = viewModelScope.launch {
             while (isActive && appInForeground) {
+                val origin = _ui.value
+                if (origin.mainSessionId != null && origin.destination == AppDestination.Chat) {
+                    refreshConversationInbox(origin)
+                }
                 refreshProactiveBannersInternal()
                 delay(15_000L)
             }
@@ -3240,6 +3300,106 @@ class AppViewModel(
         proactivePollingJob = null
         proactiveRefreshJob?.cancel()
         proactiveRefreshJob = null
+    }
+
+    fun visitConversation() {
+        val origin = _ui.value
+        if (!origin.settingsReady || !appInForeground || isStandaloneConnection() ||
+            origin.destination != AppDestination.Chat
+        ) return
+        if (conversationVisitJob?.isActive == true && conversationVisitOrigin?.let(::chatCurrent) == true) return
+        conversationVisitJob?.cancel()
+        conversationVisitOrigin = origin
+        val input = conversationInputRevision
+        conversationVisitJob = viewModelScope.launch {
+            val mainId = container.api.mainConversation(origin.settings).getOrNull()?.sessionId?.takeIf { it.isNotBlank() }
+                ?: return@launch
+            if (!chatCurrent(origin) || !appInForeground) return@launch
+            _ui.update { it.copy(mainSessionId = mainId) }
+            val selected = origin.settings.sessionId
+            if (selected == "android-main" && _ui.value.bubbles.isEmpty() && returnIdle(origin, input) &&
+                container.api.defaultConversationAbsent(origin.settings).getOrNull() == true &&
+                _ui.value.bubbles.isEmpty() && returnIdle(origin, input)
+            ) {
+                selectSession(mainId)
+                return@launch
+            }
+            launch { refreshConversationInbox(origin) }
+            if (mainId != selected || origin.settings.mainReturnMode == "off") return@launch
+            delay(300L)
+            if (!returnIdle(origin, input)) return@launch
+            val deviceId = withContext(Dispatchers.IO) { proactiveDeviceId() }
+            val offer = container.api.claimConversationReturn(selected, deviceId, origin.settings)
+                .getOrNull()?.offer ?: return@launch
+            val show = returnIdle(origin, input)
+            val ack = container.api.ackConversationReturn(selected, deviceId, offer.ticket, show, origin.settings)
+            if (show && ack.getOrNull()?.shown == true && returnIdle(origin, input)) {
+                _ui.update { it.copy(conversationReturn = offer) }
+            }
+        }
+    }
+
+    private fun returnIdle(origin: AppUiState, input: Long): Boolean {
+        val current = _ui.value
+        return appInForeground && chatCurrent(origin) && current.destination == AppDestination.Chat &&
+            container.settingsRepository.snapshot().mainReturnMode == origin.settings.mainReturnMode &&
+            conversationInputRevision == input && current.composer.isBlank() && current.pendingMedia.isEmpty() &&
+            current.outboundQueue.isEmpty() && !current.isResponding
+    }
+
+    private suspend fun refreshConversationInbox(origin: AppUiState) {
+        val id = origin.settings.sessionId
+        val revision = ++conversationInboxRevision
+        val inbox = container.api.conversationInbox(id, origin.settings).getOrNull() ?: return
+        if (revision == conversationInboxRevision && chatCurrent(origin) && appInForeground) {
+            _ui.update { current ->
+                val through = maxOf(inbox.readThrough, current.conversationInbox?.readThrough ?: 0L)
+                current.copy(conversationInbox = inbox.copy(readThrough = through))
+            }
+        }
+    }
+
+    fun markConversationInboxRead() {
+        val origin = _ui.value
+        val through = origin.conversationInbox?.items?.maxOfOrNull { it.sequence } ?: return
+        viewModelScope.launch {
+            val ack = container.api.ackConversationInbox(origin.settings.sessionId, through, origin.settings).getOrNull()
+            if (ack?.acked == true && chatCurrent(origin)) {
+                _ui.update { current ->
+                    current.copy(conversationInbox = current.conversationInbox?.let {
+                        it.copy(readThrough = maxOf(it.readThrough, through))
+                    })
+                }
+            }
+        }
+    }
+
+    fun stopConversationTask(task: ConversationTask) {
+        val origin = _ui.value
+        if (task.deliverySessionId != origin.settings.sessionId) return
+        viewModelScope.launch {
+            val ack = container.api.cancelConversationTask(task.deliverySessionId, task.taskId, origin.settings).getOrNull()
+            if (!chatCurrent(origin)) return@launch
+            if (ack?.cancelled != true) showSnackbar("任务未停止，请刷新进度")
+            refreshConversationInbox(origin)
+        }
+    }
+
+    fun dismissConversationReturn() {
+        _ui.update { it.copy(conversationReturn = null) }
+    }
+
+    fun giveConversationFeedback(offer: ConversationReturnOffer, helpful: Boolean? = null, intrusive: Boolean? = null) {
+        val origin = _ui.value
+        if (origin.conversationReturn?.ticket != offer.ticket) return
+        viewModelScope.launch {
+            val feedback = container.api.conversationReturnFeedback(
+                origin.settings.sessionId, offer.ticket, helpful, intrusive, origin.settings,
+            ).getOrNull()
+            if (chatCurrent(origin)) {
+                showSnackbar(if (feedback?.recorded == true) "已记录反馈" else "暂时无法保存反馈")
+            }
+        }
     }
 
     fun refreshProactiveBannersOnce() {
@@ -3255,13 +3415,16 @@ class AppViewModel(
         val deviceId = withContext(Dispatchers.IO) { proactiveDeviceId() }
         proactiveCoordinator.reconcilePendingAcks(deviceId)
         val listResp = container.api.getProactiveRecommendations(deviceId).getOrNull() ?: return
+        val recommendations = listResp.recommendations.filterNot {
+            it.sessionId?.startsWith("la-main-") == true && !it.taskId.isNullOrBlank()
+        }
         val claimed = listResp.claims.toMutableList()
         val alreadyClaimedRecs = claimed
             .filter { it.deviceId == deviceId && it.claimToken.isNotBlank() && (it.state == "claimed" || it.state == "acked") }
             .map { it.recommendationId }
             .toSet()
         val dismissed = withContext(Dispatchers.IO) { proactiveStorage.getDismissedIds() }
-        val toClaim = listResp.recommendations.filter { rec ->
+        val toClaim = recommendations.filter { rec ->
             rec.recommendationId.isNotBlank() &&
                 !dismissed.contains(rec.recommendationId) &&
                 !alreadyClaimedRecs.contains(rec.recommendationId)
@@ -3275,7 +3438,7 @@ class AppViewModel(
             claimed += newClaims
         }
         val visible = proactiveCoordinator.selectVisibleBanners(
-            recommendations = listResp.recommendations,
+            recommendations = recommendations,
             claims = claimed,
             currentDeviceId = deviceId,
         )
@@ -4076,7 +4239,8 @@ class AppViewModel(
     }
 
     fun updateComposer(value: String) {
-        _ui.update { it.copy(composer = value) }
+        if (value != _ui.value.composer) conversationInputRevision++
+        _ui.update { it.copy(composer = value, conversationReturn = it.conversationReturn.takeIf { value.isBlank() }) }
     }
 
     private fun invalidateComposerExpansion() {
@@ -4402,12 +4566,17 @@ class AppViewModel(
         if (settings.activeRuntimeEndpointId == id) refreshSessions()
     }
 
-    fun setChatBackground(uri: android.net.Uri?) {
+    fun setChatBackground(uri: android.net.Uri?) = setChatBackground(uri, preset = "")
+
+    internal fun setChatBackground(preset: com.luckyagent.android.data.settings.V5Wallpaper) =
+        setChatBackground(preset.resourceUri(container.appContext), preset.key)
+
+    private fun setChatBackground(uri: android.net.Uri?, preset: String) {
         importAppearance(
             uri = uri,
             fileName = com.luckyagent.android.data.settings.AppearanceStore.BACKGROUND_FILE,
             maxEdge = 1600,
-            apply = { settings, savedName -> settings.copy(chatBackgroundFile = savedName) },
+            apply = { settings, savedName -> settings.copy(chatBackgroundFile = savedName, chatBackgroundPreset = preset) },
             cleared = "已恢复默认聊天背景",
             saved = "聊天背景已更换，回到对话页就能看到",
             failed = "这张图片没能换成背景，换一张 JPG 或 PNG 再试",
@@ -4425,7 +4594,7 @@ class AppViewModel(
             maxEdge = 512,
             apply = { settings, savedName -> settings.copy(avatarFile = savedName) },
             cleared = "已恢复默认头像",
-            saved = "头像已更换，对话页顶栏和助手消息旁会显示",
+            saved = "头像已更换",
             failed = "这张图片没能换成头像，换一张 JPG 或 PNG 再试",
         )
     }
@@ -4442,10 +4611,13 @@ class AppViewModel(
         if (_ui.value.appearanceBusy) return
         val context = container.appContext
         if (uri == null) {
-            updateSettings { apply(it, "") }
-            _ui.update { it.copy(snackbarMessage = cleared) }
-            viewModelScope.launch(Dispatchers.IO) {
-                com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
+            _ui.update { it.copy(appearanceBusy = true) }
+            viewModelScope.launch {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    com.luckyagent.android.data.settings.AppearanceStore.clear(context, fileName)
+                }
+                updateSettings { apply(it, "") }
+                _ui.update { it.copy(appearanceBusy = false, snackbarMessage = cleared) }
             }
             return
         }
@@ -4472,7 +4644,7 @@ class AppViewModel(
 
     fun updateSettings(transform: (com.luckyagent.android.data.settings.ClientSettings) -> com.luckyagent.android.data.settings.ClientSettings) {
         val prev = container.settingsRepository.snapshot()
-        if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
+        persistComposerDraft()
         container.settingsRepository.update(transform)
         val next = container.settingsRepository.snapshot()
         if (!prev.sameComposerExpansionScope(next)) invalidateComposerExpansion()
@@ -4486,8 +4658,12 @@ class AppViewModel(
                 prev.activeRuntimeEndpointId != next.activeRuntimeEndpointId
         if (endpointChanged) {
             openUiActionRequestIds.clear()
-            _ui.update { clearOpenUiOnEndpointChange(it, openUiWidgetStateStore) }
+            _ui.update {
+                clearOpenUiOnEndpointChange(it, openUiWidgetStateStore)
+                    .copy(mainSessionId = null, conversationInbox = null, conversationReturn = null)
+            }
         }
+        if (next.mainReturnMode == "off") _ui.update { it.copy(conversationReturn = null) }
         if (prev.notifyOnCron != next.notifyOnCron) {
             if (next.notifyOnCron && next.connectionMode == "runtime") {
                 CronWatchWork.enqueue(container.appContext, _ui.value.cronJobs)
@@ -4508,7 +4684,7 @@ class AppViewModel(
                     luckyActive = false,
                     luckySegments = 0,
                     luckyAttachments = 0,
-                    luckyPending = luckyPending.values.filter { segment -> segment.sessionId == next.sessionId },
+                    luckyPending = visibleLuckyPending(next),
                 )
             }
         }
@@ -4581,10 +4757,7 @@ class AppViewModel(
                 showStandaloneSession()
             } else {
                 // Leaving standalone proves the phone is done with that attempt.
-                container.standalone.cancel()
-                standaloneJob?.cancel()
-                standaloneJob = null
-                standaloneRequestGeneration += 1
+                invalidateStandaloneRequests()
                 val runtimeSessionId = next.sessionId.ifBlank { "android-main" }
                 historySessionId = runtimeSessionId
                 historyMessages = emptyList()
@@ -4900,6 +5073,8 @@ class AppViewModel(
                 processNotice = if (parked != null && activeRuns[target]?.isNotEmpty() == true) parked.processNotice else null,
                 contextInspect = null,
 
+                conversationInbox = it.conversationInbox.takeIf { leaving == target },
+                conversationReturn = it.conversationReturn.takeIf { leaving == target },
                 sessionRecap = it.sessions.firstOrNull { session -> session.id == target }
                     ?.let { session -> SessionRecapPreview(target, connection.apiBase, session.recap) },
                 contextInspectError = null,
@@ -4907,7 +5082,7 @@ class AppViewModel(
                 luckyActive = false,
                 luckySegments = 0,
                 luckyAttachments = 0,
-                luckyPending = luckyPending.values.filter { it.sessionId == target },
+                luckyPending = visibleLuckyPending(connection, target),
                 activityLine = "正在读取这轮对话",
             ))
         }
@@ -4959,9 +5134,10 @@ class AppViewModel(
             val apiBase = connection.apiBase
             val apiKey = connection.apiKey
             try {
-                if (reset) {
+                // A disk snapshot or cache miss must not erase a newer socket reply.
+                if (reset && !(refreshing && forceSync)) {
                     val painted = paintCachedHistory(apiBase, apiKey, target)
-                    if (!painted && currentSessionId() == target) {
+                    if (!painted && currentSessionId() == target && _ui.value.bubbles.isEmpty()) {
                         historyMessages = emptyList()
                         historyLoadError = null
                         historyBodiesFull = true
@@ -5121,7 +5297,10 @@ class AppViewModel(
         forceSync: Boolean = false,
     ) {
         if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey)) return
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val cached = runCatching { container.sessionCache.sessionMeta(apiBase, sessionId, apiKey) }.getOrNull()
+        if (!taskConnectionMatches(origin) || currentSessionId() != sessionId || historySessionId != sessionId) return
         val remote = _ui.value.sessions.firstOrNull { it.id == sessionId }
         val action = when {
             !historyBodiesFull || historyMessages.any { it.contentTruncated } -> HistorySync.Invalidate
@@ -5150,8 +5329,9 @@ class AppViewModel(
             limit = SessionCachePolicy.LATEST_PAGE,
             offset = 0,
             includeFull = true,
+            origin = origin.settings,
         )
-        if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+        if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
         result.onSuccess { fetch ->
             if (isStandaloneConnection()) return@onSuccess
             if (fetch.notModified) {
@@ -5195,13 +5375,16 @@ class AppViewModel(
 
     private suspend fun syncFullHistory(apiBase: String, apiKey: String, sessionId: String) {
         if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey)) return
+        val origin = _ui.value
+        if (!taskConnectionMatches(origin)) return
         val result = container.api.sessionHistory(
             sessionId,
             limit = null,
             offset = 0,
             includeFull = true,
+            origin = origin.settings,
         )
-        if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+        if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
         result.onSuccess { fetch ->
             if (fetch.notModified) {
                 finishHistoryRefresh(sessionId, offline = false, activity = historyLoadedLine(sessionId))
@@ -5313,17 +5496,20 @@ class AppViewModel(
         // server total, not from how many rows happen to be cached. Messages that
         // arrived since the cache was painted would otherwise push the page past
         // the window start and turn one "load older" into a full refetch.
+        val origin = _ui.value
         val cached = currentHistoryPage()
         var offset = olderHistoryOffset(cached.messageCount, cached.startIndex)
         var attempts = 0
         while (true) {
+            if (!taskConnectionMatches(origin)) return
             val result = container.api.sessionHistory(
                 sessionId,
                 limit = SessionCachePolicy.LATEST_PAGE,
                 offset = offset,
                 includeFull = true,
+                origin = origin.settings,
             )
-            if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
+            if (!taskConnectionMatches(origin) || isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return
             val failure = result.exceptionOrNull()
             if (failure != null) {
                 if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId) return
@@ -5605,7 +5791,8 @@ class AppViewModel(
             }
             // A stored row and its still-pending outbox copy are one message.
             // Appending the copy put it under its own answer.
-            val stored = (bubbles + live).distinctBy { it.id }
+            val recent = completedReply?.missingRows(sessionId, current.bubbles, bubbles).orEmpty()
+            val stored = (bubbles + recent + live).distinctBy { it.id }
             val hidden = current.hiddenMessageIds
             val visible = stored.filterNot { bubble ->
                 com.luckyagent.android.data.settings.hiddenMessageKey(sessionId, bubble.id) in hidden
@@ -6115,7 +6302,8 @@ class AppViewModel(
 
     fun persistComposerDraft() {
         val state = _ui.value
-        val sessionId = state.settings.sessionId
+        if (!state.settingsReady) return
+        val sessionId = state.settings.draftSessionId()
         if (sessionId.isBlank()) return
         val media = state.pendingMedia.map { item ->
             com.luckyagent.android.ui.util.draftMediaFrom(item.uri, item.fileName, item.mimeType, item.descriptor, item.sendOriginal)
@@ -6139,8 +6327,13 @@ class AppViewModel(
         }
     }
 
-    private fun restoreComposerDraft(sessionId: String) {
-        val draft = container.settingsRepository.sessionDraft(sessionId)
+    private fun ClientSettings.draftSessionId() = if (connectionMode == "standalone") standaloneSessionId else sessionId
+
+    private fun restoreComposerDraft(target: String) {
+        val owner = _ui.value.settings
+        val sessionId = if (owner.connectionMode == "standalone") owner.standaloneSessionId else target
+        if (sessionDraftStorageKey(owner) != sessionDraftStorageKey(container.settingsRepository.snapshot())) return
+        val draft = container.settingsRepository.sessionDraft(sessionId, owner)
         val quote = draft?.takeIf { it.quoteMessageId.isNotBlank() }?.let {
             MessageQuote(it.quoteMessageId, it.quoteRole, it.quoteContent)
         }
@@ -6154,7 +6347,7 @@ class AppViewModel(
                 error = if (item.fileUrl == null) "附件尚未上传，请重试" else null,
                 descriptor = item.fileUrl?.let {
                     com.luckyagent.android.data.api.MediaAttachment(
-                        type = "document",
+                        type = item.type,
                         fileId = item.fileId,
                         fileUrl = item.fileUrl,
                         filePath = item.filePath,
@@ -6193,7 +6386,15 @@ class AppViewModel(
         }
     }
 
+    private fun composerConnectionCurrent(origin: AppUiState): Boolean {
+        val stored = container.settingsRepository.snapshot()
+        return taskConnectionMatches(origin) && stored.wsUrl == origin.settings.wsUrl &&
+            stored.sessionId == origin.settings.sessionId && stored.standaloneApiBase == origin.settings.standaloneApiBase &&
+            stored.standaloneApiKey == origin.settings.standaloneApiKey
+    }
+
     fun sendComposer() {
+        if (!composerConnectionCurrent(_ui.value)) return
         if (_ui.value.settings.connectionMode == "standalone") {
             if (_ui.value.composer.trim().equals("/stop", ignoreCase = true)) {
                 _ui.update { it.copy(composer = "") }
@@ -6285,12 +6486,15 @@ class AppViewModel(
         checkStandalone()
     }
 
-    /** Aborts the standalone reply in flight and clears its indicators. */
-    private fun stopStandalone(notice: String? = "已停止") {
+    private fun invalidateStandaloneRequests() {
+        standaloneStopEpoch++
+        standaloneRequestGeneration++
+        standaloneRender++
         container.standalone.cancel()
-        standaloneJob?.cancel()
-        standaloneJob = null
-        standaloneRequestGeneration += 1
+    }
+
+    private fun stopStandalone(notice: String? = "已停止") {
+        invalidateStandaloneRequests()
         _ui.update { it.copy(isResponding = false, standaloneNotice = notice) }
     }
 
@@ -6303,16 +6507,28 @@ class AppViewModel(
     }
 
     fun compactStandalone() {
-        val settings = container.settingsRepository.snapshot()
-        val session = container.standaloneStore.load(settings.standaloneSessionId)
-        val compacted = compactStandaloneSession(session, keepRecentTokens = 800)
-        if (compacted == null) {
-            _ui.update { it.copy(standaloneNotice = "还没有足够的旧消息可以压缩") }
+        if (!isStandaloneConnection()) return
+        if (_ui.value.isResponding || standaloneWrites != 0) {
+            _ui.update { it.copy(standaloneNotice = "请在回复结束后压缩") }
             return
         }
-        container.standaloneStore.save(compacted)
-        showStandaloneSession(compacted)
-        _ui.update { it.copy(standaloneNotice = "已压缩更早的对话，最近几条还在") }
+        val settings = standaloneSettings()
+        val render = ++standaloneRender
+        viewModelScope.launch {
+            try {
+                val compacted = container.standaloneStore.update(settings.sessionId) {
+                    compactStandaloneSession(it, keepRecentTokens = 800)
+                }
+                if (render != standaloneRender || !isStandaloneRequestCurrent(settings)) return@launch
+                if (compacted != null) renderStandaloneSession(compacted, render)
+                if (render != standaloneRender || !isStandaloneRequestCurrent(settings)) return@launch
+                _ui.update { it.copy(standaloneNotice = if (compacted == null) "还没有足够的旧消息可以压缩" else "已压缩更早的对话，最近几条还在") }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (render == standaloneRender) standaloneStorageError()
+            }
+        }
     }
 
     private fun checkStandalone() {
@@ -6320,8 +6536,12 @@ class AppViewModel(
         // The probe shares the client's active call, so a stop cancels it too.
         // Capture the generation: a cancelled probe must not report a failure.
         val generation = standaloneRequestGeneration
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            container.standalone.check(settings).onSuccess { resolvedModel ->
+        viewModelScope.launch {
+            val probe = standaloneRequests.withLock {
+                if (generation != standaloneRequestGeneration || !isStandaloneRequestCurrent(settings)) return@launch
+                withContext(Dispatchers.IO) { container.standalone.check(settings) }
+            }
+            probe.onSuccess { resolvedModel ->
                 if (generation != standaloneRequestGeneration) return@onSuccess
                 if (!isStandaloneRequestCurrent(settings)) return@onSuccess
                 if (settings.model.isBlank() && resolvedModel.isNotBlank()) {
@@ -6358,10 +6578,10 @@ class AppViewModel(
             return
         }
         val sessionId = settings.sessionId
-        val stored = container.standaloneStore.load(sessionId)
+        val turnId = UUID.randomUUID().toString()
         val searchQuery = text.removePrefix("/search").trim().takeIf { text.startsWith("/search") && it.isNotBlank() }
         val userBubble = ChatBubble(
-            id = "su-${System.currentTimeMillis()}",
+            id = "su-$turnId",
             role = "user",
             content = text,
             createdAt = nowIsoTimestamp(),
@@ -6369,93 +6589,105 @@ class AppViewModel(
         pushBubble(userBubble)
         _ui.update { it.copy(composer = "", isResponding = true, standaloneNotice = if (searchQuery != null) "正在搜索" else "正在回复") }
         val generation = ++standaloneRequestGeneration
-        standaloneJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val epoch = standaloneStopEpoch
+        standaloneRender++
+        standaloneWrites++
+        viewModelScope.launch {
+            val store = container.standaloneStore
+            fun stopped() = epoch != standaloneStopEpoch || !isStandaloneSessionCurrent(sessionId)
+            var persisted = false
             try {
-                var session = stored.copy(messages = stored.messages + StandaloneMessage("user", text))
-                var promptSession = stored
-                // A stop bumps the generation; a blocking search/complete already in
-                // flight cannot be interrupted mid-call, so every step re-checks this
-                // before spending another request or writing the reply.
-                fun stopped() = generation != standaloneRequestGeneration
-                fun persistAbandoned() {
-                    container.standaloneStore.save(session)
+                try {
+                    store.addUser(sessionId, turnId, text)
+                    persisted = true
+                } finally {
+                    standaloneWrites--
                 }
-
-                val search = searchQuery?.let { query ->
-                    container.standalone.search(query).fold(
-                        onSuccess = { result ->
-                            val searchMessage = StandaloneMessage("assistant", result, kind = "search")
-                            session = session.copy(messages = session.messages + searchMessage)
-                            promptSession = promptSession.copy(messages = promptSession.messages + searchMessage)
-                            result
-                        },
-                        onFailure = { error ->
-                            val notice = "这次没有拿到外部结果：${error.message ?: "搜索失败"}"
-                            val searchMessage = StandaloneMessage("assistant", notice, kind = "search")
-                            session = session.copy(messages = session.messages + searchMessage)
-                            promptSession = promptSession.copy(messages = promptSession.messages + searchMessage)
-                            notice
-                        },
-                    )
-                }
-                if (stopped()) {
-                    persistAbandoned()
-                    return@launch
-                }
-                val prompt = buildStandaloneMessages(
-                    promptSession,
-                    if (search != null) "请结合这次搜索结果回答：\n$search\n\n用户问题：$text" else text,
-                )
-                val reply = container.standalone.complete(settings, prompt).fold(
-                    onSuccess = { it },
-                    onFailure = { error ->
-                        container.standaloneStore.save(session)
-                        // A cancelled call reports OkHttp's own text; the user asked
-                        // to stop, so keep 「已停止」 instead of showing a failure.
-                        if (stopped()) return@launch
-                        if (isStandaloneSessionCurrent(sessionId)) {
-                            showStandaloneSession(session)
-                            _ui.update { it.copy(standaloneNotice = error.message ?: "模型请求失败，已有消息还在") }
+                // The network client has one cancellable call. Queue replies, but
+                // allow later user turns to reach disk while the first call waits.
+                standaloneRequests.withLock {
+                    if (stopped() || !isStandaloneRequestCurrent(settings)) return@launch
+                    val history = store.load(sessionId)
+                    val prior = withContext(Dispatchers.Default) {
+                        val index = history.messages.indexOfFirst { it.turnId == turnId }
+                        if (index < 0) null else history.copy(messages = history.messages.take(index))
+                    } ?: return@launch
+                    if (stopped()) return@launch
+                    val search = searchQuery?.let { query ->
+                        withContext(Dispatchers.IO) {
+                            container.standalone.search(query).getOrElse { "这次没有拿到外部结果：${it.message ?: "搜索失败"}" }
                         }
-                        return@launch
-                    },
-                )
-                if (stopped()) {
-                    persistAbandoned()
-                    return@launch
+                    }
+                    if (stopped() || !isStandaloneRequestCurrent(settings)) return@launch
+                    val result = withContext(Dispatchers.IO) {
+                        val question = if (search != null) "请结合这次搜索结果回答：\n$search\n\n用户问题：$text" else text
+                        container.standalone.complete(settings, buildStandaloneMessages(prior, question))
+                    }
+                    if (stopped()) return@launch
+                    val saved = if (result.isSuccess || search != null) {
+                        store.addReply(sessionId, turnId, search, result.getOrNull(), ::stopped)
+                    } else store.load(sessionId)
+                    if (saved != null && !stopped() && standaloneWrites == 0) {
+                        renderStandaloneSession(saved, ++standaloneRender)
+                    }
+                    if (!stopped() && generation == standaloneRequestGeneration) {
+                        val notice = when {
+                            result.isFailure -> result.exceptionOrNull()?.message ?: "模型请求失败，已有消息还在"
+                            saved != null && saved.summary != history.summary -> "上下文已自动压缩"
+                            else -> null
+                        }
+                        _ui.update { it.copy(standaloneNotice = notice) }
+                    }
                 }
-                session = session.copy(
-                    title = session.title.ifBlank { text.take(24) },
-                    messages = session.messages + StandaloneMessage("assistant", reply),
-                )
-                val compacted = if (standaloneContextTokens(session) > 3000) compactStandaloneSession(session) else null
-                val saved = compacted ?: session
-                container.standaloneStore.save(saved)
-                if (!isStandaloneSessionCurrent(sessionId)) return@launch
-                showStandaloneSession(saved)
-                _ui.update { it.copy(standaloneNotice = if (compacted != null) "上下文已自动压缩" else null) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (isStandaloneRequestCurrent(settings)) {
+                    if (!persisted) _ui.update { state ->
+                        state.copy(
+                            composer = listOf(text, state.composer).filter(String::isNotEmpty).joinToString("\n"),
+                            bubbles = state.bubbles.filterNot { it.id == userBubble.id },
+                        )
+                    }
+                    standaloneStorageError()
+                }
             } finally {
-                // Every exit, including a cancel or a failed request, releases the
-                // indicator. A newer attempt owns it and settles it itself.
-                if (generation == standaloneRequestGeneration) {
-                    _ui.update { it.copy(isResponding = false) }
-                }
+                if (generation == standaloneRequestGeneration) _ui.update { it.copy(isResponding = false) }
             }
         }
     }
 
-    private fun showStandaloneSession(session: StandaloneSession? = null) {
+    private fun standaloneStorageError() {
+        _ui.update { it.copy(historyLoading = false, standaloneNotice = "会话读写失败，原文件已保留，请检查存储空间") }
+    }
+
+    private fun showStandaloneSession() {
         if (!isStandaloneConnection()) return
-        val settings = container.settingsRepository.snapshot()
-        val loaded = session ?: container.standaloneStore.load(settings.standaloneSessionId)
-        val bubbles = loaded.messages.mapIndexed { index, message ->
-            ChatBubble(
-                id = "standalone-$index-${message.content.hashCode()}",
-                role = if (message.kind == "search") "search" else message.role,
-                content = message.content,
-            )
+        val settings = standaloneSettings()
+        val render = ++standaloneRender
+        viewModelScope.launch {
+            try {
+                renderStandaloneSession(container.standaloneStore.load(settings.sessionId), render)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (render == standaloneRender && isStandaloneRequestCurrent(settings)) standaloneStorageError()
+            }
         }
-        _ui.update { it.copy(bubbles = bubbles, standaloneTokens = standaloneContextTokens(loaded), historyLoading = false) }
+    }
+
+    private suspend fun renderStandaloneSession(loaded: StandaloneSession, render: Int) {
+        val (bubbles, tokens) = withContext(Dispatchers.Default) {
+            loaded.messages.mapIndexed { index, message ->
+                ChatBubble(
+                    id = "standalone-$index-${message.content.hashCode()}",
+                    role = if (message.kind == "search") "search" else message.role,
+                    content = message.content,
+                )
+            } to standaloneContextTokens(loaded)
+        }
+        if (render != standaloneRender || !isStandaloneSessionCurrent(loaded.id)) return
+        _ui.update { it.copy(bubbles = bubbles, standaloneTokens = tokens, historyLoading = false) }
     }
 
     private fun standaloneSettings(): StandaloneSettings {
@@ -6493,11 +6725,9 @@ class AppViewModel(
             preview = preview,
             message = message,
             attachments = descriptors,
-            // The dispatcher promotes exactly one queued item to Sending.
-            status = OutboundQueueStatus.Queued,
+            status = OutboundQueueStatus.Persisting,
         )
         outboundChatQueue.add(item)
-        val persisted = persistOutbound(item)
         if (!wasRunning) {
             currentTurnId = "turn-${System.currentTimeMillis()}"
             turnSendBaseline = confirmedTurnBaseline()
@@ -6532,22 +6762,14 @@ class AppViewModel(
                 processNotice = null,
                 outboundQueue = outboundChatQueue.items(sessionId),
                 activityLine = if (wasRunning) {
-                    "消息已排队 · 当前队列 ${outboundChatQueue.items(sessionId).count { item -> item.status == OutboundQueueStatus.Sending || item.status == OutboundQueueStatus.Queued }} 条"
+                    "消息已排队 · 当前队列 ${outboundChatQueue.items(sessionId).count { item -> item.status == OutboundQueueStatus.Sending || item.status == OutboundQueueStatus.Queued || item.status == OutboundQueueStatus.Persisting }} 条"
                 } else {
                     it.activityLine
                 },
                 progressSteps = listOf(ChatProgressStep("phase-thinking", "Thinking through the request", ProgressStatus.Active)),
             )
         }
-        // Only the dispatcher sends, and only after this row is durable. A
-        // process death before that replays the same id instead of losing it.
-        persisted.invokeOnCompletion { cause ->
-            if (cause == null) viewModelScope.launch {
-                if (outboundChatQueue.findByRequestOrId(sessionId, item.id) != null) {
-                    dispatchNextOutbound(sessionId)
-                }
-            }
-        }
+        persistOutbound(item)
     }
 
     private fun dispatchPendingSessions() {
@@ -6592,6 +6814,7 @@ class AppViewModel(
         val segment = LuckyPendingSegment(
             id = id,
             sessionId = sessionId,
+            owner = sessionDraftStorageKey(_ui.value.settings),
             preview = displayText.ifBlank { "附件" }.take(80),
             message = message,
             attachments = descriptors,
@@ -6620,19 +6843,29 @@ class AppViewModel(
     }
 
     private fun deliverLuckySegment(segment: LuckyPendingSegment) {
+        val origin = _ui.value
+        fun current() = composerConnectionCurrent(origin) && segment.belongsTo(origin.settings) && luckyPending[segment.id] === segment
+        if (!current()) return
         val handle = container.wsClient.sendChat(
             segment.message,
             attachments = segment.attachments,
             sessionId = segment.sessionId,
             trackLease = false,
             requestId = segment.id,
+            origin = origin.settings,
         )
         if (handle != null) {
             inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
             return
         }
         viewModelScope.launch {
-            if (!container.wsClient.awaitConnected(segment.sessionId)) {
+            if (!current()) return@launch
+            val connected = container.wsClient.awaitConnected(segment.sessionId)
+            if (!current()) {
+                if (luckyPending[segment.id] === segment) markLuckySegmentFailed(segment.id, "会话已切换，请核对后重试")
+                return@launch
+            }
+            if (!connected) {
                 markLuckySegmentFailed(segment.id, container.wsClient.lastError.value ?: "连接超时，没有送进收集，点重试")
                 return@launch
             }
@@ -6642,6 +6875,7 @@ class AppViewModel(
                 sessionId = segment.sessionId,
                 trackLease = false,
                 requestId = segment.id,
+                origin = origin.settings,
             )
             if (retry == null) markLuckySegmentFailed(segment.id, "没有送进收集，点重试")
             else inboundEventGate.reopenRun(retry.sessionId, retry.requestId)
@@ -6656,7 +6890,7 @@ class AppViewModel(
     private fun markLuckySegmentFailed(id: String, error: String) {
         val current = luckyPending[id] ?: return
         luckyPending[id] = current.copy(error = error)
-        publishLuckyPending(error)
+        if (current.belongsTo(_ui.value.settings)) publishLuckyPending(error)
     }
 
     private fun publishLuckyPending(activity: String? = null) {
@@ -6669,12 +6903,19 @@ class AppViewModel(
         }
     }
 
-    private fun visibleLuckyPending(): List<LuckyPendingSegment> =
-        luckyPending.values.filter { it.sessionId == currentSessionId() }
+    private fun visibleLuckyPending(
+        settings: ClientSettings = _ui.value.settings,
+        target: String = settings.sessionId,
+    ): List<LuckyPendingSegment> {
+        if (luckyPending.isEmpty()) return emptyList()
+        val owner = sessionDraftStorageKey(settings)
+        return luckyPending.values.filter { it.sessionId == target && it.owner == owner }
+    }
 
     fun retryLuckySegment(id: String) {
         val segment = luckyPending[id] ?: return
-        if (segment.sessionId != currentSessionId()) return
+        val origin = _ui.value
+        if (segment.error == null || !composerConnectionCurrent(origin) || !segment.belongsTo(origin.settings)) return
         container.wsClient.connect(segment.sessionId, force = true)
         luckyPending[id] = segment.copy(error = null)
         publishLuckyPending("正在重新送进 Lucky 收集")
@@ -6696,7 +6937,7 @@ class AppViewModel(
             return
         }
         if (action == "cancel") {
-            luckyPending.entries.removeIf { it.value.sessionId == sessionId }
+            luckyPending.entries.removeIf { it.value.belongsTo(_ui.value.settings, sessionId) }
         }
         when (action) {
             "on" -> _ui.update { it.copy(luckyActive = true, activityLine = "Lucky 已开启，接下来的消息会先收集") }
@@ -6848,30 +7089,71 @@ class AppViewModel(
         }
     }
 
+    private fun applyRunCancellation(event: WsEvent) {
+        val sessionId = event.sessionId
+        // Never fall back to an unrelated foreground or the first in-flight row.
+        val run = activeRuns[sessionId]?.values?.singleOrNull { it.handle.matchesCancellation(event) } ?: return
+        val requestId = run.handle.requestId
+        val foreground = foregroundRequestIds[sessionId] == requestId
+        if (!completeRun(sessionId, requestId)) return
+        inboundEventGate.markCancelled(sessionId, requestId)
+        settleOpenUiActions(sessionId, requestId, failed = true)
+        val item = outboundChatQueue.findByRequestOrId(sessionId, requestId)
+        if (item != null) {
+            stoppedDuringRestore?.add(item.id)
+            outboundChatQueue.remove(item.id)?.let(::removePersistedOutbound)
+            publishOutboundQueue(sessionId)
+        }
+        if (foreground && sessionId == currentSessionId()) {
+            finishAssistant(null)
+            _ui.update {
+                it.copy(
+                    activityLine = "已取消。可以重新发送这一条。",
+                    isResponding = false,
+                    liveSummary = null,
+                    processNotice = "已取消",
+                    progressSteps = it.progressSteps.map { step ->
+                        if (step.status == ProgressStatus.Active) step.copy(label = "已取消", status = ProgressStatus.Complete) else step
+                    },
+                )
+            }
+            prepareNextForeground(sessionId)
+        }
+        if (item != null) dispatchNextOutbound(sessionId)
+    }
+
     fun cancelRun() {
         val sessionId = currentSessionId()
-        activeRuns[sessionId]?.keys?.forEach { inboundEventGate.markCancelled(sessionId, it) }
-        activeRuns[sessionId]?.values?.firstOrNull()?.let { run ->
-            container.wsClient.cancel(run.handle)
+        val runs = activeRuns[sessionId]
+        if (runs.isNullOrEmpty()) {
+            // No server target. Stop at most one local unsent item, including
+            // a pending disk write. Leave unrelated queued and failed rows intact.
+            val local = outboundChatQueue.items(sessionId).firstOrNull {
+                it.status == OutboundQueueStatus.Persisting || it.status == OutboundQueueStatus.Queued
+            }
+            if (local == null) {
+                _ui.update { it.copy(activityLine = "没有可定位的回复，未发送取消请求") }
+                return
+            }
+            stoppedDuringRestore?.add(local.id)
+            outboundChatQueue.remove(local.id)?.let(::removePersistedOutbound)
+            publishOutboundQueue(sessionId)
+            _ui.update { state ->
+                val pending = state.outboundQueue.any { it.status != OutboundQueueStatus.Failed }
+                state.copy(
+                    activityLine = "已取消本地待发消息",
+                    isResponding = pending,
+                    progressSteps = if (pending) state.progressSteps else emptyList(),
+                )
+            }
+            dispatchNextOutbound(sessionId)
+            return
         }
-        // Stop covers the whole session. Serialize each delete behind previous
-        // saves so a late write cannot replay a cancelled turn on restart.
-        stoppedDuringRestore?.add(sessionId)
-        outboundChatQueue.removeSession(sessionId).forEach { removePersistedOutbound(it) }
-        publishOutboundQueue(sessionId)
-        clearRuns(sessionId)
-        settleOpenUiActions(sessionId, requestId = null, failed = true)
-        finishAssistant(null)
+        val run = foregroundRequestIds[sessionId]?.let { runs[it] } ?: runs.values.singleOrNull()
+        val sent = run != null && container.wsClient.cancel(run.handle)
+        // A successful WebSocket write is not a cancellation acknowledgement.
         _ui.update {
-            it.copy(
-                activityLine = "已取消。可以重新发送这一条。",
-                isResponding = false,
-                liveSummary = null,
-                processNotice = "已取消",
-                progressSteps = it.progressSteps.map { step ->
-                    if (step.status == ProgressStatus.Active) step.copy(label = "Cancelled", status = ProgressStatus.Complete) else step
-                },
-            )
+            it.copy(activityLine = if (sent) "正在等待服务端确认取消" else "取消未送达，请在连接恢复后重试")
         }
     }
 
@@ -7707,7 +7989,7 @@ class AppViewModel(
                 historyCountConfirmed = true
                 autoTitleBlocked.remove(session.id)
                 if (isPlaceholderSessionTitle(session.title ?: title)) autoTitleCandidates += session.id
-                if (BuildConfig.FLUTTER_TASK_DETAIL) persistComposerDraft()
+                persistComposerDraft()
                 if (!setSelectedSession(origin, session.id)) return@launch
                 foregroundRequestIds.remove(session.id)
                 resetAssistantStream()
@@ -8673,9 +8955,11 @@ internal fun createOpenUiHostBackend(
             }
             ?: api.listDeliverables(settings).getOrNull()?.let { resp ->
                 val items = resp.deliverables.ifEmpty { resp.entries }
-                matchedEntry = items.firstOrNull {
-                    it.id == deliverable || it.filePath == deliverable || it.fileName == deliverable
-                }
+                matchedEntry = items.firstOrNull { it.id == deliverable }
+                    ?: items.firstOrNull {
+                        !Regex("[0-9a-f]{16}").matches(deliverable) &&
+                            (it.filePath == deliverable || it.fileName == deliverable)
+                    }
                 matchedEntry?.fileUrl?.takeIf { it.isNotBlank() }
                     ?: matchedEntry?.filePath?.let { artifactDescriptorFor(it, settings.apiBase)?.fileUrl }
             }
