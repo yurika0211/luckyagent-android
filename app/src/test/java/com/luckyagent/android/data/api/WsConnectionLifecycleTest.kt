@@ -106,6 +106,60 @@ class WsConnectionLifecycleTest {
     ).jsonObject
 
     @Test
+    fun closingDuringUpgradeCannotPublishReadyWithoutAReplay() = runBlocking {
+        val examined = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val attempts = AtomicInteger()
+        val network = transport
+        val closingTransport = object : OkHttpClient() {
+            override fun newWebSocket(request: okhttp3.Request, listener: WebSocketListener): WebSocket {
+                if (attempts.incrementAndGet() != 1) return network.newWebSocket(request, listener)
+                return network.newWebSocket(request, object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                        // Use a real upgraded socket. OkHttp refuses sends after close is queued.
+                        webSocket.close(1000, "closing before replay")
+                        listener.onOpen(webSocket, response)
+                        examined.countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) =
+                        listener.onClosing(webSocket, code, reason)
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
+                        listener.onClosed(webSocket, code, reason)
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) =
+                        listener.onFailure(webSocket, t, response)
+                })
+            }
+        }
+        client.disconnect()
+        client = LuckyAgentWsClient(settings, closingTransport)
+        val firstFrames = LinkedBlockingQueue<String>()
+        val first = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) { firstFrames.offer(text) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }
+        server.enqueue(MockResponse().withWebSocketUpgrade(first))
+        val connection = client.connect("s-main")
+        try {
+            assertTrue(examined.await(5, TimeUnit.SECONDS))
+            assertEquals(ConnectionHealth.Recovering, client.connectionLiveness(connection).health)
+            assertFalse(client.awaitConnected("s-main", 50))
+            assertEquals(null, firstFrames.poll())
+        } finally {
+            release.countDown()
+        }
+        val second = TestPeer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(second))
+        assertTrue(client.awaitConnected("s-main", 5_000))
+        assertEquals("reconnect", second.nextFrame()["type"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun gatewayRetryAfterDelaysUpgradeAndRestoresReplayOnly() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(530).setHeader("Retry-After", "2"))
         val peer = TestPeer()

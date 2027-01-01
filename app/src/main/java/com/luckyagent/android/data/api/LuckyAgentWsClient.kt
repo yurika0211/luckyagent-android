@@ -379,8 +379,17 @@ class LuckyAgentWsClient internal constructor(
                             return
                         }
                         connection.socketRef.set(webSocket)
+                        if (!sendReconnect(connection, webSocket)) {
+                            // Ignore callbacks from this unusable upgrade once recovery is scheduled.
+                            connection.generation += 1
+                            connection.socketRef.set(null)
+                            connection.readiness.value = SocketState.Reconnecting
+                            connection.markDown()
+                            webSocket.cancel()
+                            scheduleReconnect(connection, "replay not queued")
+                            return
+                        }
                         connection.reconnectAttempt.set(0)
-                        sendReconnect(connection, webSocket)
                         connection.readiness.value = SocketState.Connected
                         connection.markUp()
                         markCurrentConnected(connection)
