@@ -1185,6 +1185,12 @@ class AppViewModel(
                         applyRunCancellation(event)
                         return@collect
                     }
+                    // A session notification has no authority over a running or queued chat.
+                    if (isTerminalEvent(event)) {
+                        val wireSession = env.sessionId
+                        if (!wireSession.isNullOrBlank() && wireSession != event.sessionId) return@collect
+                        if (hasVisibleTurn(event.sessionId) && terminalRequestId(event) == null) return@collect
+                    }
                     ensureReplayedRun(event)
                     touchRun(event)
                     markOutboundAccepted(event)
@@ -1213,7 +1219,7 @@ class AppViewModel(
                                 settleOpenUiActions(event.sessionId, requestId, failed = false)
                                 return@collect
                             }
-                            if (!terminalFrameShouldSettle(visibleTurn, requestId)) {
+                            if (requestId == null) {
                                 val piece = extractFullResponse(env.data) ?: extractText(env.data)
                                 if (!piece.isNullOrBlank()) {
                                     if (event.sessionId == currentSessionId()) {
@@ -1263,34 +1269,14 @@ class AppViewModel(
                                 }
                                 return@collect
                             }
-                            val matched = completeRun(event, requestId)
-                            val visibleStuck = !matched &&
-                                event.sessionId == currentSessionId() &&
-                                (
-                                    isCurrentSessionRunActive() ||
-                                        _ui.value.isResponding ||
-                                        _ui.value.bubbles.any { it.streaming }
-                                    )
-                            if (visibleStuck) {
-                                // The frame may omit the request id after a journal
-                                // gap. The visible session still has to leave 「生成中」.
-                                // Anything visibly working is proof enough; an id alone
-                                // is not, or a replayed old error would invent a failure.
-                                clearRuns(event.sessionId)
-                            } else if (!matched) {
-                                // Nothing on screen to fix, but a send may still be
-                                // queued as Sending with no id to close it by lookup.
-                                // Leaving it open would block every later message in
-                                // this session, since firstQueued() skips Sending.
-                                failInFlightOutbound(event.sessionId, msg)
-                                return@collect
-                            }
+                            if (requestId == null) return@collect
+                            completeRun(event, requestId)
                             val settled = settleOpenUiActions(event.sessionId, requestId, failed = true)
                             if (event.sessionId == currentSessionId() && settled?.isChartApply == true) {
                                 failOpenUiChart(msg, settled.selectionKey)
                             }
                             finishOutboundRequest(event.sessionId, requestId, success = false, error = msg)
-                            if (foreground || visibleStuck) {
+                            if (foreground) {
                                 finishInterruptedAssistant()
                                 pushBubble(
                                     ChatBubble(
@@ -1687,7 +1673,6 @@ class AppViewModel(
         val item = requestId
             ?.takeIf(String::isNotBlank)
             ?.let { outboundChatQueue.findByRequestOrId(sessionId, it) }
-            ?: outboundChatQueue.firstInFlight(sessionId)
             ?: run {
                 dispatchNextOutbound(sessionId)
                 return
@@ -1839,10 +1824,11 @@ class AppViewModel(
 
     private fun terminalRequestId(event: WsEvent): String? {
         if (!isTerminalEvent(event)) return eventRequestId(event)
-        val explicit = event.envelope.parentId?.takeIf(String::isNotBlank)
-            ?: event.envelope.runId?.takeIf(String::isNotBlank)
-        val runs = activeRuns[event.sessionId].orEmpty()
-        return selectTerminalRunId(explicit, runs.keys, foregroundRequestIds[event.sessionId])
+        val session = event.sessionId
+        return selectTerminalRunId(event.envelope.parentId, event.envelope.runId) { id ->
+            activeRuns[session]?.containsKey(id) == true ||
+                outboundChatQueue.findByRequestOrId(session, id)?.status?.isInFlight() == true
+        }
     }
 
     private fun hasVisibleTurn(sessionId: String): Boolean {
@@ -2292,23 +2278,6 @@ class AppViewModel(
 
     private fun ownsOutboundLease(sessionId: String): Boolean =
         activeRuns[sessionId]?.values?.any { it.handle.ownsLease } == true
-
-    /**
-     * An error frame without a request id cannot close its queue item by lookup,
-     * so the message the user just sent would stay on 「发送中」 while the composer
-     * already says the request failed. Fail whatever is still awaiting a receipt
-     * by id, using the same persisted row so a retry keeps its client id.
-     */
-    private fun failInFlightOutbound(sessionId: String, message: String) {
-        val stuck = outboundChatQueue.items(sessionId).filter { it.status.isInFlight() }
-        if (stuck.isEmpty()) return
-        stuck.forEach { item ->
-            val failed = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Failed, error = message)
-            if (failed != null) persistOutbound(failed)
-        }
-        publishOutboundQueue(sessionId)
-        dispatchNextOutbound(sessionId)
-    }
 
     private fun markOutboundAccepted(event: WsEvent) {
         val requestId = eventRequestId(event) ?: return

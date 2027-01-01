@@ -238,14 +238,24 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun identicalStoredTextRetiresOneOutstandingRowOldestFirst() {
+    fun restoredQueueOnlyRetiresTheRunIdentifiedInHistory() {
+        val pending = listOf(item("A", message = "same"), item("B", message = "same"))
+        val history = listOf(
+            userMessage("same", createdAt = "2027-01-01T01:00:01Z"),
+            ProviderMessage(role = "assistant", content = "finished", runId = "A"),
+        )
+        assertEquals(setOf("A"), confirmedOutboundIds(pending, history))
+    }
+
+    @Test
+    fun identicalStoredTextCannotRetireUnsentRows() {
         val pending = listOf(
             item("first", message = "status?", createdAt = 1),
             item("second", message = "status?", createdAt = 2),
         )
         val history = listOf(userMessage("status?", createdAt = "1970-01-01T00:00:00.001Z"))
 
-        assertEquals(setOf("first"), confirmedOutboundIds(pending, history))
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
     @Test
@@ -257,11 +267,11 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun storedTextWithoutATimestampStillConfirmsUntilTheServerEchoesIds() {
+    fun queuedTextWithoutTimestampRemainsPending() {
         val pending = listOf(item("outbound-1", message = "status?", createdAt = 5_000))
         val history = listOf(userMessage("status?"))
 
-        assertEquals(setOf("outbound-1"), confirmedOutboundIds(pending, history))
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
     @Test
@@ -380,7 +390,7 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun failedChipIsDeletedWhenHistoryHoldsTheSameTextAtOrAfterTheSend() {
+    fun laterHistoryTextDoesNotRetireAFailedChip() {
         val pending = listOf(
             item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 120_000L, error = "offline"),
         )
@@ -390,8 +400,7 @@ class ChatSendQueueTest {
 
         val confirmed = confirmedOutboundIds(pending, history)
 
-        assertEquals(setOf("failed-1"), confirmed)
-        assertTrue(pending.filterNot { it.id in confirmed }.none { it.status == OutboundQueueStatus.Failed })
+        assertTrue(confirmed.isEmpty())
     }
 
     @Test
@@ -404,14 +413,14 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun oneHistoryLineClearsAtMostOneFailedRow() {
+    fun untaggedHistoryDoesNotRetireEitherFailedRow() {
         val pending = listOf(
             item("failed-1", status = OutboundQueueStatus.Failed, message = "好", createdAt = 1_000L),
             item("failed-2", status = OutboundQueueStatus.Failed, message = "好", createdAt = 2_000L),
         )
         val history = listOf(userMessage("好", createdAt = "1970-01-01T00:00:03.000Z"))
 
-        assertEquals(setOf("failed-1"), confirmedOutboundIds(pending, history))
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
     @Test
