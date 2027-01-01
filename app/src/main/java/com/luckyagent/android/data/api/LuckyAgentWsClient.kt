@@ -409,7 +409,7 @@ class LuckyAgentWsClient internal constructor(
                             _state.value = SocketState.Error
                         }
                         // A rejected key needs a settings change or an explicit retry.
-                        if (!unauthorized) scheduleReconnect(connection, "failure")
+                        if (!unauthorized) scheduleReconnect(connection, "failure", response)
                     }
                 }
 
@@ -509,10 +509,21 @@ class LuckyAgentWsClient internal constructor(
         }
     }
 
-    private fun scheduleReconnect(connection: ManagedConnection, reason: String) {
+    private fun retryAfterMillis(response: Response?): Long {
+        if (response == null || (response.code != 429 && response.code !in 500..599)) return 0L
+        val value = response.header("Retry-After")?.trim() ?: return 0L
+        if (value.isNotEmpty() && value.all { it in '0'..'9' }) {
+            return TimeUnit.SECONDS.toMillis(value.toLongOrNull() ?: Long.MAX_VALUE)
+        }
+        val until = response.headers.getDate("Retry-After") ?: return 0L
+        return (until.time - System.currentTimeMillis()).coerceAtLeast(0L)
+    }
+
+    private fun scheduleReconnect(connection: ManagedConnection, reason: String, response: Response? = null) {
         if (connection.userClosed.get() || connections[connection.id] !== connection) return
         val attempt = connection.reconnectAttempt.incrementAndGet()
-        val delayMs = (RECONNECT_BASE_MS * attempt).coerceAtMost(RECONNECT_MAX_MS)
+        val localDelay = (RECONNECT_BASE_MS * attempt).coerceAtMost(RECONNECT_MAX_MS)
+        val delayMs = maxOf(localDelay, retryAfterMillis(response))
         if (isCurrent(connection)) {
             _state.value = SocketState.Reconnecting
             _reconnectInfo.value = "reconnect $attempt in ${delayMs}ms ($reason)"
