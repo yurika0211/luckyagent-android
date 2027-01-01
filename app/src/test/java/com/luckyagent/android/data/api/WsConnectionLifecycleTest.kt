@@ -106,6 +106,31 @@ class WsConnectionLifecycleTest {
     ).jsonObject
 
     @Test
+    fun gatewayRetryAfterDelaysUpgradeAndRestoresReplayOnly() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(530).setHeader("Retry-After", "2"))
+        val peer = TestPeer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(peer))
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { client.awaitConnected("s-main", 8_000) }
+        assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+        assertEquals(null, server.takeRequest(1400, TimeUnit.MILLISECONDS))
+        assertTrue(ready.await())
+        assertEquals("reconnect", peer.nextFrame()["type"]?.jsonPrimitive?.content)
+        assertEquals(null, peer.frames.poll(100, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun malformedGatewayHintUsesLocalBackoffAndRejectedKeyStopsRetries() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(502).setHeader("Retry-After", "invalid"))
+        server.enqueue(MockResponse().setResponseCode(401).setHeader("Retry-After", "1"))
+        assertFalse(client.awaitConnected("s-main", 4_000))
+        assertEquals(SocketState.Error, client.state.value)
+        assertEquals(2, server.requestCount)
+        assertNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals(null, server.takeRequest(1400, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
     fun cancelOnlyTargetsTheChosenChatInASharedSession() = runBlocking {
         val peer = connectedPeer()
         val first = client.sendChat("one", requestId = "run-a")!!
