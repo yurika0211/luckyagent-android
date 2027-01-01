@@ -1465,17 +1465,13 @@ class AppViewModel(
                     preview = cached.preview,
                     message = cached.message,
                     attachments = cached.attachments,
-                    // A process restart cannot know whether a previous frame
-                    // reached the computer. Replay the same client id. This is
-                    // safe only while the runtime dedupes on client_message_id,
-                    // including after the idempotency window expires. Accepted,
-                    // ServerQueued, and Running are replayed too; there is no
-                    // local proof they were stored.
-                    requestId = null,
-                    status = if (cached.status == OutboundQueueStatus.Failed.name) {
-                        OutboundQueueStatus.Failed
-                    } else {
-                        OutboundQueueStatus.Queued
+                    // In-flight frames may already have started work. Restore their identity
+                    // and wait for history or a scoped terminal instead of dispatching them again.
+                    requestId = cached.requestId,
+                    status = when (cached.status) {
+                        OutboundQueueStatus.Persisting.name -> OutboundQueueStatus.Queued
+                        else -> OutboundQueueStatus.entries.find { it.name == cached.status }
+                            ?: OutboundQueueStatus.Sending
                     },
                     error = cached.error,
                     createdAt = cached.createdAt,
@@ -1498,6 +1494,7 @@ class AppViewModel(
             val cachedPage = runCatching {
                 container.sessionCache.loadPage(settings.apiBase, current, settings.apiKey)
             }.getOrNull()
+            if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@launch
             if (cachedPage != null) {
                 confirmedOutbound(current, cachedPage.messages).forEach { id ->
                     outboundChatQueue.remove(id)?.let(::removePersistedOutbound)
@@ -5312,7 +5309,9 @@ class AppViewModel(
         val page = runCatching { container.sessionCache.loadPage(apiBase, sessionId, apiKey) }.getOrNull() ?: return false
         if (!currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return false
         if (historyMessages.isNotEmpty()) return true
-        applyHistoryPage(sessionId, page, offline = _ui.value.showingOfflineCache)
+        applyHistoryPage(sessionId, page, offline = _ui.value.showingOfflineCache) {
+            currentCacheConnectionMatches(apiBase, apiKey)
+        }
         runCatching { container.sessionCache.touchOpened(apiBase, sessionId, apiKey = apiKey) }
         return true
     }
@@ -5629,7 +5628,9 @@ class AppViewModel(
                     ) {
                         return
                     }
-                    applyHistoryPage(sessionId, merged.page, offline = false)
+                    applyHistoryPage(sessionId, merged.page, offline = false) {
+                        currentCacheConnectionMatches(apiBase, apiKey)
+                    }
                 }
             }
             return
@@ -5858,15 +5859,8 @@ class AppViewModel(
         }
     }
 
-    /**
-     * Outbox rows the server already stored, by request id or a later identical text.
-     */
-    private fun confirmedOutbound(sessionId: String, messages: List<ProviderMessage>): Set<String> {
-        val recovering = activeRuns[sessionId]?.values.orEmpty()
-            .filter { it.handle.ownsLease && it.historyOpen > it.initialOpen }
-            .mapTo(mutableSetOf()) { it.handle.requestId }
-        return confirmedOutboundIds(outboundChatQueue.items(sessionId), messages, recovering)
-    }
+    private fun confirmedOutbound(sessionId: String, messages: List<ProviderMessage>): Set<String> =
+        confirmedOutboundIds(outboundChatQueue.items(sessionId), messages)
 
     private fun pendingOutboundBubbles(
         sessionId: String,

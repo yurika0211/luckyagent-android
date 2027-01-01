@@ -218,31 +218,21 @@ class OutboundChatQueue {
         items.values.filter { it.sessionId == sessionId }
 }
 
-/**
- * A queued or failed row has no wire receipt. Only an echoed ID can retire it.
- * For already-sent legacy rows without IDs, consume each unclaimed user echo at most once.
- */
+/** Only identified history rows from the same account and session are delivery receipts. */
 internal fun confirmedOutboundIds(
     items: List<OutboundQueueItem>,
     messages: List<ProviderMessage>,
-    requireIdentity: Set<String> = emptySet(),
 ): Set<String> {
-    if (items.isEmpty()) return emptySet()
-    val users = messages.filter { it.role.equals("user", ignoreCase = true) }
-    val storedIds = users.mapNotNull { it.clientMessageId?.trim()?.takeIf(String::isNotBlank) }.toSet() +
-        storedFinalRunIds(messages)
-    val unclaimed = users.filter { it.clientMessageId.isNullOrBlank() }
-        .mapNotNull { it.content?.trim()?.takeIf(String::isNotBlank) }.toMutableList()
-    val confirmed = mutableSetOf<String>()
-    for (item in items.sortedBy(OutboundQueueItem::createdAt)) {
-        if (item.status == OutboundQueueStatus.Persisting) continue
-        if (item.id in storedIds) {
-            confirmed += item.id
-        } else if (item.status.isInFlight() && item.id !in requireIdentity && unclaimed.remove(item.message.trim())) {
-            confirmed += item.id
-        }
-    }
-    return confirmed
+    if (items.isEmpty() || messages.isEmpty()) return emptySet()
+    val clientIds = messages.asSequence()
+        .filter { it.role.equals("user", ignoreCase = true) }
+        .mapNotNull { it.clientMessageId?.takeIf(String::isNotBlank) }
+        .toSet()
+    val finalRuns = storedFinalRunIds(messages)
+    return items.filter { item ->
+        item.status != OutboundQueueStatus.Persisting &&
+            (item.id in clientIds || (item.requestId ?: item.id) in finalRuns)
+    }.mapTo(mutableSetOf()) { it.id }
 }
 
 /**
