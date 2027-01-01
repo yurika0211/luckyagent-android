@@ -26,7 +26,7 @@ data class SoulInfo(
 
 @Serializable
 data class SessionsResponse(
-    val sessions: List<RuntimeSession> = emptyList(),
+    val sessions: List<RuntimeSession>,
     val count: Int? = null,
     val total: Int? = null,
     val limit: Int? = null,
