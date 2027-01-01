@@ -1189,7 +1189,18 @@ class AppViewModel(
                     if (isTerminalEvent(event)) {
                         val wireSession = env.sessionId
                         if (!wireSession.isNullOrBlank() && wireSession != event.sessionId) return@collect
-                        if (hasVisibleTurn(event.sessionId) && terminalRequestId(event) == null) return@collect
+                        val requestId = terminalRequestId(event)
+                        if (hasVisibleTurn(event.sessionId) && requestId == null) return@collect
+                        if (requestId != null && activeRuns[event.sessionId]?.containsKey(requestId) != true &&
+                            outboundChatQueue.findByRequestOrId(event.sessionId, requestId)?.status == OutboundQueueStatus.NeedsReview
+                        ) {
+                            finishOutboundRequest(event.sessionId, requestId, success = env.type != "error")
+                            if (event.sessionId == currentSessionId()) {
+                                if (env.type == "error") _ui.update { it.copy(snackbarMessage = errorText(env)) }
+                                loadHistory(event.sessionId)
+                            }
+                            return@collect
+                        }
                     }
                     ensureReplayedRun(event)
                     touchRun(event)
@@ -1458,6 +1469,7 @@ class AppViewModel(
             if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@launch
             if (stoppedDuringRestore !== stopped) return@launch
             stoppedDuringRestore = null
+            val now = System.currentTimeMillis()
             val restoredItems = restored.map { cached ->
                 OutboundQueueItem(
                     id = cached.clientMessageId,
@@ -1475,7 +1487,10 @@ class AppViewModel(
                     },
                     error = cached.error,
                     createdAt = cached.createdAt,
-                )
+                    restoredQueued = cached.status == OutboundQueueStatus.Queued.name,
+                ).let { item ->
+                    if (item.requiresReplayReview(now)) item.copy(status = OutboundQueueStatus.NeedsReview) else item
+                }
             }
             // Stop may have run while listOutbound was reading an older snapshot.
             val (cancelled, pending) = restoredItems.partition {
@@ -1489,6 +1504,9 @@ class AppViewModel(
                     .values
                     .sortedBy(OutboundQueueItem::createdAt),
             )
+            pending.filter { it.restoredQueued && it.status == OutboundQueueStatus.NeedsReview }.forEach { item ->
+                if (outboundChatQueue.findByRequestOrId(item.sessionId, item.id) === item) persistOutbound(item)
+            }
             outboundRestored = true
             val current = currentSessionId()
             val cachedPage = runCatching {
@@ -1618,6 +1636,12 @@ class AppViewModel(
     private fun trySendOutbound(item: OutboundQueueItem): Boolean {
         val origin = _ui.value
         if (!taskConnectionMatches(origin) || origin.settings.wsUrl != container.settingsRepository.snapshot().wsUrl) return false
+        // A restored row can cross the retention boundary while waiting for the socket.
+        if (item.requiresReplayReview(System.currentTimeMillis())) {
+            outboundChatQueue.update(item.id, status = OutboundQueueStatus.NeedsReview)?.let(::persistOutbound)
+            publishOutboundQueue(item.sessionId)
+            return true
+        }
         val sessionId = item.sessionId
         val handle = container.wsClient.sendChat(
             item.message,
@@ -1712,11 +1736,17 @@ class AppViewModel(
         }
     }
 
-    fun retryOutboundMessage(itemId: String) {
+    fun retryOutboundMessage(itemId: String) = retryOutboundMessage(itemId, null)
+
+    fun confirmOutboundReplay(item: OutboundQueueItem) = retryOutboundMessage(item.id, item)
+
+    private fun retryOutboundMessage(itemId: String, reviewed: OutboundQueueItem?) {
         if (!composerConnectionCurrent(_ui.value)) return
         val item = outboundChatQueue.items(currentSessionId()).firstOrNull { it.id == itemId }
             ?: return
-        if (item.status != OutboundQueueStatus.Failed) return
+        if (reviewed != null) {
+            if (item !== reviewed || item.status != OutboundQueueStatus.NeedsReview) return
+        } else if (item.status != OutboundQueueStatus.Failed) return
         // Reuse the current socket. connect(force = true) used to tear down a
         // connection that was already delivering the reply.
         holdOutboundUntilSocketReady { force ->
@@ -1824,7 +1854,7 @@ class AppViewModel(
         val session = event.sessionId
         return selectTerminalRunId(event.envelope.parentId, event.envelope.runId) { id ->
             activeRuns[session]?.containsKey(id) == true ||
-                outboundChatQueue.findByRequestOrId(session, id)?.status?.isInFlight() == true
+                outboundChatQueue.findByRequestOrId(session, id)?.status?.let { it.isInFlight() || it == OutboundQueueStatus.NeedsReview } == true
         }
     }
 

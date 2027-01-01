@@ -10,6 +10,20 @@ import kotlinx.coroutines.async
 
 class ChatSendQueueTest {
     @Test
+    fun restoredQueueChecksReceiptRetentionAtDispatch() {
+        val week = java.util.concurrent.TimeUnit.DAYS.toMillis(7)
+        val now = 2 * week
+        val queued = item("B", createdAt = now - week).copy(restoredQueued = true)
+        assertTrue(!queued.copy(createdAt = now - week + 1).requiresReplayReview(now))
+        assertTrue(queued.requiresReplayReview(now))
+        assertTrue(queued.requiresReplayReview(now + 1))
+        assertTrue(queued.copy(createdAt = 0).requiresReplayReview(now))
+        assertTrue(queued.copy(createdAt = now + 1).requiresReplayReview(now))
+        assertTrue(!queued.copy(restoredQueued = false).requiresReplayReview(now))
+        assertTrue(!queued.copy(status = OutboundQueueStatus.Sending).requiresReplayReview(now))
+    }
+
+    @Test
     fun untaggedHistoryCannotRetireAnIdenticalRecoveringSibling() {
         val b = OutboundQueueItem("B", "session", "same", "same", status = OutboundQueueStatus.Sending)
         val echo = com.luckyagent.android.data.api.ProviderMessage(role = "user", content = "same")

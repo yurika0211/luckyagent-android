@@ -17,6 +17,7 @@ enum class OutboundQueueStatus {
     ServerQueued,
     Running,
     Failed,
+    NeedsReview,
 }
 
 /**
@@ -26,6 +27,7 @@ enum class OutboundQueueStatus {
  * socket already accepted is the server's turn, not an undelivered send.
  */
 fun outboundStatusLabel(status: OutboundQueueStatus): String = when (status) {
+    OutboundQueueStatus.NeedsReview -> "结果待核对"
     OutboundQueueStatus.Failed -> "未送达"
     OutboundQueueStatus.Persisting,
     OutboundQueueStatus.Queued,
@@ -67,6 +69,7 @@ internal fun OutboundQueueStatus.neverLeftDevice(): Boolean = when (this) {
     OutboundQueueStatus.Accepted,
     OutboundQueueStatus.ServerQueued,
     OutboundQueueStatus.Running,
+    OutboundQueueStatus.NeedsReview,
     -> false
 }
 
@@ -79,6 +82,7 @@ internal fun OutboundQueueStatus.isInFlight(): Boolean = when (this) {
     OutboundQueueStatus.Persisting,
     OutboundQueueStatus.Queued,
     OutboundQueueStatus.Failed,
+    OutboundQueueStatus.NeedsReview,
     -> false
 }
 
@@ -92,7 +96,17 @@ data class OutboundQueueItem(
     val status: OutboundQueueStatus = OutboundQueueStatus.Queued,
     val error: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    val restoredQueued: Boolean = false,
 )
+
+// The runtime retains completed request receipts for seven days. Creation time is
+// a conservative lower bound on completion time. A missing or future date is unsafe.
+private val completedReceiptRetentionMs = java.util.concurrent.TimeUnit.DAYS.toMillis(7)
+
+internal fun OutboundQueueItem.requiresReplayReview(now: Long): Boolean =
+    restoredQueued && status == OutboundQueueStatus.Queued &&
+        (createdAt <= 0 || createdAt > now || now - createdAt >= completedReceiptRetentionMs)
+
 
 /** A completed coroutine alone says nothing about whether Room committed. */
 internal suspend fun writeOutboxRow(write: suspend () -> Unit): Boolean = try {
@@ -163,6 +177,7 @@ class OutboundChatQueue {
         val current = items[id] ?: return null
         val next = current.copy(
             status = status ?: current.status,
+            restoredQueued = current.restoredQueued && status != OutboundQueueStatus.Persisting,
             requestId = requestId ?: current.requestId,
             error = if (clearError) null else error ?: current.error,
         )

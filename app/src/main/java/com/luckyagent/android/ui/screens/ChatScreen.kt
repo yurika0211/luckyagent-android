@@ -4747,7 +4747,9 @@ private fun ComposerBar(
                 }
             }
         }
-        val visibleOutbound = state.outboundQueue.filter { it.status == OutboundQueueStatus.Failed }
+        val visibleOutbound = state.outboundQueue.filter {
+            it.status == OutboundQueueStatus.Failed || it.status == OutboundQueueStatus.NeedsReview
+        }
         if (visibleOutbound.isNotEmpty()) {
             Row(
                 Modifier
@@ -4760,6 +4762,7 @@ private fun ComposerBar(
                     OutboundQueueChip(
                         item = item,
                         onRetry = { vm.retryOutboundMessage(item.id) },
+                        onConfirmReplay = { vm.confirmOutboundReplay(item) },
                         onLongPress = { outboundMenuItem = item },
                     )
                 }
@@ -5128,8 +5131,19 @@ private fun SendButton(
 private fun OutboundQueueChip(
     item: OutboundQueueItem,
     onRetry: () -> Unit,
+    onConfirmReplay: () -> Unit,
     onLongPress: (() -> Unit)? = null,
 ) {
+    var reviewing by remember { mutableStateOf<OutboundQueueItem?>(null) }
+    if (reviewing === item) {
+        AlertDialog(
+            onDismissRequest = { reviewing = null },
+            title = { Text("重新发送这条消息？") },
+            text = { Text("请先核对会话记录。之前的操作可能已执行，重新发送可能重复执行。") },
+            dismissButton = { TextButton(onClick = { reviewing = null }) { Text("暂不发送") } },
+            confirmButton = { TextButton(onClick = { reviewing = null; onConfirmReplay() }) { Text("确认重新发送") } },
+        )
+    }
     val palette = CloverTheme.colors
     val label = outboundStatusLabel(item.status).ifBlank {
         when (item.status) {
@@ -5139,6 +5153,7 @@ private fun OutboundQueueChip(
             OutboundQueueStatus.Accepted -> "已接收"
             OutboundQueueStatus.ServerQueued -> "等待中"
             OutboundQueueStatus.Running -> "处理中"
+            OutboundQueueStatus.NeedsReview -> "结果待核对"
             OutboundQueueStatus.Failed -> "未送达"
         }
     }
@@ -5164,6 +5179,8 @@ private fun OutboundQueueChip(
             )
             if (item.status == OutboundQueueStatus.Failed) {
                 TextButton(onClick = onRetry) { Text("重试") }
+            } else if (item.status == OutboundQueueStatus.NeedsReview) {
+                TextButton(onClick = { reviewing = item }) { Text("核对") }
             }
         }
     }
