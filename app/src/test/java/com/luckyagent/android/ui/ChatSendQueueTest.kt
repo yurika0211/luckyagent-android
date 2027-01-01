@@ -10,6 +10,41 @@ import kotlinx.coroutines.async
 
 class ChatSendQueueTest {
     @Test
+    fun restoredQueueChecksReceiptRetentionAtDispatch() {
+        val week = java.util.concurrent.TimeUnit.DAYS.toMillis(7)
+        val now = 2 * week
+        val queued = item("B", createdAt = now - week).copy(restoredQueued = true)
+        assertTrue(!queued.copy(createdAt = now - week + 1).requiresReplayReview(now))
+        assertTrue(queued.requiresReplayReview(now))
+        assertTrue(queued.requiresReplayReview(now + 1))
+        assertTrue(queued.copy(createdAt = 0).requiresReplayReview(now))
+        assertTrue(queued.copy(createdAt = now + 1).requiresReplayReview(now))
+        assertTrue(!queued.copy(restoredQueued = false).requiresReplayReview(now))
+        assertTrue(!queued.copy(status = OutboundQueueStatus.Sending).requiresReplayReview(now))
+    }
+
+    @Test
+    fun untaggedHistoryCannotRetireAnIdenticalRecoveringSibling() {
+        val b = OutboundQueueItem("B", "session", "same", "same", status = OutboundQueueStatus.Sending)
+        val echo = com.luckyagent.android.data.api.ProviderMessage(role = "user", content = "same")
+        assertTrue(confirmedOutboundIds(listOf(b), listOf(echo)).isEmpty())
+        assertEquals(setOf("B"), confirmedOutboundIds(listOf(b), listOf(echo.copy(clientMessageId = "B"))))
+    }
+
+    @Test
+    fun oneHistoricalTurnCannotAcknowledgeAnIdenticalUnacknowledgedSend() {
+        val a = item("A", message = "same", status = OutboundQueueStatus.Sending)
+        val b = a.copy(id = "B", requestId = "run-B")
+        val echo = userMessage("same")
+        val finalA = ProviderMessage(role = "assistant", content = "answer", runId = "A")
+        val history = listOf(echo, finalA)
+        assertEquals(setOf("A"), confirmedOutboundIds(listOf(a, b), history))
+        assertTrue(confirmedOutboundIds(listOf(b), history).isEmpty())
+        assertTrue(confirmedOutboundIds(listOf(b), listOf(echo)).isEmpty())
+        assertEquals(setOf("B"), confirmedOutboundIds(listOf(b), listOf(finalA.copy(runId = "run-B"))))
+    }
+
+    @Test
     fun diskCompletionIsRequiredForEveryDrainAndPreservesOrder() = kotlinx.coroutines.runBlocking {
         val queue = OutboundChatQueue()
         val first = item("a", status = OutboundQueueStatus.Persisting)
@@ -230,14 +265,24 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun identicalStoredTextRetiresOneOutstandingRowOldestFirst() {
+    fun restoredQueueOnlyRetiresTheRunIdentifiedInHistory() {
+        val pending = listOf(item("A", message = "same"), item("B", message = "same"))
+        val history = listOf(
+            userMessage("same", createdAt = "2027-01-01T01:00:01Z"),
+            ProviderMessage(role = "assistant", content = "finished", runId = "A"),
+        )
+        assertEquals(setOf("A"), confirmedOutboundIds(pending, history))
+    }
+
+    @Test
+    fun identicalStoredTextCannotRetireUnsentRows() {
         val pending = listOf(
             item("first", message = "status?", createdAt = 1),
             item("second", message = "status?", createdAt = 2),
         )
         val history = listOf(userMessage("status?", createdAt = "1970-01-01T00:00:00.001Z"))
 
-        assertEquals(setOf("first"), confirmedOutboundIds(pending, history))
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
     @Test
@@ -249,11 +294,11 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun storedTextWithoutATimestampStillConfirmsUntilTheServerEchoesIds() {
+    fun queuedTextWithoutTimestampRemainsPending() {
         val pending = listOf(item("outbound-1", message = "status?", createdAt = 5_000))
         val history = listOf(userMessage("status?"))
 
-        assertEquals(setOf("outbound-1"), confirmedOutboundIds(pending, history))
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
     @Test
@@ -320,7 +365,7 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun inFlightRowStillConfirmsWhenPhoneClockLeadsServerSlightly() {
+    fun acceptedFrameDoesNotOwnAnUntaggedHistoryRow() {
         val pending = listOf(
             item("inflight-1", status = OutboundQueueStatus.Accepted, message = "你好", createdAt = 120_000L),
         )
@@ -328,11 +373,11 @@ class ChatSendQueueTest {
             userMessage("你好", createdAt = "1970-01-01T00:01:55.000Z"),
         )
 
-        assertEquals(setOf("inflight-1"), confirmedOutboundIds(pending, history))
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
     @Test
-    fun sentRowConfirmsAgainstHistoryEvenWhenThePhoneClockLeadsByMinutes() {
+    fun matchingTextCannotConfirmASentRowRegardlessOfClockSkew() {
         val pending = listOf(
             item("sent-1", status = OutboundQueueStatus.Sending, message = "你好", createdAt = 600_000L),
             item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 600_000L),
@@ -341,7 +386,7 @@ class ChatSendQueueTest {
             userMessage("你好", createdAt = "1970-01-01T00:01:00.000Z"),
         )
 
-        assertEquals(setOf("sent-1"), confirmedOutboundIds(pending, history))
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
     @Test
@@ -372,7 +417,7 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun failedChipIsDeletedWhenHistoryHoldsTheSameTextAtOrAfterTheSend() {
+    fun laterHistoryTextDoesNotRetireAFailedChip() {
         val pending = listOf(
             item("failed-1", status = OutboundQueueStatus.Failed, message = "你好", createdAt = 120_000L, error = "offline"),
         )
@@ -382,8 +427,7 @@ class ChatSendQueueTest {
 
         val confirmed = confirmedOutboundIds(pending, history)
 
-        assertEquals(setOf("failed-1"), confirmed)
-        assertTrue(pending.filterNot { it.id in confirmed }.none { it.status == OutboundQueueStatus.Failed })
+        assertTrue(confirmed.isEmpty())
     }
 
     @Test
@@ -396,14 +440,14 @@ class ChatSendQueueTest {
     }
 
     @Test
-    fun oneHistoryLineClearsAtMostOneFailedRow() {
+    fun untaggedHistoryDoesNotRetireEitherFailedRow() {
         val pending = listOf(
             item("failed-1", status = OutboundQueueStatus.Failed, message = "好", createdAt = 1_000L),
             item("failed-2", status = OutboundQueueStatus.Failed, message = "好", createdAt = 2_000L),
         )
         val history = listOf(userMessage("好", createdAt = "1970-01-01T00:00:03.000Z"))
 
-        assertEquals(setOf("failed-1"), confirmedOutboundIds(pending, history))
+        assertTrue(confirmedOutboundIds(pending, history).isEmpty())
     }
 
     @Test

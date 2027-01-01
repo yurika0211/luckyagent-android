@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui
 
+import com.luckyagent.android.data.api.ProviderMessage
 import com.luckyagent.android.data.api.ConnectionHealth
 import com.luckyagent.android.data.api.ConnectionLiveness
 import org.junit.Assert.assertEquals
@@ -9,34 +10,24 @@ import org.junit.Test
 
 class RunRecoveryTest {
     @Test
-    fun knownRequestIdWinsOverFallback() {
-        assertEquals(
-            "run-2",
-            selectTerminalRunId("run-2", listOf("run-1", "run-2"), "run-1"),
+    fun historyRequiresAnIdentifiedFinalAssistantRow() {
+        val final = ProviderMessage(role = "assistant", runId = "A", content = "reply")
+        val rows = listOf(
+            final, final, final.copy(runId = null), final.copy(runId = "B", role = "user"),
+            final.copy(runId = "C", status = "cancelled"), final.copy(runId = "D"),
+            final.copy(runId = "D", role = "tool"), final.copy(runId = "E", content = ""),
         )
+        assertEquals(setOf("A"), storedFinalRunIds(rows))
     }
 
     @Test
-    fun oneActiveRunCanBeClosedWhenTerminalFrameOmitsRequestId() {
-        assertEquals("run-1", selectTerminalRunId(null, listOf("run-1"), null))
-    }
-
-    @Test
-    fun severalRunsUseTheForegroundRunAsTheSafeFallback() {
-        assertEquals(
-            "foreground",
-            selectTerminalRunId("unknown", listOf("background", "foreground"), "foreground"),
-        )
-    }
-
-    @Test
-    fun ambiguousRunsWithoutForegroundAreLeftUnmatched() {
-        assertNull(selectTerminalRunId(null, listOf("run-1", "run-2"), null))
-    }
-
-    @Test
-    fun visibleUiSettlesEvenAfterTheRunWasReplayedAway() {
-        assertTrue(terminalFrameShouldSettle(hasVisibleTurn = true, selectedRunId = null))
+    fun terminalOwnershipRequiresExplicitAndUnambiguousIdentity() {
+        val known = setOf("A", "B")
+        assertEquals("A", selectTerminalRunId("A", null, known::contains))
+        assertEquals("B", selectTerminalRunId("event", "B", known::contains))
+        assertNull(selectTerminalRunId(null, null, setOf("B")::contains))
+        assertNull(selectTerminalRunId("old", null, setOf("B")::contains))
+        assertNull(selectTerminalRunId("A", "B", known::contains))
     }
 
     @Test

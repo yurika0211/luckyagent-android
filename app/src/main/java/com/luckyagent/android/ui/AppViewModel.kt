@@ -707,6 +707,9 @@ class AppViewModel(
     private val inboundEventGate = InboundEventGate()
     private data class ActiveRun(
         val handle: WsChatHandle,
+        val initialOpen: Long,
+        var historyOpen: Long = initialOpen,
+        var checkedBeforeFailure: Boolean = false,
         var lastEventAt: Long = System.currentTimeMillis(),
         /** Last waiting notice bucket already surfaced, so polling does not re-render. */
         var awaitingNoticeBucket: Long = -1L,
@@ -776,6 +779,7 @@ class AppViewModel(
                     _ui.update { applySocketStateToUi(it, st) }
                     if (st == SocketState.Connected || st == SocketState.Running) {
                         dispatchPendingSessions()
+                        refreshReopenedChatHistory()
                     }
                 }
             }
@@ -1181,6 +1185,23 @@ class AppViewModel(
                         applyRunCancellation(event)
                         return@collect
                     }
+                    // A session notification has no authority over a running or queued chat.
+                    if (isTerminalEvent(event)) {
+                        val wireSession = env.sessionId
+                        if (!wireSession.isNullOrBlank() && wireSession != event.sessionId) return@collect
+                        val requestId = terminalRequestId(event)
+                        if (hasVisibleTurn(event.sessionId) && requestId == null) return@collect
+                        if (requestId != null && activeRuns[event.sessionId]?.containsKey(requestId) != true &&
+                            outboundChatQueue.findByRequestOrId(event.sessionId, requestId)?.status == OutboundQueueStatus.NeedsReview
+                        ) {
+                            finishOutboundRequest(event.sessionId, requestId, success = env.type != "error")
+                            if (event.sessionId == currentSessionId()) {
+                                if (env.type == "error") _ui.update { it.copy(snackbarMessage = errorText(env)) }
+                                loadHistory(event.sessionId)
+                            }
+                            return@collect
+                        }
+                    }
                     ensureReplayedRun(event)
                     touchRun(event)
                     markOutboundAccepted(event)
@@ -1209,7 +1230,7 @@ class AppViewModel(
                                 settleOpenUiActions(event.sessionId, requestId, failed = false)
                                 return@collect
                             }
-                            if (!terminalFrameShouldSettle(visibleTurn, requestId)) {
+                            if (requestId == null) {
                                 val piece = extractFullResponse(env.data) ?: extractText(env.data)
                                 if (!piece.isNullOrBlank()) {
                                     if (event.sessionId == currentSessionId()) {
@@ -1259,34 +1280,14 @@ class AppViewModel(
                                 }
                                 return@collect
                             }
-                            val matched = completeRun(event, requestId)
-                            val visibleStuck = !matched &&
-                                event.sessionId == currentSessionId() &&
-                                (
-                                    isCurrentSessionRunActive() ||
-                                        _ui.value.isResponding ||
-                                        _ui.value.bubbles.any { it.streaming }
-                                    )
-                            if (visibleStuck) {
-                                // The frame may omit the request id after a journal
-                                // gap. The visible session still has to leave 「生成中」.
-                                // Anything visibly working is proof enough; an id alone
-                                // is not, or a replayed old error would invent a failure.
-                                clearRuns(event.sessionId)
-                            } else if (!matched) {
-                                // Nothing on screen to fix, but a send may still be
-                                // queued as Sending with no id to close it by lookup.
-                                // Leaving it open would block every later message in
-                                // this session, since firstQueued() skips Sending.
-                                failInFlightOutbound(event.sessionId, msg)
-                                return@collect
-                            }
+                            if (requestId == null) return@collect
+                            completeRun(event, requestId)
                             val settled = settleOpenUiActions(event.sessionId, requestId, failed = true)
                             if (event.sessionId == currentSessionId() && settled?.isChartApply == true) {
                                 failOpenUiChart(msg, settled.selectionKey)
                             }
                             finishOutboundRequest(event.sessionId, requestId, success = false, error = msg)
-                            if (foreground || visibleStuck) {
+                            if (foreground) {
                                 finishInterruptedAssistant()
                                 pushBubble(
                                     ChatBubble(
@@ -1468,6 +1469,7 @@ class AppViewModel(
             if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@launch
             if (stoppedDuringRestore !== stopped) return@launch
             stoppedDuringRestore = null
+            val now = System.currentTimeMillis()
             val restoredItems = restored.map { cached ->
                 OutboundQueueItem(
                     id = cached.clientMessageId,
@@ -1475,21 +1477,20 @@ class AppViewModel(
                     preview = cached.preview,
                     message = cached.message,
                     attachments = cached.attachments,
-                    // A process restart cannot know whether a previous frame
-                    // reached the computer. Replay the same client id. This is
-                    // safe only while the runtime dedupes on client_message_id,
-                    // including after the idempotency window expires. Accepted,
-                    // ServerQueued, and Running are replayed too; there is no
-                    // local proof they were stored.
-                    requestId = null,
-                    status = if (cached.status == OutboundQueueStatus.Failed.name) {
-                        OutboundQueueStatus.Failed
-                    } else {
-                        OutboundQueueStatus.Queued
+                    // In-flight frames may already have started work. Restore their identity
+                    // and wait for history or a scoped terminal instead of dispatching them again.
+                    requestId = cached.requestId,
+                    status = when (cached.status) {
+                        OutboundQueueStatus.Persisting.name -> OutboundQueueStatus.Queued
+                        else -> OutboundQueueStatus.entries.find { it.name == cached.status }
+                            ?: OutboundQueueStatus.Sending
                     },
                     error = cached.error,
                     createdAt = cached.createdAt,
-                )
+                    restoredQueued = cached.status == OutboundQueueStatus.Queued.name,
+                ).let { item ->
+                    if (item.requiresReplayReview(now)) item.copy(status = OutboundQueueStatus.NeedsReview) else item
+                }
             }
             // Stop may have run while listOutbound was reading an older snapshot.
             val (cancelled, pending) = restoredItems.partition {
@@ -1503,11 +1504,15 @@ class AppViewModel(
                     .values
                     .sortedBy(OutboundQueueItem::createdAt),
             )
+            pending.filter { it.restoredQueued && it.status == OutboundQueueStatus.NeedsReview }.forEach { item ->
+                if (outboundChatQueue.findByRequestOrId(item.sessionId, item.id) === item) persistOutbound(item)
+            }
             outboundRestored = true
             val current = currentSessionId()
             val cachedPage = runCatching {
                 container.sessionCache.loadPage(settings.apiBase, current, settings.apiKey)
             }.getOrNull()
+            if (!currentCacheConnectionMatches(settings.apiBase, settings.apiKey)) return@launch
             if (cachedPage != null) {
                 confirmedOutbound(current, cachedPage.messages).forEach { id ->
                     outboundChatQueue.remove(id)?.let(::removePersistedOutbound)
@@ -1631,6 +1636,12 @@ class AppViewModel(
     private fun trySendOutbound(item: OutboundQueueItem): Boolean {
         val origin = _ui.value
         if (!taskConnectionMatches(origin) || origin.settings.wsUrl != container.settingsRepository.snapshot().wsUrl) return false
+        // A restored row can cross the retention boundary while waiting for the socket.
+        if (item.requiresReplayReview(System.currentTimeMillis())) {
+            outboundChatQueue.update(item.id, status = OutboundQueueStatus.NeedsReview)?.let(::persistOutbound)
+            publishOutboundQueue(item.sessionId)
+            return true
+        }
         val sessionId = item.sessionId
         val handle = container.wsClient.sendChat(
             item.message,
@@ -1640,7 +1651,7 @@ class AppViewModel(
             requestId = item.id,
         )
         if (handle != null) {
-            inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+            inboundEventGate.reopenRun(handle.sessionId, handle.requestId, handle.cursorKey)
             markOutboundSent(item.id, handle)
             registerRun(handle)
             if (activeRuns[sessionId]?.size == 1) anchorForegroundTurn()
@@ -1683,7 +1694,6 @@ class AppViewModel(
         val item = requestId
             ?.takeIf(String::isNotBlank)
             ?.let { outboundChatQueue.findByRequestOrId(sessionId, it) }
-            ?: outboundChatQueue.firstInFlight(sessionId)
             ?: run {
                 dispatchNextOutbound(sessionId)
                 return
@@ -1726,11 +1736,17 @@ class AppViewModel(
         }
     }
 
-    fun retryOutboundMessage(itemId: String) {
+    fun retryOutboundMessage(itemId: String) = retryOutboundMessage(itemId, null)
+
+    fun confirmOutboundReplay(item: OutboundQueueItem) = retryOutboundMessage(item.id, item)
+
+    private fun retryOutboundMessage(itemId: String, reviewed: OutboundQueueItem?) {
         if (!composerConnectionCurrent(_ui.value)) return
         val item = outboundChatQueue.items(currentSessionId()).firstOrNull { it.id == itemId }
             ?: return
-        if (item.status != OutboundQueueStatus.Failed) return
+        if (reviewed != null) {
+            if (item !== reviewed || item.status != OutboundQueueStatus.NeedsReview) return
+        } else if (item.status != OutboundQueueStatus.Failed) return
         // Reuse the current socket. connect(force = true) used to tear down a
         // connection that was already delivering the reply.
         holdOutboundUntilSocketReady { force ->
@@ -1804,12 +1820,12 @@ class AppViewModel(
         val existing = runs[handle.requestId]
         if (existing != null) {
             if (handle.ownsLease && !existing.handle.ownsLease) {
-                runs[handle.requestId] = ActiveRun(handle)
+                runs[handle.requestId] = ActiveRun(handle, container.wsClient.connectionLiveness(handle.connectionId).openedAtMs)
                 publishWorkingSessions()
             }
             return
         }
-        runs[handle.requestId] = ActiveRun(handle)
+        runs[handle.requestId] = ActiveRun(handle, container.wsClient.connectionLiveness(handle.connectionId).openedAtMs)
         foregroundRequestIds.putIfAbsent(handle.sessionId, handle.requestId)
         publishWorkingSessions()
         refreshApprovals()
@@ -1835,10 +1851,11 @@ class AppViewModel(
 
     private fun terminalRequestId(event: WsEvent): String? {
         if (!isTerminalEvent(event)) return eventRequestId(event)
-        val explicit = event.envelope.parentId?.takeIf(String::isNotBlank)
-            ?: event.envelope.runId?.takeIf(String::isNotBlank)
-        val runs = activeRuns[event.sessionId].orEmpty()
-        return selectTerminalRunId(explicit, runs.keys, foregroundRequestIds[event.sessionId])
+        val session = event.sessionId
+        return selectTerminalRunId(event.envelope.parentId, event.envelope.runId) { id ->
+            activeRuns[session]?.containsKey(id) == true ||
+                outboundChatQueue.findByRequestOrId(session, id)?.status?.let { it.isInFlight() || it == OutboundQueueStatus.NeedsReview } == true
+        }
     }
 
     private fun hasVisibleTurn(sessionId: String): Boolean {
@@ -1895,6 +1912,50 @@ class AppViewModel(
         loadHistory(sessionId)
     }
 
+    private fun refreshReopenedChatHistory() {
+        if (isStandaloneConnection() || historyJob?.isActive == true) return
+        val session = currentSessionId()
+        val owned = activeRuns[session]?.values ?: return
+        var needsHistory = false
+        for (run in owned) {
+            if (!run.handle.ownsLease) continue
+            val link = container.wsClient.connectionLiveness(run.handle.connectionId)
+            if (reopenedSinceHistoryCheck(link, run.historyOpen)) {
+                run.historyOpen = link.openedAtMs
+                run.checkedBeforeFailure = false
+                needsHistory = true
+            }
+        }
+        if (needsHistory) loadHistory(session, reset = true, forceSync = true)
+    }
+
+    private fun recoveryCandidates(sessionId: String, messages: List<ProviderMessage>): List<WsChatHandle> {
+        val handles = activeRuns[sessionId]?.values.orEmpty().filter {
+            it.handle.ownsLease && it.historyOpen > it.initialOpen
+        }.map { it.handle }
+        if (handles.isEmpty()) return emptyList()
+        val completed = storedFinalRunIds(messages)
+        return handles.filter { it.runId in completed }
+    }
+
+    /** The turn may have completed or been replaced while the history page was projected. */
+    private fun settleReopenedHistory(sessionId: String, candidates: List<WsChatHandle>) {
+        val foreground = foregroundRequestIds[sessionId]
+        var settledForeground = false
+        for (handle in candidates) {
+            if (activeRuns[sessionId]?.get(handle.requestId)?.handle !== handle) continue
+            if (!completeRun(sessionId, handle.requestId)) continue
+            if (handle.requestId == foreground) settledForeground = true
+            inboundEventGate.markHistoryCompleted(handle)
+            outboundChatQueue.remove(handle.requestId)?.let(::removePersistedOutbound)
+            settleOpenUiActions(sessionId, handle.requestId, failed = false)
+        }
+        if (settledForeground) {
+            resetAssistantStream()
+            prepareNextForeground(sessionId)
+        }
+    }
+
     /**
      * A socket can disappear after the runtime accepted a turn. If replay does
      * not produce another event, leave the user a retryable state instead of
@@ -1906,6 +1967,7 @@ class AppViewModel(
             while (isActive) {
                 delay(RUN_RECOVERY_POLL_INTERVAL_MS)
                 val now = System.currentTimeMillis()
+                refreshReopenedChatHistory()
                 val stale = activeRuns.flatMap { (sessionId, runs) ->
                     staleRunIds(
                         lastEventAt = runs.mapValues { (_, run) -> run.lastEventAt },
@@ -1943,7 +2005,21 @@ class AppViewModel(
         ) {
             StaleRunAction.None -> return
             StaleRunAction.AwaitingServer -> noteRunAwaitingServer(sessionId, run, idleFor)
-            StaleRunAction.Failed -> failStaleRun(sessionId, requestId, idleFor)
+            StaleRunAction.Failed -> {
+                if (sessionId == currentSessionId() && run.historyOpen > run.initialOpen &&
+                    idleFor < RUN_STALL_HARD_LIMIT_MS
+                ) {
+                    // History may lag the upgrade, or its first HTTP request may have failed.
+                    if (historyJob?.isActive == true) return
+                    if (!run.checkedBeforeFailure) {
+                        activeRuns[sessionId]?.values?.filter { it.historyOpen > it.initialOpen }
+                            ?.forEach { it.checkedBeforeFailure = true }
+                        loadHistory(sessionId, reset = true, forceSync = true)
+                        return
+                    }
+                }
+                failStaleRun(sessionId, requestId, idleFor)
+            }
         }
     }
 
@@ -2229,23 +2305,6 @@ class AppViewModel(
 
     private fun ownsOutboundLease(sessionId: String): Boolean =
         activeRuns[sessionId]?.values?.any { it.handle.ownsLease } == true
-
-    /**
-     * An error frame without a request id cannot close its queue item by lookup,
-     * so the message the user just sent would stay on 「发送中」 while the composer
-     * already says the request failed. Fail whatever is still awaiting a receipt
-     * by id, using the same persisted row so a retry keeps its client id.
-     */
-    private fun failInFlightOutbound(sessionId: String, message: String) {
-        val stuck = outboundChatQueue.items(sessionId).filter { it.status.isInFlight() }
-        if (stuck.isEmpty()) return
-        stuck.forEach { item ->
-            val failed = outboundChatQueue.update(item.id, status = OutboundQueueStatus.Failed, error = message)
-            if (failed != null) persistOutbound(failed)
-        }
-        publishOutboundQueue(sessionId)
-        dispatchNextOutbound(sessionId)
-    }
 
     private fun markOutboundAccepted(event: WsEvent) {
         val requestId = eventRequestId(event) ?: return
@@ -2732,7 +2791,7 @@ class AppViewModel(
     private fun registerOpenUiActionRun(handle: WsChatHandle, request: OpenUiActionRequest) {
         val wasRunning = activeRuns[handle.sessionId]?.isNotEmpty() == true
         openUiActionRequestIds[handle.requestId] = request
-        inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+        inboundEventGate.reopenRun(handle.sessionId, handle.requestId, handle.cursorKey)
         registerRun(handle)
         if (!wasRunning) {
             foregroundRequestIds[handle.sessionId] = handle.requestId
@@ -5280,7 +5339,9 @@ class AppViewModel(
         val page = runCatching { container.sessionCache.loadPage(apiBase, sessionId, apiKey) }.getOrNull() ?: return false
         if (!currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return false
         if (historyMessages.isNotEmpty()) return true
-        applyHistoryPage(sessionId, page, offline = _ui.value.showingOfflineCache)
+        applyHistoryPage(sessionId, page, offline = _ui.value.showingOfflineCache) {
+            currentCacheConnectionMatches(apiBase, apiKey)
+        }
         runCatching { container.sessionCache.touchOpened(apiBase, sessionId, apiKey = apiKey) }
         return true
     }
@@ -5334,12 +5395,17 @@ class AppViewModel(
                 return@onSuccess
             }
             val history = fetch.history ?: return@onSuccess failHistoryRefresh(sessionId, "empty history")
+            if (history.id != null && history.id != sessionId) return@onSuccess failHistoryRefresh(sessionId, "history session mismatch")
             _ui.update { it.copy(sessionRecap = SessionRecapPreview(sessionId, apiBase, history.recap)) }
+            val completed = recoveryCandidates(sessionId, history.messages)
             val remoteCount = history.messageCount ?: (historyMessages.size + history.messages.size)
             val cachedPage = currentHistoryPage().takeIf { historyMessages.isNotEmpty() }
             val stored = runCatching { container.sessionCache.loadPage(apiBase, sessionId, apiKey) }.getOrNull()
             if (stored != null && latestPageAlreadyStored(stored, history.messages, remoteCount)) {
-                finishHistoryRefresh(sessionId, offline = false, activity = historyLoadedLine(sessionId))
+                if (completed.isNotEmpty()) applyHistoryPage(sessionId, stored, offline = false, completed = completed) {
+                        taskConnectionMatches(origin) && container.settingsRepository.snapshot().wsUrl == origin.settings.wsUrl
+                    }
+                else finishHistoryRefresh(sessionId, offline = false, activity = historyLoadedLine(sessionId))
                 return@onSuccess
             }
             when (val merged = mergeLatestPage(cachedPage, history.messages, remoteCount)) {
@@ -5359,7 +5425,9 @@ class AppViewModel(
                         stored = stored,
                     )
                     if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return@onSuccess
-                    applyHistoryPage(sessionId, page, offline = false)
+                    applyHistoryPage(sessionId, page, offline = false, completed = completed) {
+                        taskConnectionMatches(origin) && container.settingsRepository.snapshot().wsUrl == origin.settings.wsUrl
+                    }
                 }
             }
         }.onFailure { error ->
@@ -5386,7 +5454,9 @@ class AppViewModel(
                 return@onSuccess
             }
             val history = fetch.history ?: return@onSuccess failHistoryRefresh(sessionId, "empty history")
+            if (history.id != null && history.id != sessionId) return@onSuccess failHistoryRefresh(sessionId, "history session mismatch")
             _ui.update { it.copy(sessionRecap = SessionRecapPreview(sessionId, apiBase, history.recap)) }
+            val completed = recoveryCandidates(sessionId, history.messages)
             val remoteCount = history.messageCount ?: history.messages.size
             val start = (remoteCount - history.messages.size).coerceAtLeast(0)
             val page = MessagePage(
@@ -5404,7 +5474,9 @@ class AppViewModel(
                 page,
             )
             if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return@onSuccess
-            applyHistoryPage(sessionId, page, offline = false)
+            applyHistoryPage(sessionId, page, offline = false, completed = completed) {
+                        taskConnectionMatches(origin) && container.settingsRepository.snapshot().wsUrl == origin.settings.wsUrl
+                    }
         }.onFailure { error ->
             if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId) return@onFailure
             failHistoryRefresh(sessionId, error.message)
@@ -5586,7 +5658,9 @@ class AppViewModel(
                     ) {
                         return
                     }
-                    applyHistoryPage(sessionId, merged.page, offline = false)
+                    applyHistoryPage(sessionId, merged.page, offline = false) {
+                        currentCacheConnectionMatches(apiBase, apiKey)
+                    }
                 }
             }
             return
@@ -5640,6 +5714,7 @@ class AppViewModel(
         sessionId: String,
         page: MessagePage,
         offline: Boolean,
+        completed: List<WsChatHandle> = emptyList(),
         canApply: () -> Boolean = { true },
     ) {
         if (currentSessionId() != sessionId || historySessionId != sessionId || !canApply()) return
@@ -5649,6 +5724,8 @@ class AppViewModel(
         // History projection runs off the main thread. Bubble ids are only touched on main.
         withContext(Dispatchers.Main.immediate) {
             if (currentSessionId() != sessionId || historySessionId != sessionId || !canApply()) return@withContext
+            val ownedBefore = ownsOutboundLease(sessionId)
+            if (completed.isNotEmpty()) settleReopenedHistory(sessionId, completed)
             val keepLiveTurn = !offline && activeRuns[sessionId]?.isNotEmpty() == true
             if (!keepLiveTurn) {
                 resetAssistantStream()
@@ -5667,7 +5744,7 @@ class AppViewModel(
             if (
                 historySettlesUnownedTurn(
                     settleUnowned,
-                    ownsOutboundLease(sessionId),
+                    ownedBefore,
                 )
             ) {
                 // The page already has the final reply and this phone did not
@@ -5812,9 +5889,6 @@ class AppViewModel(
         }
     }
 
-    /**
-     * Outbox rows the server already stored, by request id or a later identical text.
-     */
     private fun confirmedOutbound(sessionId: String, messages: List<ProviderMessage>): Set<String> =
         confirmedOutboundIds(outboundChatQueue.items(sessionId), messages)
 
@@ -6850,7 +6924,7 @@ class AppViewModel(
             origin = origin.settings,
         )
         if (handle != null) {
-            inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+            inboundEventGate.reopenRun(handle.sessionId, handle.requestId, handle.cursorKey)
             return
         }
         viewModelScope.launch {
@@ -6873,7 +6947,7 @@ class AppViewModel(
                 origin = origin.settings,
             )
             if (retry == null) markLuckySegmentFailed(segment.id, "没有送进收集，点重试")
-            else inboundEventGate.reopenRun(retry.sessionId, retry.requestId)
+            else inboundEventGate.reopenRun(retry.sessionId, retry.requestId, retry.cursorKey)
         }
     }
 

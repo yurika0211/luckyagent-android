@@ -1,30 +1,16 @@
 package com.luckyagent.android.ui
 
+import com.luckyagent.android.data.api.ProviderMessage
 import com.luckyagent.android.data.api.ConnectionHealth
 import com.luckyagent.android.data.api.ConnectionLiveness
 
-/**
- * Select the run a terminal frame should close when the runtime omitted its
- * request id. An explicit id wins only when it still belongs to this session;
- * otherwise a single active run is unambiguous, and a foreground run is the
- * safe fallback when several requests share the session queue.
- */
-internal fun selectTerminalRunId(
-    explicitId: String?,
-    activeRunIds: Collection<String>,
-    foregroundRunId: String?,
-): String? {
-    val ids = activeRunIds.toList()
-    if (explicitId != null && explicitId in ids) return explicitId
-    if (ids.size == 1) return ids.single()
-    return foregroundRunId?.takeIf { it in ids }
+/** Event IDs identify frames. Only an explicit parent/run ID can identify a local request. */
+internal fun selectTerminalRunId(parentId: String?, runId: String?, owns: (String) -> Boolean): String? {
+    val parent = parentId?.takeIf { it.isNotBlank() && owns(it) }
+    val run = runId?.takeIf { it.isNotBlank() && owns(it) }
+    if (parent != null && run != null && parent != run) return null
+    return parent ?: run
 }
-
-/** A terminal frame may still settle visible UI after its run was replayed away. */
-internal fun terminalFrameShouldSettle(
-    hasVisibleTurn: Boolean,
-    selectedRunId: String?,
-): Boolean = hasVisibleTurn || selectedRunId != null
 
 /** Return runs that have not produced an event within the recovery window. */
 internal fun staleRunIds(
@@ -86,3 +72,20 @@ internal fun staleRunAction(
         }
     }
 }
+
+/** An echoed user message proves acceptance, not completion. Never match by text or row position. */
+internal fun storedFinalRunIds(messages: List<ProviderMessage>): Set<String> {
+    val latest = mutableMapOf<String, ProviderMessage>()
+    for (message in messages) {
+        val id = message.runId?.takeIf(String::isNotBlank) ?: continue
+        latest[id] = message
+    }
+    return latest.filterValues { row ->
+        row.role == "assistant" && row.toolCalls.isEmpty() &&
+            (row.status.isNullOrBlank() || row.status == "completed") &&
+            (!row.content.isNullOrBlank() || row.attachments.isNotEmpty())
+    }.keys
+}
+
+internal fun reopenedSinceHistoryCheck(link: ConnectionLiveness, checkedOpen: Long): Boolean =
+    link.health == ConnectionHealth.Alive && link.openedAtMs > checkedOpen

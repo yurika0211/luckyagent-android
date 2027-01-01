@@ -17,6 +17,7 @@ enum class OutboundQueueStatus {
     ServerQueued,
     Running,
     Failed,
+    NeedsReview,
 }
 
 /**
@@ -26,6 +27,7 @@ enum class OutboundQueueStatus {
  * socket already accepted is the server's turn, not an undelivered send.
  */
 fun outboundStatusLabel(status: OutboundQueueStatus): String = when (status) {
+    OutboundQueueStatus.NeedsReview -> "结果待核对"
     OutboundQueueStatus.Failed -> "未送达"
     OutboundQueueStatus.Persisting,
     OutboundQueueStatus.Queued,
@@ -67,6 +69,7 @@ internal fun OutboundQueueStatus.neverLeftDevice(): Boolean = when (this) {
     OutboundQueueStatus.Accepted,
     OutboundQueueStatus.ServerQueued,
     OutboundQueueStatus.Running,
+    OutboundQueueStatus.NeedsReview,
     -> false
 }
 
@@ -79,6 +82,7 @@ internal fun OutboundQueueStatus.isInFlight(): Boolean = when (this) {
     OutboundQueueStatus.Persisting,
     OutboundQueueStatus.Queued,
     OutboundQueueStatus.Failed,
+    OutboundQueueStatus.NeedsReview,
     -> false
 }
 
@@ -92,7 +96,17 @@ data class OutboundQueueItem(
     val status: OutboundQueueStatus = OutboundQueueStatus.Queued,
     val error: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    val restoredQueued: Boolean = false,
 )
+
+// The runtime retains completed request receipts for seven days. Creation time is
+// a conservative lower bound on completion time. A missing or future date is unsafe.
+private val completedReceiptRetentionMs = java.util.concurrent.TimeUnit.DAYS.toMillis(7)
+
+internal fun OutboundQueueItem.requiresReplayReview(now: Long): Boolean =
+    restoredQueued && status == OutboundQueueStatus.Queued &&
+        (createdAt <= 0 || createdAt > now || now - createdAt >= completedReceiptRetentionMs)
+
 
 /** A completed coroutine alone says nothing about whether Room committed. */
 internal suspend fun writeOutboxRow(write: suspend () -> Unit): Boolean = try {
@@ -163,6 +177,7 @@ class OutboundChatQueue {
         val current = items[id] ?: return null
         val next = current.copy(
             status = status ?: current.status,
+            restoredQueued = current.restoredQueued && status != OutboundQueueStatus.Persisting,
             requestId = requestId ?: current.requestId,
             error = if (clearError) null else error ?: current.error,
         )
@@ -218,70 +233,21 @@ class OutboundChatQueue {
         items.values.filter { it.sessionId == sessionId }
 }
 
-/**
- * Outbox rows the server already stored.
- *
- * A request id is authoritative when the server echoes it back as
- * `client_message_id`. Until then, identical user text can confirm one row,
- * but only a stored line that is not already claimed by its own id and is not
- * older than the outbox row. An earlier "好" must not retire a later unsent "好".
- *
- * A row the socket already accepted is different: history already holding that
- * text retires it even when the phone clock leads the server. Leaving it would
- * paint 「未送达」 on a message the history request can already read.
- *
- * A Failed row never reached the socket, so text alone is weaker evidence. It
- * needs a stored line that is not older than the send and that carries a
- * timestamp. One stored line retires at most one row. A server that echoes
- * `client_message_id` is the clock-skew-proof path.
- */
+/** Only identified history rows from the same account and session are delivery receipts. */
 internal fun confirmedOutboundIds(
     items: List<OutboundQueueItem>,
     messages: List<ProviderMessage>,
 ): Set<String> {
-    if (items.isEmpty()) return emptySet()
-    val storedIds = messages.mapNotNull { it.clientMessageId?.trim()?.takeIf(String::isNotBlank) }.toSet()
-    val textCandidates = messages.mapIndexedNotNull { index, message ->
-        if (!message.role.equals("user", ignoreCase = true)) return@mapIndexedNotNull null
-        val id = message.clientMessageId?.trim()?.takeIf(String::isNotBlank)
-        if (id != null) return@mapIndexedNotNull null
-        val text = message.content?.trim().orEmpty()
-        if (text.isEmpty()) return@mapIndexedNotNull null
-        TextCandidate(index, text, message.createdAt.toEpochMilliOrNull())
-    }.toMutableList()
-    val confirmed = mutableSetOf<String>()
-    items.sortedBy(OutboundQueueItem::createdAt).forEach { item ->
-        if (item.status == OutboundQueueStatus.Persisting) return@forEach
-        if (item.id in storedIds) {
-            confirmed += item.id
-            return@forEach
-        }
-        val text = item.message.trim()
-        // The frame already left the phone. History holding the same user text
-        // is the receipt; a clock skew must not keep the chip.
-        if (!item.status.neverLeftDevice()) {
-            val match = textCandidates.indexOfFirst { it.text == text }
-            if (match >= 0) {
-                textCandidates.removeAt(match)
-                confirmed += item.id
-            }
-            return@forEach
-        }
-        val minCreatedAt = item.createdAt
-        // An unsent "好" must not be retired by an older "好". A Failed chip is
-        // the only evidence the user has, so a line with no timestamp cannot
-        // prove it is newer either.
-        val stampRequired = item.status == OutboundQueueStatus.Failed
-        val match = textCandidates.indexOfFirst { candidate ->
-            candidate.text == text &&
-                (candidate.createdAtMillis?.let { it >= minCreatedAt } ?: !stampRequired)
-        }
-        if (match >= 0) {
-            textCandidates.removeAt(match)
-            confirmed += item.id
-        }
-    }
-    return confirmed
+    if (items.isEmpty() || messages.isEmpty()) return emptySet()
+    val clientIds = messages.asSequence()
+        .filter { it.role.equals("user", ignoreCase = true) }
+        .mapNotNull { it.clientMessageId?.takeIf(String::isNotBlank) }
+        .toSet()
+    val finalRuns = storedFinalRunIds(messages)
+    return items.filter { item ->
+        item.status != OutboundQueueStatus.Persisting &&
+            (item.id in clientIds || (item.requestId ?: item.id) in finalRuns)
+    }.mapTo(mutableSetOf()) { it.id }
 }
 
 /**
@@ -314,12 +280,6 @@ internal fun interleavePendingOutbound(
     }
     return merged
 }
-
-private data class TextCandidate(
-    val index: Int,
-    val text: String,
-    val createdAtMillis: Long?,
-)
 
 private fun String?.toEpochMilliOrNull(): Long? {
     val raw = this?.trim().orEmpty()
