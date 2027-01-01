@@ -1,5 +1,8 @@
 package com.luckyagent.android.data.api
 
+import com.luckyagent.android.ui.reopenedSinceHistoryCheck
+import com.luckyagent.android.ui.InboundEventGate
+import com.luckyagent.android.ui.storedFinalRunIds
 import com.luckyagent.android.data.settings.ClientSettings
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -104,6 +107,52 @@ class WsConnectionLifecycleTest {
     private fun TestPeer.nextFrame() = Json.parseToJsonElement(
         frames.poll(5, TimeUnit.SECONDS) ?: error("missing frame"),
     ).jsonObject
+
+    @Test
+    fun cursorlessReconnectOnlyAcceptsHistoryCompletionForTheExactRun() = runBlocking {
+        val session = "s-main"
+        val first = connectedPeer()
+        val socket = first.sockets.poll(5, TimeUnit.SECONDS)!!
+        val a = client.sendChat("same", sessionId = session, requestId = "A")!!
+        val b = client.sendChat("same", sessionId = session, requestId = "B")!!
+        val beforeOpen = client.connectionLiveness(a.connectionId).openedAtMs
+        assertEquals("A", first.nextFrame()["id"]?.jsonPrimitive?.content)
+        assertEquals("B", first.nextFrame()["id"]?.jsonPrimitive?.content)
+        val second = TestPeer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(second))
+        socket.close(1001, "offline before ack")
+        val replay = second.nextFrame()
+        assertEquals("reconnect", replay["type"]?.jsonPrimitive?.content)
+        assertEquals("", replay["data"]!!.jsonObject["last_message_id"]?.jsonPrimitive?.content)
+
+        val link = client.connectionLiveness(a.connectionId)
+        assertTrue(reopenedSinceHistoryCheck(link, beforeOpen))
+        assertFalse(reopenedSinceHistoryCheck(link, link.openedAtMs))
+        server.enqueue(MockResponse().setBody("""{"id":"s-main","message_count":4,"messages":[
+            {"role":"user","content":"same","client_message_id":"A"},
+            {"role":"user","content":"same","client_message_id":"B"},
+            {"role":"assistant","content":"finished A","run_id":"A"},
+            {"role":"assistant","content":"partial B","status":"running","run_id":"B"}
+        ]}"""))
+        val url = server.url("/api/v1/sessions/s-main?limit=40&offset=0&include=full")
+        val page = transport.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { response ->
+            sessionHistoryFetch(response.code, response.body!!.string()) {
+                Json.decodeFromString(SessionHistory.serializer(), it)
+            }.history!!
+        }
+        val completed = storedFinalRunIds(page.messages)
+        assertEquals(setOf(a.runId), completed)
+        assertFalse(b.runId in completed)
+        val gate = InboundEventGate()
+        gate.markHistoryCompleted(a)
+        fun event(handle: WsChatHandle, type: String) = WsEvent(
+            handle.connectionId, session, WsEnvelope(type = type, runId = handle.runId), handle.cursorKey,
+        )
+        assertFalse(gate.admit(event(a, "stream_end"), client::isSupersededConnection))
+        assertFalse(gate.admit(event(a, "tool_call"), client::isSupersededConnection))
+        assertTrue(gate.admit(event(b, "stream_chunk"), client::isSupersededConnection))
+        assertEquals(null, second.frames.poll(150, TimeUnit.MILLISECONDS))
+    }
 
     @Test
     fun cancelOnlyTargetsTheChosenChatInASharedSession() = runBlocking {

@@ -707,6 +707,9 @@ class AppViewModel(
     private val inboundEventGate = InboundEventGate()
     private data class ActiveRun(
         val handle: WsChatHandle,
+        val initialOpen: Long,
+        var historyOpen: Long = initialOpen,
+        var checkedBeforeFailure: Boolean = false,
         var lastEventAt: Long = System.currentTimeMillis(),
         /** Last waiting notice bucket already surfaced, so polling does not re-render. */
         var awaitingNoticeBucket: Long = -1L,
@@ -776,6 +779,7 @@ class AppViewModel(
                     _ui.update { applySocketStateToUi(it, st) }
                     if (st == SocketState.Connected || st == SocketState.Running) {
                         dispatchPendingSessions()
+                        refreshReopenedChatHistory()
                     }
                 }
             }
@@ -1640,7 +1644,7 @@ class AppViewModel(
             requestId = item.id,
         )
         if (handle != null) {
-            inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+            inboundEventGate.reopenRun(handle.sessionId, handle.requestId, handle.cursorKey)
             markOutboundSent(item.id, handle)
             registerRun(handle)
             if (activeRuns[sessionId]?.size == 1) anchorForegroundTurn()
@@ -1804,12 +1808,12 @@ class AppViewModel(
         val existing = runs[handle.requestId]
         if (existing != null) {
             if (handle.ownsLease && !existing.handle.ownsLease) {
-                runs[handle.requestId] = ActiveRun(handle)
+                runs[handle.requestId] = ActiveRun(handle, container.wsClient.connectionLiveness(handle.connectionId).openedAtMs)
                 publishWorkingSessions()
             }
             return
         }
-        runs[handle.requestId] = ActiveRun(handle)
+        runs[handle.requestId] = ActiveRun(handle, container.wsClient.connectionLiveness(handle.connectionId).openedAtMs)
         foregroundRequestIds.putIfAbsent(handle.sessionId, handle.requestId)
         publishWorkingSessions()
         refreshApprovals()
@@ -1895,6 +1899,50 @@ class AppViewModel(
         loadHistory(sessionId)
     }
 
+    private fun refreshReopenedChatHistory() {
+        if (isStandaloneConnection() || historyJob?.isActive == true) return
+        val session = currentSessionId()
+        val owned = activeRuns[session]?.values ?: return
+        var needsHistory = false
+        for (run in owned) {
+            if (!run.handle.ownsLease) continue
+            val link = container.wsClient.connectionLiveness(run.handle.connectionId)
+            if (reopenedSinceHistoryCheck(link, run.historyOpen)) {
+                run.historyOpen = link.openedAtMs
+                run.checkedBeforeFailure = false
+                needsHistory = true
+            }
+        }
+        if (needsHistory) loadHistory(session, reset = true, forceSync = true)
+    }
+
+    private fun recoveryCandidates(sessionId: String, messages: List<ProviderMessage>): List<WsChatHandle> {
+        val handles = activeRuns[sessionId]?.values.orEmpty().filter {
+            it.handle.ownsLease && it.historyOpen > it.initialOpen
+        }.map { it.handle }
+        if (handles.isEmpty()) return emptyList()
+        val completed = storedFinalRunIds(messages)
+        return handles.filter { it.runId in completed }
+    }
+
+    /** The turn may have completed or been replaced while the history page was projected. */
+    private fun settleReopenedHistory(sessionId: String, candidates: List<WsChatHandle>) {
+        val foreground = foregroundRequestIds[sessionId]
+        var settledForeground = false
+        for (handle in candidates) {
+            if (activeRuns[sessionId]?.get(handle.requestId)?.handle !== handle) continue
+            if (!completeRun(sessionId, handle.requestId)) continue
+            if (handle.requestId == foreground) settledForeground = true
+            inboundEventGate.markHistoryCompleted(handle)
+            outboundChatQueue.remove(handle.requestId)?.let(::removePersistedOutbound)
+            settleOpenUiActions(sessionId, handle.requestId, failed = false)
+        }
+        if (settledForeground) {
+            resetAssistantStream()
+            prepareNextForeground(sessionId)
+        }
+    }
+
     /**
      * A socket can disappear after the runtime accepted a turn. If replay does
      * not produce another event, leave the user a retryable state instead of
@@ -1906,6 +1954,7 @@ class AppViewModel(
             while (isActive) {
                 delay(RUN_RECOVERY_POLL_INTERVAL_MS)
                 val now = System.currentTimeMillis()
+                refreshReopenedChatHistory()
                 val stale = activeRuns.flatMap { (sessionId, runs) ->
                     staleRunIds(
                         lastEventAt = runs.mapValues { (_, run) -> run.lastEventAt },
@@ -1943,7 +1992,21 @@ class AppViewModel(
         ) {
             StaleRunAction.None -> return
             StaleRunAction.AwaitingServer -> noteRunAwaitingServer(sessionId, run, idleFor)
-            StaleRunAction.Failed -> failStaleRun(sessionId, requestId, idleFor)
+            StaleRunAction.Failed -> {
+                if (sessionId == currentSessionId() && run.historyOpen > run.initialOpen &&
+                    idleFor < RUN_STALL_HARD_LIMIT_MS
+                ) {
+                    // History may lag the upgrade, or its first HTTP request may have failed.
+                    if (historyJob?.isActive == true) return
+                    if (!run.checkedBeforeFailure) {
+                        activeRuns[sessionId]?.values?.filter { it.historyOpen > it.initialOpen }
+                            ?.forEach { it.checkedBeforeFailure = true }
+                        loadHistory(sessionId, reset = true, forceSync = true)
+                        return
+                    }
+                }
+                failStaleRun(sessionId, requestId, idleFor)
+            }
         }
     }
 
@@ -2732,7 +2795,7 @@ class AppViewModel(
     private fun registerOpenUiActionRun(handle: WsChatHandle, request: OpenUiActionRequest) {
         val wasRunning = activeRuns[handle.sessionId]?.isNotEmpty() == true
         openUiActionRequestIds[handle.requestId] = request
-        inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+        inboundEventGate.reopenRun(handle.sessionId, handle.requestId, handle.cursorKey)
         registerRun(handle)
         if (!wasRunning) {
             foregroundRequestIds[handle.sessionId] = handle.requestId
@@ -5334,12 +5397,17 @@ class AppViewModel(
                 return@onSuccess
             }
             val history = fetch.history ?: return@onSuccess failHistoryRefresh(sessionId, "empty history")
+            if (history.id != null && history.id != sessionId) return@onSuccess failHistoryRefresh(sessionId, "history session mismatch")
             _ui.update { it.copy(sessionRecap = SessionRecapPreview(sessionId, apiBase, history.recap)) }
+            val completed = recoveryCandidates(sessionId, history.messages)
             val remoteCount = history.messageCount ?: (historyMessages.size + history.messages.size)
             val cachedPage = currentHistoryPage().takeIf { historyMessages.isNotEmpty() }
             val stored = runCatching { container.sessionCache.loadPage(apiBase, sessionId, apiKey) }.getOrNull()
             if (stored != null && latestPageAlreadyStored(stored, history.messages, remoteCount)) {
-                finishHistoryRefresh(sessionId, offline = false, activity = historyLoadedLine(sessionId))
+                if (completed.isNotEmpty()) applyHistoryPage(sessionId, stored, offline = false, completed = completed) {
+                        taskConnectionMatches(origin) && container.settingsRepository.snapshot().wsUrl == origin.settings.wsUrl
+                    }
+                else finishHistoryRefresh(sessionId, offline = false, activity = historyLoadedLine(sessionId))
                 return@onSuccess
             }
             when (val merged = mergeLatestPage(cachedPage, history.messages, remoteCount)) {
@@ -5359,7 +5427,9 @@ class AppViewModel(
                         stored = stored,
                     )
                     if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return@onSuccess
-                    applyHistoryPage(sessionId, page, offline = false)
+                    applyHistoryPage(sessionId, page, offline = false, completed = completed) {
+                        taskConnectionMatches(origin) && container.settingsRepository.snapshot().wsUrl == origin.settings.wsUrl
+                    }
                 }
             }
         }.onFailure { error ->
@@ -5386,7 +5456,9 @@ class AppViewModel(
                 return@onSuccess
             }
             val history = fetch.history ?: return@onSuccess failHistoryRefresh(sessionId, "empty history")
+            if (history.id != null && history.id != sessionId) return@onSuccess failHistoryRefresh(sessionId, "history session mismatch")
             _ui.update { it.copy(sessionRecap = SessionRecapPreview(sessionId, apiBase, history.recap)) }
+            val completed = recoveryCandidates(sessionId, history.messages)
             val remoteCount = history.messageCount ?: history.messages.size
             val start = (remoteCount - history.messages.size).coerceAtLeast(0)
             val page = MessagePage(
@@ -5404,7 +5476,9 @@ class AppViewModel(
                 page,
             )
             if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId || historySessionId != sessionId) return@onSuccess
-            applyHistoryPage(sessionId, page, offline = false)
+            applyHistoryPage(sessionId, page, offline = false, completed = completed) {
+                        taskConnectionMatches(origin) && container.settingsRepository.snapshot().wsUrl == origin.settings.wsUrl
+                    }
         }.onFailure { error ->
             if (isStandaloneConnection() || !currentCacheConnectionMatches(apiBase, apiKey) || currentSessionId() != sessionId) return@onFailure
             failHistoryRefresh(sessionId, error.message)
@@ -5640,6 +5714,7 @@ class AppViewModel(
         sessionId: String,
         page: MessagePage,
         offline: Boolean,
+        completed: List<WsChatHandle> = emptyList(),
         canApply: () -> Boolean = { true },
     ) {
         if (currentSessionId() != sessionId || historySessionId != sessionId || !canApply()) return
@@ -5649,6 +5724,8 @@ class AppViewModel(
         // History projection runs off the main thread. Bubble ids are only touched on main.
         withContext(Dispatchers.Main.immediate) {
             if (currentSessionId() != sessionId || historySessionId != sessionId || !canApply()) return@withContext
+            val ownedBefore = ownsOutboundLease(sessionId)
+            if (completed.isNotEmpty()) settleReopenedHistory(sessionId, completed)
             val keepLiveTurn = !offline && activeRuns[sessionId]?.isNotEmpty() == true
             if (!keepLiveTurn) {
                 resetAssistantStream()
@@ -5667,7 +5744,7 @@ class AppViewModel(
             if (
                 historySettlesUnownedTurn(
                     settleUnowned,
-                    ownsOutboundLease(sessionId),
+                    ownedBefore,
                 )
             ) {
                 // The page already has the final reply and this phone did not
@@ -6850,7 +6927,7 @@ class AppViewModel(
             origin = origin.settings,
         )
         if (handle != null) {
-            inboundEventGate.reopenRun(handle.sessionId, handle.requestId)
+            inboundEventGate.reopenRun(handle.sessionId, handle.requestId, handle.cursorKey)
             return
         }
         viewModelScope.launch {
@@ -6873,7 +6950,7 @@ class AppViewModel(
                 origin = origin.settings,
             )
             if (retry == null) markLuckySegmentFailed(segment.id, "没有送进收集，点重试")
-            else inboundEventGate.reopenRun(retry.sessionId, retry.requestId)
+            else inboundEventGate.reopenRun(retry.sessionId, retry.requestId, retry.cursorKey)
         }
     }
 

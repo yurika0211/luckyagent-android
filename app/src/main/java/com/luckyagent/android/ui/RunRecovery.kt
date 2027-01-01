@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui
 
+import com.luckyagent.android.data.api.ProviderMessage
 import com.luckyagent.android.data.api.ConnectionHealth
 import com.luckyagent.android.data.api.ConnectionLiveness
 
@@ -86,3 +87,20 @@ internal fun staleRunAction(
         }
     }
 }
+
+/** An echoed user message proves acceptance, not completion. Never match by text or row position. */
+internal fun storedFinalRunIds(messages: List<ProviderMessage>): Set<String> {
+    val latest = mutableMapOf<String, ProviderMessage>()
+    for (message in messages) {
+        val id = message.runId?.takeIf(String::isNotBlank) ?: continue
+        latest[id] = message
+    }
+    return latest.filterValues { row ->
+        row.role == "assistant" && row.toolCalls.isEmpty() &&
+            (row.status.isNullOrBlank() || row.status == "completed") &&
+            (!row.content.isNullOrBlank() || row.attachments.isNotEmpty())
+    }.keys
+}
+
+internal fun reopenedSinceHistoryCheck(link: ConnectionLiveness, checkedOpen: Long): Boolean =
+    link.health == ConnectionHealth.Alive && link.openedAtMs > checkedOpen

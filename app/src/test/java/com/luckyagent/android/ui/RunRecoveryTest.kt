@@ -1,5 +1,6 @@
 package com.luckyagent.android.ui
 
+import com.luckyagent.android.data.api.ProviderMessage
 import com.luckyagent.android.data.api.ConnectionHealth
 import com.luckyagent.android.data.api.ConnectionLiveness
 import org.junit.Assert.assertEquals
@@ -8,6 +9,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunRecoveryTest {
+    @Test
+    fun historyRequiresAnIdentifiedFinalAssistantRow() {
+        val final = ProviderMessage(role = "assistant", runId = "A", content = "reply")
+        val rows = listOf(
+            final, final, final.copy(runId = null), final.copy(runId = "B", role = "user"),
+            final.copy(runId = "C", status = "cancelled"), final.copy(runId = "D"),
+            final.copy(runId = "D", role = "tool"), final.copy(runId = "E", content = ""),
+        )
+        assertEquals(setOf("A"), storedFinalRunIds(rows))
+    }
+
     @Test
     fun knownRequestIdWinsOverFallback() {
         assertEquals(

@@ -77,9 +77,13 @@ internal class InboundEventGate(
         val eventId = event.envelope.eventId?.takeIf { it.isNotBlank() }
             ?: event.envelope.id?.takeIf { it.isNotBlank() }
         val runKey = if (isTerminalFrame(event)) terminalRunId(event)?.let { runTerminalKey(event.sessionId, it) } else null
-        if (eventId == null && runKey == null) return true
+
         val scope = event.cursorKey.ifBlank { event.sessionId.ifBlank { "default" } }
         synchronized(lock) {
+            val parent = event.envelope.parentId
+            val run = event.envelope.runId
+            if (parent != null && seen.containsKey(historyKey(scope, parent))) return false
+            if (run != null && run != parent && seen.containsKey(historyKey(scope, run))) return false
             val key = eventId?.let { "$scope\u0000$it" }
             if (key != null && seen.containsKey(key)) return false
             if (runKey != null && seen.containsKey(runKey)) return false
@@ -93,9 +97,22 @@ internal class InboundEventGate(
      * A request id can be sent again after a failed attempt, so its next
      * terminal frame is a new one. Call this when the request goes out.
      */
-    fun reopenRun(sessionId: String, requestId: String) {
-        synchronized(lock) { seen.remove(runTerminalKey(sessionId, requestId)) }
+    fun reopenRun(sessionId: String, requestId: String, cursorKey: String = sessionId) {
+        synchronized(lock) {
+            seen.remove(runTerminalKey(sessionId, requestId))
+            seen.remove(historyKey(cursorKey.ifBlank { sessionId }, requestId))
+        }
     }
+
+    fun markHistoryCompleted(handle: WsChatHandle) {
+        val scope = handle.cursorKey.ifBlank { handle.sessionId }
+        synchronized(lock) {
+            seen[historyKey(scope, handle.requestId)] = Unit
+            handle.runId?.let { seen[historyKey(scope, it)] = Unit }
+        }
+    }
+
+    private fun historyKey(scope: String, id: String) = "history\u0000$scope\u0000$id"
 
     /** Also remember the request ID when a cancelled run has a distinct wire ID. */
     fun markCancelled(sessionId: String, requestId: String) {
